@@ -78,6 +78,7 @@ th, td { text-align: right; padding: 5px 10px; border-bottom: 1px solid var(--gr
 th:first-child, td:first-child { text-align: left; }
 th { color: var(--text-secondary); font-weight: 600; }
 td.l, th.l { text-align: left; }
+caption { text-align: left; font-weight: 600; padding: 14px 0 4px; }
 tbody tr.click { cursor: pointer; }
 tbody tr.click:hover, tbody tr.click:focus { background: var(--brush); outline: none; }
 .good { color: var(--good-text); font-weight: 600; }
@@ -114,9 +115,10 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
   <div class="controls" id="controls"></div>
   <section class="card">
     <h2>Comparison</h2>
-    <p class="hint">Mean over the valid measured runs of each side (prewarm runs excluded). A difference counts only when it is larger than the run-to-run spread of both sides.</p>
+    <p class="hint">Mean over the valid measured runs of each side (prewarm runs excluded). A difference counts only when it is larger than the run-to-run spread of both sides. Game settings are read from the game's memory at the start and end of every measurement: FAIR MATCH only when every valid run of both sides has the same settings.</p>
     <div class="scroll" id="compare"></div>
     <ul class="warnings" id="warnings"></ul>
+    <div class="scroll" id="settings-diff"></div>
   </section>
   <section class="card">
     <h2>Frame times (ms)</h2>
@@ -607,6 +609,9 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
       ? el('td', { class: 'good', text: '▲ ' + pct + 'better' })
       : el('td', { class: 'bad', text: '▼ ' + pct + 'worse' });
   }
+  function settingsCell(s) {
+    return el('td', { class: s.class, title: s.title || s.cfg, text: (s.class === 'good' ? '✔ ' : '') + s.verdict });
+  }
   function buildCompare() {
     const head = el('tr', null, el('th', { text: 'Metric' }));
     GROUPS.forEach(function (grp, g) {
@@ -622,6 +627,12 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
       if (g > 0) runsRow.append(el('td'));
     });
     body.append(runsRow);
+    const setRow = el('tr', null, el('td', { text: 'Game settings' }));
+    GROUPS.forEach(function (grp, g) {
+      setRow.append(settingsCell(grp.settings));
+      if (g > 0) setRow.append(settingsCell(grp.settings_vs_a));
+    });
+    body.append(setRow);
     for (const m of METRICS) {
       const row = el('tr', null, el('td', { text: m[1] }));
       let any = false;
@@ -639,9 +650,32 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
     document.getElementById('compare').replaceChildren(t);
     const w = document.getElementById('warnings');
     w.replaceChildren();
+    const shown = new Set();
+    function warn(text) {
+      if (shown.has(text)) return; // e.g. a note about A, once per side
+      shown.add(text);
+      w.append(el('li', { text: text }));
+    }
     GROUPS.forEach(function (grp, g) {
-      for (const x of grp.summary.warnings) w.append(el('li', { text: sideName(g) + ': ' + x }));
-      if (grp.compare) for (const x of grp.compare.notes) w.append(el('li', { text: x }));
+      for (const x of grp.summary.warnings) warn(sideName(g) + ': ' + x);
+      if (grp.compare) for (const x of grp.compare.notes) warn(x);
+      if (grp.settings_vs_a) for (const x of grp.settings_vs_a.notes) warn(x);
+    });
+    // Every game setting that differs between a side and A, with the values of each side.
+    const diff = document.getElementById('settings-diff');
+    diff.replaceChildren();
+    GROUPS.forEach(function (grp, g) {
+      const s = grp.settings_vs_a;
+      if (!s || !s.rows.length) return;
+      const tb = el('tbody');
+      for (const r of s.rows) {
+        tb.append(el('tr', { class: r.compared ? null : 'muted' },
+          el('td', { text: r.setting + (r.compared ? '' : ' (not compared)') }),
+          el('td', { class: 'l', text: r.a }),
+          el('td', { class: 'l', text: r.b })));
+      }
+      const hd = el('tr', null, el('th', { text: 'Game setting' }), el('th', { class: 'l', text: sideName(0) }), el('th', { class: 'l', text: sideName(g) }));
+      diff.append(el('table', null, el('caption', { text: LETTERS[g] + ' vs A: game settings that differ' }), el('thead', null, hd), tb));
     });
   }
 
@@ -823,7 +857,8 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
       el('th', { class: 'l', text: 'Side' }), el('th', { class: 'l', text: 'File' }), el('th', { class: 'l', text: 'Status' }), el('th', { text: 'Avg FPS' }),
       el('th', { text: '1% low avg' }), el('th', { text: 'P99 fps' }), el('th', { text: 'P99 ms' }), el('th', { text: 'Stutter %' }),
       el('th', { text: '> 250 ms' }), el('th', { text: 'VRAM peak MB' }), el('th', { class: 'l', text: 'Cold cache' }),
-      el('th', { class: 'l', text: 'Frame gen' }), el('th', { class: 'l', text: 'Background' }), el('th', { class: 'l', text: 'Verified' }))));
+      el('th', { class: 'l', text: 'Frame gen' }), el('th', { class: 'l', text: 'Background' }), el('th', { class: 'l', text: 'Settings' }),
+      el('th', { class: 'l', text: 'Verified' }))));
     const body = el('tbody');
     RUNS.forEach(function (r) {
       const status = r.prewarm ? 'prewarm (not measured)' : (r.valid ? 'valid' : 'invalid: ' + (r.invalid_reason || '?'));
@@ -837,6 +872,7 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
         el('td', { text: fmt(r.m.vram_peak_mb, 0) }), el('td', { class: r.cold ? 'l bad' : 'l muted', text: r.cold ? '⚠ suspected' : 'no' }),
         el('td', { class: r.fg === 'FG:Off' ? 'l muted' : 'l bad', text: r.fg }),
         el('td', { class: r.clean === 'CLEAN' ? 'l muted' : (r.clean === null ? 'l muted' : 'l bad'), text: (r.clean === 'CLEAN' || r.clean === null ? '' : '⚠ ') + r.clean_text }),
+        el('td', { class: 'l ' + r.seal_class, title: r.settings_label, text: (r.seal_class === 'good' ? '✔ ' : '') + r.seal }),
         verified));
     });
     t.append(body);

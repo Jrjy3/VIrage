@@ -27,6 +27,9 @@ pub const BUILD_NAME: &str = "1.0.2.1";
 pub const TITLE_SHA256: &str = "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993";
 /// `.text` `[start, end)` (VirtualAddress, VirtualSize 0x05F3F966).
 pub const TEXT: (usize, usize) = (0x0000_1000, 0x05F4_0966);
+/// `.rdata` `[start, end)` (read only; the vtables the settings reader
+/// compares against).
+pub const RDATA: (usize, usize) = (0x05F4_1000, 0x067E_1E00);
 /// `.data` `[start, end)` (VirtualAddress 0x067E2000, VirtualSize 0x043EC398, RW).
 pub const DATA: (usize, usize) = (0x067E_2000, 0x0ABC_E398);
 
@@ -251,7 +254,8 @@ pub const CALLED_SITES: [CodeSite; 6] = [
     WEATHER_CLEAR_OVERRIDE,
 ];
 
-/// All `.data` RVAs touched by BenchFlight (with access width).
+/// All `.data` RVAs the benchmark touches (with access width); the settings
+/// reader's own, only read, are in [`settings::GLOBALS`].
 pub const DATA_GLOBALS: [(usize, usize); 21] = [
     (SYS_PAUSE, 1),
     (ENGINE_FRAME_QPC, 8),
@@ -275,6 +279,262 @@ pub const DATA_GLOBALS: [(usize, usize); 21] = [
     (PED_COMP_MAP, 8),
     (PED_COMP_POOLS, 8),
 ];
+
+/// The title's settings manager (F6), read only: every address and offset
+/// the settings reader uses. Each one is proven by the code sites below,
+/// which are checked byte for byte at start-up; a mismatch switches the
+/// settings reader off, never the benchmark. The unit tests decode every
+/// RIP-relative operand, displacement and immediate of these sites and
+/// compare them with the constants here and with
+/// `benchflight_model::settings` (block size, base profile, field offsets).
+pub mod settings {
+    use super::CodeSite;
+
+    /// `.data` pointer to the settings holder ([`HOLDER_THUNK`]).
+    pub const HOLDER: usize = 0x0AAD_3CE0;
+    /// Offset of the manager pointer in the holder.
+    pub const HOLDER_MANAGER: usize = 0x08;
+    /// Manager vtable in `.rdata`, stored at manager `+0` ([`MANAGER_CTOR`]).
+    pub const MANAGER_VTABLE: usize = 0x0619_4CC0;
+    /// Manager vtable slot of the update (`FUN_140CAB420`) ...
+    pub const UPDATE_SLOT: usize = 0x18;
+    pub const UPDATE_FN: usize = 0x00CA_B420;
+    /// ... and of the current-block getter ([`CURRENT_GETTER`]).
+    pub const CURRENT_SLOT: usize = 0x48;
+    /// Block vtable in `.rdata`, at `+0` of every settings block.
+    pub const BLOCK_VTABLE: usize = 0x0655_B9A0;
+    /// The block in effect, the block waiting for the next update and the
+    /// block waiting for a restart, back to back, each
+    /// `benchflight_model::settings::BLOCK_SIZE` bytes.
+    pub const CURRENT_BLOCK: usize = 0x848;
+    pub const PENDING_BLOCK: usize = 0xF40;
+    pub const RESTART_BLOCK: usize = 0x1638;
+    /// `u8`: a change waits for the next update, which applies it and
+    /// clears the flag ([`SET`], [`UPDATE`]).
+    pub const PENDING_APPLY: usize = 0x2488;
+    /// `u8`: a change waits for a restart of the game; until then the
+    /// current block stays in effect ([`APPLY_PENDING`]).
+    pub const RESTART_PENDING: usize = 0x248B;
+    /// Applied output size, `u32` each ([`OUTPUT_WRITER`]).
+    pub const OUTPUT_W: usize = 0x0A94_38CC;
+    pub const OUTPUT_H: usize = 0x0A94_38D0;
+    /// Render size, `u32` each ([`RENDER_SIZE`]).
+    pub const RENDER_W: usize = 0x099F_ECF8;
+    pub const RENDER_H: usize = 0x099F_ECFC;
+    /// Applied scaling mode, `u32` index of the scaling enum
+    /// ([`SCALING_WRITER`]).
+    pub const SCALING_APPLIED: usize = 0x0856_42B4;
+
+    /// `FUN_140CAB240`: `mov rax,[rip+HOLDER]; mov rcx,[rax+0x08]; mov rax,[rcx];
+    /// jmp [rax+0x18]`: the manager is the pointer at holder `+0x08`, its
+    /// vtable slot `+0x18` is [`UPDATE_FN`].
+    pub const HOLDER_THUNK: CodeSite = CodeSite {
+        name: "settings:holder-thunk",
+        rva: 0x00CA_B240,
+        bytes: &[
+            0x48, 0x8B, 0x05, 0x99, 0x8A, 0xE2, 0x09, 0x48, 0x8B, 0x48, 0x08, 0x48, 0x8B, 0x01, 0x48, 0xFF, 0x60,
+            0x18,
+        ],
+    };
+
+    /// Manager constructor `FUN_145812900`: stores [`MANAGER_VTABLE`] at `+0`,
+    /// zeroes `0x6F0` bytes at `+0x850` and stores [`BLOCK_VTABLE`] at
+    /// `+0x848`: the current block is `8 + 0x6F0` bytes, its vtable included.
+    pub const MANAGER_CTOR: CodeSite = CodeSite {
+        name: "settings:manager-ctor",
+        rva: 0x0581_2900,
+        bytes: &[
+            0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8D, 0x05, 0xB2, 0x23, 0x98, 0x00, 0x48, 0x89, 0xCE,
+            0x48, 0x89, 0x01, 0x48, 0x83, 0xC1, 0x08, 0xE8, 0xF3, 0x04, 0x00, 0x00, 0x48, 0x8D, 0x8E, 0x50, 0x08,
+            0x00, 0x00, 0x41, 0xB8, 0xF0, 0x06, 0x00, 0x00, 0x31, 0xD2, 0x31, 0xFF, 0xE8, 0x4D, 0xDC, 0x72, 0x00,
+            0x48, 0x8D, 0x1D, 0x66, 0x90, 0xD4, 0x00, 0x48, 0x8D, 0x8E, 0x58, 0x08, 0x00, 0x00, 0x48, 0x89, 0x9E,
+            0x48, 0x08, 0x00, 0x00,
+        ],
+    };
+
+    /// Manager vtable slot `+0x48` (`FUN_145073A10`): `lea rax,[rcx+0x848]; ret`,
+    /// the block the title reads its settings from.
+    pub const CURRENT_GETTER: CodeSite = CodeSite {
+        name: "settings:current-getter",
+        rva: 0x0507_3A10,
+        bytes: &[
+            0x48, 0x8D, 0x81, 0x48, 0x08, 0x00, 0x00, 0xC3,
+        ],
+    };
+
+    /// Inside the update `FUN_140CAB420` (vtable slot `+0x18`): when `+0x2488`
+    /// is 1 it calls [`APPLY_PENDING`], then clears `+0x2488`.
+    pub const UPDATE: CodeSite = CodeSite {
+        name: "settings:update",
+        rva: 0x00CA_B44D,
+        bytes: &[
+            0x80, 0xBE, 0x88, 0x24, 0x00, 0x00, 0x01, 0x74, 0x0F, 0x80, 0xBE, 0x89, 0x24, 0x00, 0x00, 0x01, 0x74,
+            0x17, 0x48, 0x83, 0xC4, 0x20, 0x5E, 0xC3, 0x48, 0x89, 0xF1, 0xE8, 0xB3, 0xB2, 0x59, 0x01, 0xC6, 0x86,
+            0x88, 0x24, 0x00, 0x00, 0x00,
+        ],
+    };
+
+    /// `FUN_142246720`: returns while `+0x248B` (restart pending) is set,
+    /// otherwise applies the pending block `+0xF40` (`jmp FUN_141D70C40`).
+    pub const APPLY_PENDING: CodeSite = CodeSite {
+        name: "settings:apply-pending",
+        rva: 0x0224_6720,
+        bytes: &[
+            0x80, 0xB9, 0x8B, 0x24, 0x00, 0x00, 0x00, 0x74, 0x01, 0xC3, 0x48, 0x8D, 0x91, 0x40, 0x0F, 0x00, 0x00,
+            0x45, 0x31, 0xC0, 0xE9, 0x07, 0xA5, 0xB2, 0xFF,
+        ],
+    };
+
+    /// Inside `FUN_142244BF0`: a change without restart is copied to the
+    /// pending block `+0xF40` (`FUN_141D70750`) and `+0x2488 = 1`; a change
+    /// that needs a restart sets `+0x248B = 1` and goes to the restart block
+    /// `+0x1638`.
+    pub const SET: CodeSite = CodeSite {
+        name: "settings:set",
+        rva: 0x0224_4C28,
+        bytes: &[
+            0x48, 0x8D, 0x8E, 0x40, 0x0F, 0x00, 0x00, 0x48, 0x89, 0xFA, 0xE8, 0x19, 0xBB, 0xB2, 0xFF, 0xC6, 0x86,
+            0x88, 0x24, 0x00, 0x00, 0x01, 0xEB, 0x2D, 0xC6, 0x86, 0x8B, 0x24, 0x00, 0x00, 0x01, 0x48, 0x81, 0xC6,
+            0x38, 0x16, 0x00, 0x00,
+        ],
+    };
+
+    /// `FUN_145B56BC0`: block `+0x6F0` = `0xBEEFBABE` when the device query
+    /// `FUN_14501AD20` returns 2, else `0xDEADBEEF`. The query returns 1 only
+    /// on device type 6 (`FUN_1455DEB88`: `HKLM\Software\Microsoft\Windows NT\
+    /// CurrentVersion\OEM` `ConsoleMode` `0x60`, Series S), so `0xDEADBEEF` is
+    /// the Series S profile and `0xBEEFBABE` the Series X one.
+    pub const BASE_PROFILE: CodeSite = CodeSite {
+        name: "settings:base-profile",
+        rva: 0x05B5_6BC0,
+        bytes: &[
+            0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xD6, 0x48, 0x89, 0xCF, 0xE8, 0x4F, 0x41, 0x4C, 0xFF,
+            0x83, 0xF8, 0x02, 0xB8, 0xBE, 0xBA, 0xEF, 0xBE, 0xBA, 0xEF, 0xBE, 0xAD, 0xDE, 0x48, 0x89, 0xF9, 0x49,
+            0x89, 0xF0, 0x0F, 0x44, 0xD0, 0x89, 0x96, 0xF0, 0x06, 0x00, 0x00, 0x48, 0x83, 0xC4, 0x28, 0x5F, 0x5E,
+            0xE9, 0xF8, 0x98, 0x21, 0xFC,
+        ],
+    };
+
+    /// `FUN_142478130`: the only direct writer of the applied output size
+    /// [`OUTPUT_W`] / [`OUTPUT_H`].
+    pub const OUTPUT_WRITER: CodeSite = CodeSite {
+        name: "settings:output-writer",
+        rva: 0x0247_8130,
+        bytes: &[
+            0x89, 0x0D, 0x96, 0xB7, 0x4C, 0x08, 0x89, 0x15, 0x94, 0xB7, 0x4C, 0x08, 0xC3,
+        ],
+    };
+
+    /// `FUN_145EB77A0`: the only writer of the applied scaling mode
+    /// [`SCALING_APPLIED`].
+    pub const SCALING_WRITER: CodeSite = CodeSite {
+        name: "settings:scaling-writer",
+        rva: 0x05EB_77A0,
+        bytes: &[
+            0x89, 0x0D, 0x0E, 0xCB, 0x6A, 0x02, 0xC3,
+        ],
+    };
+
+    /// Inside `FUN_141DE4030`, the only writer of the render size: `w, h =
+    /// output * num / den` (signed) stored to [`RENDER_W`] / [`RENDER_H`],
+    /// whose addresses then go to the upscaler callback.
+    pub const RENDER_SIZE: CodeSite = CodeSite {
+        name: "settings:render-size",
+        rva: 0x01DE_40C1,
+        bytes: &[
+            0x4C, 0x8D, 0x0D, 0x94, 0x84, 0x1F, 0x07, 0x89, 0xC8, 0x41, 0x0F, 0xAF, 0xCC, 0x0F, 0xAF, 0xC5, 0x99,
+            0x41, 0xF7, 0xF8, 0x89, 0x05, 0x1D, 0xAC, 0xC1, 0x07, 0x89, 0xC8, 0x48, 0x8D, 0x0D, 0x14, 0xAC, 0xC1,
+            0x07, 0x99, 0x41, 0xF7, 0xF8, 0x48, 0x8D, 0x15, 0x0D, 0xAC, 0xC1, 0x07, 0x4C, 0x8D, 0x05, 0x62, 0x84,
+            0x1F, 0x07, 0x44, 0x89, 0x64, 0x24, 0x28, 0x89, 0x6C, 0x24, 0x20, 0x89, 0x05, 0xF7, 0xAB, 0xC1, 0x07,
+        ],
+    };
+
+    /// Tail of the apply `FUN_141D70C40` (called by [`APPLY_PENDING`]):
+    /// `lea r12,[rsi+0x848]`, then `FUN_141D70750(r12, new)` copies the new
+    /// settings into the current block, the listeners `FUN_145BF9DA0(+0x2450,
+    /// old, current)` run and `FUN_1422434A0(rsi + 0xC98)` applies its system
+    /// part (block `+0x450`).
+    pub const APPLY_CURRENT: CodeSite = CodeSite {
+        name: "settings:apply-current",
+        rva: 0x01D7_12A2,
+        bytes: &[
+            0x4C, 0x8D, 0x7C, 0x24, 0x20, 0x48, 0x8D, 0x0D, 0x3A, 0x3D, 0x7E, 0x04, 0x4C, 0x8D, 0xA6, 0x48, 0x08,
+            0x00, 0x00, 0x4C, 0x89, 0xF2, 0x41, 0x89, 0x87, 0x80, 0x06, 0x00, 0x00, 0x48, 0x8D, 0x05, 0x12, 0x3D,
+            0x7E, 0x04, 0x49, 0x89, 0x87, 0x78, 0x06, 0x00, 0x00, 0xC5, 0xF8, 0x10, 0x86, 0xD0, 0x0E, 0x00, 0x00,
+            0xC4, 0xC1, 0x78, 0x11, 0x87, 0x88, 0x06, 0x00, 0x00, 0x8B, 0x86, 0xE8, 0x0E, 0x00, 0x00, 0x41, 0x89,
+            0x87, 0xA0, 0x06, 0x00, 0x00, 0x48, 0x8D, 0x05, 0x86, 0x3F, 0x7E, 0x04, 0x49, 0x89, 0x87, 0x98, 0x06,
+            0x00, 0x00, 0x8A, 0x86, 0x00, 0x0F, 0x00, 0x00, 0x41, 0x88, 0x87, 0xB8, 0x06, 0x00, 0x00, 0xC5, 0xF8,
+            0x10, 0x86, 0xF0, 0x0E, 0x00, 0x00, 0xC4, 0xC1, 0x78, 0x11, 0x87, 0xA8, 0x06, 0x00, 0x00, 0x8B, 0x86,
+            0x10, 0x0F, 0x00, 0x00, 0x41, 0x89, 0x87, 0xC8, 0x06, 0x00, 0x00, 0x49, 0x89, 0x8F, 0xC0, 0x06, 0x00,
+            0x00, 0x4C, 0x89, 0xE1, 0x48, 0x8B, 0x86, 0x18, 0x0F, 0x00, 0x00, 0x49, 0x89, 0x87, 0xD0, 0x06, 0x00,
+            0x00, 0x8B, 0x86, 0x28, 0x0F, 0x00, 0x00, 0x41, 0x89, 0x87, 0xE0, 0x06, 0x00, 0x00, 0x48, 0x8D, 0x05,
+            0xB8, 0x72, 0x7E, 0x04, 0x49, 0x89, 0x87, 0xD8, 0x06, 0x00, 0x00, 0x8B, 0x86, 0x30, 0x0F, 0x00, 0x00,
+            0x41, 0x89, 0x87, 0xE8, 0x06, 0x00, 0x00, 0x8B, 0x86, 0x38, 0x0F, 0x00, 0x00, 0x41, 0x89, 0x87, 0xF0,
+            0x06, 0x00, 0x00, 0xC5, 0xF8, 0x77, 0xE8, 0xD7, 0xF3, 0xFF, 0xFF, 0x48, 0x8D, 0x8E, 0x50, 0x24, 0x00,
+            0x00, 0x4C, 0x89, 0xFA, 0x4D, 0x89, 0xE0, 0xE8, 0x15, 0x8A, 0xE8, 0x03, 0x48, 0x81, 0xC6, 0x98, 0x0C,
+            0x00, 0x00, 0x89, 0xDA, 0x48, 0x89, 0xF1, 0xE8, 0x04, 0x21, 0x4D, 0x00,
+        ],
+    };
+
+    /// `FUN_1422434A0(system part)` from its entry (`mov rsi,rcx`): the output
+    /// setting (part `+0x204/+0x208`, block `+0x654/+0x658`) goes to
+    /// [`OUTPUT_WRITER`] when it differs from [`OUTPUT_W`] / [`OUTPUT_H`], the
+    /// scaling mode (part `+0x144`, block `+0x594`) to [`SCALING_WRITER`].
+    pub const APPLY_SYSTEM: CodeSite = CodeSite {
+        name: "settings:apply-system",
+        rva: 0x0224_34A0,
+        bytes: &[
+            0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x38, 0xC5, 0xF8, 0x29, 0x74, 0x24, 0x20, 0x89, 0xD3, 0x48,
+            0x89, 0xCE, 0x84, 0xD2, 0x74, 0x2A, 0x8B, 0xBE, 0xF4, 0x01, 0x00, 0x00, 0xE8, 0x0E, 0xA3, 0x30, 0x03,
+            0x0F, 0xB6, 0x0D, 0x27, 0xA7, 0x39, 0x05, 0x48, 0x8D, 0x05, 0x18, 0xA7, 0x39, 0x05, 0x3B, 0x7C, 0x88,
+            0x20, 0x73, 0x0B, 0x8B, 0x8E, 0xF4, 0x01, 0x00, 0x00, 0xE8, 0x6F, 0x3F, 0xC6, 0x03, 0x8B, 0x3D, 0x41,
+            0x04, 0x70, 0x08, 0xE8, 0xE4, 0xA2, 0x30, 0x03, 0x0F, 0xB6, 0x0D, 0xFD, 0xA6, 0x39, 0x05, 0x48, 0x8D,
+            0x05, 0xEE, 0xA6, 0x39, 0x05, 0x39, 0x7C, 0x88, 0x20, 0x76, 0x0B, 0x48, 0x8D, 0x04, 0xC8, 0x48, 0x8B,
+            0x44, 0xF8, 0x10, 0xEB, 0x02, 0x31, 0xC0, 0x8B, 0x8E, 0xF8, 0x01, 0x00, 0x00, 0x48, 0x8D, 0x50, 0x08,
+            0x48, 0x85, 0xC0, 0x48, 0x0F, 0x44, 0xD0, 0x39, 0x8A, 0x4C, 0x01, 0x00, 0x00, 0x76, 0x05, 0xE8, 0xA5,
+            0x8E, 0x83, 0x03, 0x8B, 0x0D, 0x9B, 0x03, 0x70, 0x08, 0x8B, 0x86, 0x04, 0x02, 0x00, 0x00, 0x39, 0xC1,
+            0x75, 0x0D, 0x8B, 0x96, 0x08, 0x02, 0x00, 0x00, 0xE8, 0xEA, 0x4B, 0x23, 0x00, 0xEB, 0x20, 0x8B, 0xBE,
+            0x08, 0x02, 0x00, 0x00, 0x8B, 0x2D, 0x7C, 0x03, 0x70, 0x08, 0x89, 0xC1, 0x89, 0xFA, 0xE8, 0xD3, 0x4B,
+            0x23, 0x00, 0x39, 0xFD, 0x74, 0x07, 0xB1, 0x01, 0xE8, 0x38, 0x8E, 0xB4, 0xFE, 0xE8, 0x23, 0x51, 0x7F,
+            0x03, 0xC5, 0xF8, 0x28, 0xF0, 0xE8, 0xFA, 0xF8, 0xA4, 0x03, 0xC5, 0xCA, 0x5E, 0xC0, 0xC5, 0xFA, 0x11,
+            0x05, 0xDE, 0x03, 0x70, 0x08, 0xE8, 0x29, 0x77, 0x66, 0x03, 0x48, 0x89, 0xF1, 0xE8, 0x41, 0xA4, 0x69,
+            0x03, 0x8B, 0x8E, 0x44, 0x01, 0x00, 0x00, 0xE8, 0x06, 0x42, 0xC7, 0x03,
+        ],
+    };
+
+    /// Every site the settings reader depends on.
+    pub const SITES: [CodeSite; 12] = [
+        HOLDER_THUNK,
+        MANAGER_CTOR,
+        CURRENT_GETTER,
+        UPDATE,
+        APPLY_PENDING,
+        SET,
+        BASE_PROFILE,
+        OUTPUT_WRITER,
+        SCALING_WRITER,
+        RENDER_SIZE,
+        APPLY_CURRENT,
+        APPLY_SYSTEM,
+    ];
+
+    /// `(vtable slot, function)` RVAs: in a mapped image the slot holds
+    /// `base + function` (the loader relocates `.rdata`).
+    pub const VTABLE_SLOTS: [(usize, usize); 2] = [
+        (MANAGER_VTABLE + UPDATE_SLOT, UPDATE_FN),
+        (MANAGER_VTABLE + CURRENT_SLOT, CURRENT_GETTER.rva),
+    ];
+
+    /// The `.data` globals the settings reader reads (with width).
+    pub const GLOBALS: [(usize, usize); 6] = [
+        (HOLDER, 8),
+        (OUTPUT_W, 4),
+        (OUTPUT_H, 4),
+        (RENDER_W, 4),
+        (RENDER_H, 4),
+        (SCALING_APPLIED, 4),
+    ];
+}
 
 #[cfg(test)]
 mod tests {
@@ -310,6 +570,149 @@ mod tests {
         assert_eq!(cam_frame::DEFAULT_FOV.to_bits(), 0x4234_0000);
         assert_eq!(cam_frame::DOF_BLOCK + 16 * 4, 0xA0);
         assert_eq!(PREFERRED_BASE + PE_ENTRY_RVA as usize, 0x1_456A_1EC8);
+    }
+
+    /// RVA addressed by a RIP-relative operand: `disp32` at `at`, the next
+    /// instruction at `next` (offsets within the site).
+    fn rip(s: &CodeSite, at: usize, next: usize) -> usize {
+        let d = i32::from_le_bytes(s.bytes[at..at + 4].try_into().unwrap());
+        usize::try_from(s.rva as i64 + next as i64 + i64::from(d)).unwrap()
+    }
+
+    fn imm(s: &CodeSite, at: usize) -> usize {
+        u32::from_le_bytes(s.bytes[at..at + 4].try_into().unwrap()) as usize
+    }
+
+    fn has(s: &CodeSite, at: usize, op: &[u8]) -> bool {
+        s.bytes[at..].starts_with(op)
+    }
+
+    #[test]
+    fn settings_sites_prove_every_settings_address() {
+        use benchflight_model::settings as model;
+        use settings::*;
+        // holder -> manager -> update slot.
+        assert!(has(&HOLDER_THUNK, 0, &[0x48, 0x8B, 0x05])); // mov rax,[rip+d32]
+        assert_eq!(rip(&HOLDER_THUNK, 3, 7), HOLDER);
+        assert!(has(&HOLDER_THUNK, 7, &[0x48, 0x8B, 0x48, HOLDER_MANAGER as u8])); // mov rcx,[rax+8]
+        assert!(has(&HOLDER_THUNK, 11, &[0x48, 0x8B, 0x01, 0x48, 0xFF, 0x60, UPDATE_SLOT as u8])); // jmp [rax+0x18]
+        // Constructor: both vtables and the block size.
+        assert!(has(&MANAGER_CTOR, 7, &[0x48, 0x8D, 0x05])); // lea rax,[rip+d32]
+        assert_eq!(rip(&MANAGER_CTOR, 10, 14), MANAGER_VTABLE);
+        assert!(has(&MANAGER_CTOR, 14, &[0x48, 0x89, 0xCE, 0x48, 0x89, 0x01])); // mov rsi,rcx; mov [rcx],rax
+        assert!(has(&MANAGER_CTOR, 29, &[0x48, 0x8D, 0x8E])); // lea rcx,[rsi+d32] (memset target)
+        assert_eq!(imm(&MANAGER_CTOR, 32), CURRENT_BLOCK + 8);
+        assert!(has(&MANAGER_CTOR, 36, &[0x41, 0xB8])); // mov r8d,imm32 (memset size)
+        assert_eq!(imm(&MANAGER_CTOR, 38) + 8, model::BLOCK_SIZE);
+        assert!(has(&MANAGER_CTOR, 51, &[0x48, 0x8D, 0x1D])); // lea rbx,[rip+d32]
+        assert_eq!(rip(&MANAGER_CTOR, 54, 58), BLOCK_VTABLE);
+        assert!(has(&MANAGER_CTOR, 65, &[0x48, 0x89, 0x9E])); // mov [rsi+d32],rbx
+        assert_eq!(imm(&MANAGER_CTOR, 68), CURRENT_BLOCK);
+        // The getter the title reads its settings through.
+        assert!(has(&CURRENT_GETTER, 0, &[0x48, 0x8D, 0x81])); // lea rax,[rcx+d32]
+        assert_eq!((imm(&CURRENT_GETTER, 3), CURRENT_GETTER.bytes[7]), (CURRENT_BLOCK, 0xC3));
+        // Update: pending flag -> apply -> flag cleared.
+        assert!(has(&UPDATE, 0, &[0x80, 0xBE])); // cmp byte [rsi+d32],1
+        assert_eq!((imm(&UPDATE, 2), UPDATE.bytes[6]), (PENDING_APPLY, 1));
+        assert_eq!((UPDATE.bytes[27], rip(&UPDATE, 28, 32)), (0xE8, APPLY_PENDING.rva));
+        assert!(has(&UPDATE, 32, &[0xC6, 0x86])); // mov byte [rsi+d32],0
+        assert_eq!((imm(&UPDATE, 34), UPDATE.bytes[38]), (PENDING_APPLY, 0));
+        const { assert!(UPDATE.rva > UPDATE_FN && UPDATE.rva - UPDATE_FN < 0x40, "inside the update") };
+        // Apply pending: blocked by a pending restart, applies the pending block.
+        assert!(has(&APPLY_PENDING, 0, &[0x80, 0xB9])); // cmp byte [rcx+d32],0
+        assert_eq!((imm(&APPLY_PENDING, 2), APPLY_PENDING.bytes[6]), (RESTART_PENDING, 0));
+        assert!(has(&APPLY_PENDING, 10, &[0x48, 0x8D, 0x91])); // lea rdx,[rcx+d32]
+        assert_eq!(imm(&APPLY_PENDING, 13), PENDING_BLOCK);
+        assert_eq!(APPLY_PENDING.bytes[20], 0xE9); // jmp rel32
+        let apply = rip(&APPLY_PENDING, 21, 25);
+        // Set: pending block + flag, or restart flag + restart block.
+        assert!(has(&SET, 0, &[0x48, 0x8D, 0x8E])); // lea rcx,[rsi+d32]
+        assert_eq!(imm(&SET, 3), PENDING_BLOCK);
+        assert_eq!(SET.bytes[10], 0xE8);
+        let copy = rip(&SET, 11, 15);
+        assert!(has(&SET, 15, &[0xC6, 0x86]) && has(&SET, 24, &[0xC6, 0x86])); // mov byte [rsi+d32],imm8
+        assert_eq!((imm(&SET, 17), SET.bytes[21]), (PENDING_APPLY, 1));
+        assert_eq!((imm(&SET, 26), SET.bytes[30]), (RESTART_PENDING, 1));
+        assert!(has(&SET, 31, &[0x48, 0x81, 0xC6])); // add rsi,imm32
+        assert_eq!(imm(&SET, 34), RESTART_BLOCK);
+        assert_eq!(PENDING_BLOCK - CURRENT_BLOCK, model::BLOCK_SIZE);
+        assert_eq!(RESTART_BLOCK - PENDING_BLOCK, model::BLOCK_SIZE);
+        const { assert!(RESTART_BLOCK + model::BLOCK_SIZE <= PENDING_APPLY && PENDING_APPLY < RESTART_PENDING) };
+        // Apply: the same copy into the current block, then its system part.
+        assert!(apply < APPLY_CURRENT.rva && APPLY_CURRENT.rva - apply < 0x800, "inside the apply");
+        assert!(has(&APPLY_CURRENT, 12, &[0x4C, 0x8D, 0xA6])); // lea r12,[rsi+d32]
+        assert_eq!(imm(&APPLY_CURRENT, 15), CURRENT_BLOCK);
+        assert!(has(&APPLY_CURRENT, 19, &[0x4C, 0x89, 0xF2])); // mov rdx,r14 (the new settings)
+        assert!(has(&APPLY_CURRENT, 137, &[0x4C, 0x89, 0xE1])); // mov rcx,r12
+        assert_eq!((APPLY_CURRENT.bytes[210], rip(&APPLY_CURRENT, 211, 215)), (0xE8, copy));
+        assert!(has(&APPLY_CURRENT, 194, &[0x8B, 0x86])); // the old base profile is kept
+        assert_eq!(imm(&APPLY_CURRENT, 196), CURRENT_BLOCK + model::BASE_PROFILE_OFFSET);
+        assert!(has(&APPLY_CURRENT, 233, &[0x48, 0x81, 0xC6])); // add rsi,imm32
+        assert_eq!(imm(&APPLY_CURRENT, 236), CURRENT_BLOCK + model::SYSTEM_PART);
+        assert_eq!(rip(&APPLY_CURRENT, 246, 250), APPLY_SYSTEM.rva);
+        // System part: output and scaling, at the model's field offsets.
+        assert!(has(&APPLY_SYSTEM, 16, &[0x48, 0x89, 0xCE])); // mov rsi,rcx
+        assert!(has(&APPLY_SYSTEM, 139, &[0x8B, 0x0D])); // mov ecx,[rip+d32]
+        assert_eq!(rip(&APPLY_SYSTEM, 141, 145), OUTPUT_W);
+        assert!(has(&APPLY_SYSTEM, 145, &[0x8B, 0x86]) && has(&APPLY_SYSTEM, 155, &[0x8B, 0x96]));
+        let output_field = model::SYSTEM_PART + imm(&APPLY_SYSTEM, 147);
+        assert_eq!(model::SYSTEM_PART + imm(&APPLY_SYSTEM, 157), output_field + 4);
+        assert_eq!(rip(&APPLY_SYSTEM, 162, 166), OUTPUT_WRITER.rva);
+        assert_eq!(rip(&APPLY_SYSTEM, 176, 180), OUTPUT_H);
+        assert_eq!(rip(&APPLY_SYSTEM, 185, 189), OUTPUT_WRITER.rva);
+        assert!(has(&APPLY_SYSTEM, 239, &[0x8B, 0x8E])); // mov ecx,[rsi+d32]
+        let scaling_field = model::SYSTEM_PART + imm(&APPLY_SYSTEM, 241);
+        assert_eq!(rip(&APPLY_SYSTEM, 246, 250), SCALING_WRITER.rva);
+        let offset = |key: &str| model::FIELDS.iter().find(|f| f.key() == key).unwrap().offset;
+        assert_eq!(offset("video.resolutionFullscreen"), output_field);
+        assert_eq!(offset("advanced.scalingMode"), scaling_field);
+        // Writers of the applied values and the render size.
+        assert!(has(&OUTPUT_WRITER, 0, &[0x89, 0x0D]) && has(&OUTPUT_WRITER, 6, &[0x89, 0x15]));
+        assert_eq!((rip(&OUTPUT_WRITER, 2, 6), rip(&OUTPUT_WRITER, 8, 12)), (OUTPUT_W, OUTPUT_H));
+        assert!(has(&SCALING_WRITER, 0, &[0x89, 0x0D]));
+        assert_eq!(rip(&SCALING_WRITER, 2, 6), SCALING_APPLIED);
+        assert!(has(&RENDER_SIZE, 20, &[0x89, 0x05]) && has(&RENDER_SIZE, 62, &[0x89, 0x05])); // mov [rip+d32],eax
+        assert_eq!((rip(&RENDER_SIZE, 22, 26), rip(&RENDER_SIZE, 64, 68)), (RENDER_W, RENDER_H));
+        assert!(has(&RENDER_SIZE, 28, &[0x48, 0x8D, 0x0D]) && has(&RENDER_SIZE, 39, &[0x48, 0x8D, 0x15]));
+        assert_eq!((rip(&RENDER_SIZE, 31, 35), rip(&RENDER_SIZE, 42, 46)), (RENDER_W, RENDER_H));
+        // Base profile: X unless the device query says Series S.
+        assert!(has(&BASE_PROFILE, 17, &[0x83, 0xF8, 0x02])); // cmp eax,2
+        assert!(has(&BASE_PROFILE, 20, &[0xB8]) && has(&BASE_PROFILE, 25, &[0xBA]));
+        assert_eq!(imm(&BASE_PROFILE, 21) as u32, model::SERIES_X_PROFILE);
+        assert_eq!(imm(&BASE_PROFILE, 26) as u32, model::SERIES_S_PROFILE);
+        assert!(has(&BASE_PROFILE, 36, &[0x0F, 0x44, 0xD0])); // cmove edx,eax
+        assert!(has(&BASE_PROFILE, 39, &[0x89, 0x96])); // mov [rsi+d32],edx
+        assert_eq!(imm(&BASE_PROFILE, 41), model::BASE_PROFILE_OFFSET);
+        const { assert!(model::BASE_PROFILE_OFFSET + 4 <= model::BLOCK_SIZE) };
+        assert_eq!(VTABLE_SLOTS[1], (MANAGER_VTABLE + 0x48, CURRENT_GETTER.rva));
+    }
+
+    #[test]
+    fn settings_sites_globals_and_vtables_lie_in_their_sections() {
+        let benchmark: Vec<CodeSite> = [COMMIT_RENDERED_FRAME, SCR_THREAD_UPDATE_ALL]
+            .into_iter()
+            .chain(CALLED_SITES)
+            .chain(ANCHORS)
+            .collect();
+        for (i, s) in settings::SITES.iter().enumerate() {
+            assert!(s.rva >= TEXT.0 && s.rva + s.bytes.len() <= TEXT.1, "{}", s.name);
+            assert!(s.name.starts_with("settings:") && s.bytes.len() >= 7, "{}", s.name);
+            let overlaps = |o: &CodeSite| s.rva < o.rva + o.bytes.len() && o.rva < s.rva + s.bytes.len();
+            assert!(!benchmark.iter().any(overlaps), "{}", s.name);
+            assert!(!settings::SITES[i + 1..].iter().any(overlaps), "{}", s.name);
+        }
+        for (rva, width) in settings::GLOBALS {
+            assert!(rva >= DATA.0 && rva + width <= DATA.1 && rva % width == 0, "{rva:#x}");
+            assert!(!DATA_GLOBALS.iter().any(|g| g.0 == rva), "{rva:#x}");
+        }
+        for vt in [settings::MANAGER_VTABLE, settings::BLOCK_VTABLE] {
+            assert!(vt >= RDATA.0 && vt + 8 <= RDATA.1 && vt % 8 == 0, "{vt:#x}");
+        }
+        for (slot, f) in settings::VTABLE_SLOTS {
+            assert!(slot >= RDATA.0 && slot + 8 <= RDATA.1 && slot % 8 == 0, "{slot:#x}");
+            assert!(f >= TEXT.0 && f < TEXT.1, "{f:#x}");
+        }
+        assert!(TEXT.1 <= RDATA.0 && RDATA.1 <= DATA.0);
     }
 
     #[test]

@@ -260,8 +260,15 @@ pub struct BuildCheck {
     pub image: Image,
     pub anchors: bool,
     pub sites: Vec<SiteCheck>,
-    /// Every `.data` global BenchFlight touches is committed and writable.
+    /// Every `.data` global the benchmark touches is committed and writable.
     pub data_ok: bool,
+    /// The settings reader's sites (`title::settings::SITES`): a mismatch
+    /// switches the settings reader off, never the benchmark.
+    pub settings_sites: Vec<SiteCheck>,
+    /// Both manager vtable slots point to their verified functions.
+    pub settings_vtables_ok: bool,
+    /// Every `.data` global the settings reader reads is readable.
+    pub settings_globals_ok: bool,
 }
 
 impl BuildCheck {
@@ -285,10 +292,39 @@ impl BuildCheck {
         out
     }
 
-    /// `(name, status)` pairs for the run document.
+    /// The settings reader may run: the build is verified and every
+    /// settings site, vtable slot and global matches.
+    pub fn settings_ready(&self) -> bool {
+        self.verified()
+            && self.settings_vtables_ok
+            && self.settings_globals_ok
+            && self.settings_sites.iter().all(|s| s.state == SiteState::Ok)
+    }
+
+    /// Why the settings reader stays off (empty when it may run).
+    pub fn settings_problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.verified() {
+            out.push("the build check failed".to_owned());
+        }
+        for s in self.settings_sites.iter().filter(|s| s.state != SiteState::Ok) {
+            out.push(format!("{} (rva {:#x}): {}", s.name, s.rva, s.state.describe()));
+        }
+        if !self.settings_vtables_ok {
+            out.push("the settings manager vtable does not point to the verified functions".to_owned());
+        }
+        if !self.settings_globals_ok {
+            out.push("the settings globals are not readable".to_owned());
+        }
+        out
+    }
+
+    /// `(name, status)` pairs for the run document: the benchmark's sites,
+    /// then the settings reader's.
     pub fn site_list(&self) -> Vec<(String, String)> {
         self.sites
             .iter()
+            .chain(&self.settings_sites)
             .map(|s| (s.name.to_owned(), s.state.describe()))
             .collect()
     }
@@ -301,9 +337,8 @@ pub fn all_sites() -> impl Iterator<Item = CodeSite> {
         .chain(title::CALLED_SITES)
 }
 
-pub fn verify_build(m: &impl Memory, image: Image) -> BuildCheck {
-    let base = image.base;
-    let sites = all_sites()
+fn check_sites(m: &impl Memory, base: usize, sites: impl Iterator<Item = CodeSite>) -> Vec<SiteCheck> {
+    sites
         .map(|s| {
             let state = match read_vec(m, base + s.rva, s.bytes.len()) {
                 None => SiteState::Unreadable,
@@ -319,15 +354,29 @@ pub fn verify_build(m: &impl Memory, image: Image) -> BuildCheck {
                 state,
             }
         })
-        .collect();
+        .collect()
+}
+
+pub fn verify_build(m: &impl Memory, image: Image) -> BuildCheck {
+    let base = image.base;
     let data_ok = title::DATA_GLOBALS
         .iter()
         .all(|&(rva, width)| m.writable(base + rva, width));
+    // A slot holds `base + function` once the loader relocated `.rdata`.
+    let settings_vtables_ok = title::settings::VTABLE_SLOTS.iter().all(|&(slot, f)| {
+        read_vec(m, base + slot, 8).is_some_and(|b| b == ((base + f) as u64).to_le_bytes())
+    });
+    let settings_globals_ok = title::settings::GLOBALS
+        .iter()
+        .all(|&(rva, width)| read_vec(m, base + rva, width).is_some());
     BuildCheck {
         image,
         anchors: anchors_match(m, base),
-        sites,
+        sites: check_sites(m, base, all_sites()),
         data_ok,
+        settings_sites: check_sites(m, base, title::settings::SITES.into_iter()),
+        settings_vtables_ok,
+        settings_globals_ok,
     }
 }
 
@@ -425,17 +474,22 @@ pub(crate) mod tests {
         }
 
         /// A complete synthetic copy of the build at `base`: header, both
-        /// anchors, every verified site and writable `.data`.
+        /// anchors, every verified site (the settings reader's included),
+        /// the relocated settings vtable slots and writable `.data`.
         pub(crate) fn title_at(base: usize, with_header: bool) -> Self {
             let mut m = Self::default();
             m.region(base, base, PAGE, false, false);
             m.region(base + title::TEXT.0, base, title::TEXT.1 - title::TEXT.0, true, false);
+            m.region(base + title::RDATA.0, base, title::RDATA.1 - title::RDATA.0, false, false);
             m.region(base + title::DATA.0, base, title::DATA.1 - title::DATA.0, false, true);
             if with_header {
                 m.map(base, &synthetic_header());
             }
-            for s in all_sites().chain(title::ANCHORS) {
+            for s in all_sites().chain(title::ANCHORS).chain(title::settings::SITES) {
                 m.map(base + s.rva, s.bytes);
+            }
+            for (slot, f) in title::settings::VTABLE_SLOTS {
+                m.map(base + slot, &((base + f) as u64).to_le_bytes());
             }
             m
         }
@@ -547,6 +601,10 @@ pub(crate) mod tests {
         assert!(check.verified(), "{:?}", check.problems());
         assert_eq!(check.sites.len(), 8);
         assert!(check.problems().is_empty());
+        assert!(check.settings_ready(), "{:?}", check.settings_problems());
+        assert_eq!(check.settings_sites.len(), 12);
+        assert_eq!(check.site_list().len(), 20);
+        assert_eq!(check.site_list()[8], ("settings:holder-thunk".to_owned(), "ok".to_owned()));
 
         // Another tool detoured the camera commit with `jmp rel32`.
         let mut hooked = FakeMemory::title_at(base, true);
@@ -573,6 +631,57 @@ pub(crate) mod tests {
             r.writable = false;
         }
         assert!(!verify_build(&ro, img).verified());
+        assert!(!verify_build(&ro, img).settings_ready(), "never without a verified build");
+    }
+
+    #[test]
+    fn a_settings_mismatch_switches_off_only_the_settings_reader() {
+        let base = 0x7FF6_2000_0000usize;
+        let img = Image { base, source: BaseSource::AllocationScan, pe: None };
+        // Different code in the system part of the apply.
+        let mut m = FakeMemory::title_at(base, false);
+        let site = title::settings::APPLY_SYSTEM;
+        m.map(base + site.rva + 139, &[0x90; 6]);
+        let check = verify_build(&m, img);
+        assert!(check.verified(), "the benchmark runs: {:?}", check.problems());
+        assert!(!check.settings_ready());
+        assert_eq!(
+            check.settings_problems(),
+            [format!("settings:apply-system (rva {:#x}): bytes differ", site.rva)]
+        );
+        assert!(check.site_list().contains(&("settings:apply-system".to_owned(), "bytes differ".to_owned())));
+        // Another tool detoured the set function.
+        let mut m = FakeMemory::title_at(base, false);
+        let at = base + title::settings::SET.rva;
+        m.map(at, &[0xE9, 0x00, 0x20, 0x00, 0x00]);
+        let check = verify_build(&m, img);
+        assert!(check.verified() && !check.settings_ready());
+        assert!(check.settings_problems()[0].contains("hooked by another tool (jmp rel32"), "{:?}", check.settings_problems());
+        // A vtable slot that is not relocated to this base (or points elsewhere).
+        let mut m = FakeMemory::title_at(base, false);
+        let (slot, f) = title::settings::VTABLE_SLOTS[1];
+        m.map(base + slot, &((title::PREFERRED_BASE + f) as u64).to_le_bytes());
+        let check = verify_build(&m, img);
+        assert!(check.verified() && !check.settings_ready());
+        assert_eq!(check.settings_problems(), ["the settings manager vtable does not point to the verified functions"]);
+        // A global outside every mapped region.
+        let mut m = FakeMemory::title_at(base, false);
+        m.regions.retain(|r| r.base != base + title::DATA.0);
+        m.region(base + title::DATA.0, base, title::settings::RENDER_W - title::DATA.0, false, true);
+        let check = verify_build(&m, img);
+        assert!(!check.settings_globals_ok && !check.settings_ready());
+    }
+
+    #[test]
+    fn every_base_source_is_in_the_published_schema() {
+        let schema: serde_json::Value =
+            serde_json::from_str(include_str!("../../../docs/schema/run.v1.schema.json")).unwrap();
+        let allowed = &schema["properties"]["build"]["properties"]["base_source"]["enum"];
+        let names: Vec<&str> = [BaseSource::Preferred, BaseSource::ModuleHandle, BaseSource::AllocationScan, BaseSource::AnchorScan]
+            .into_iter()
+            .map(BaseSource::name)
+            .collect();
+        assert_eq!(allowed, &serde_json::json!(names));
     }
 
     #[test]
@@ -646,55 +755,101 @@ pub(crate) mod tests {
         assert!(err.contains("stopped"));
     }
 
+    /// A synthetic copy of the build in real memory of this process: the
+    /// full `SizeOfImage` reserved, only the pages that hold the header, the
+    /// code sites, the settings vtable slots and the `.data` globals
+    /// committed (header read only, code read + execute). Released on drop.
+    /// One at a time: a scan of the process must find exactly this one.
+    pub(crate) struct Reservation {
+        pub base: usize,
+        _one_at_a_time: std::sync::MutexGuard<'static, ()>,
+    }
+
+    static RESERVATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    impl Reservation {
+        pub(crate) fn new() -> Self {
+            use windows_sys::Win32::System::Memory::{
+                MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_NOACCESS, PAGE_READONLY, VirtualAlloc, VirtualProtect,
+            };
+            let guard = RESERVATION.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let size = title::PE_SIZE_OF_IMAGE as usize;
+            // SAFETY: plain reservation, released by `drop`.
+            let base = unsafe { VirtualAlloc(std::ptr::null(), size, MEM_RESERVE, PAGE_NOACCESS) } as usize;
+            assert_ne!(base, 0);
+            let r = Self { base, _one_at_a_time: guard };
+            r.write(base, &synthetic_header());
+            let code = || all_sites().chain(title::ANCHORS).chain(title::settings::SITES);
+            for s in code() {
+                r.write(base + s.rva, s.bytes);
+            }
+            for (slot, f) in title::settings::VTABLE_SLOTS {
+                r.write(base + slot, &((base + f) as u64).to_le_bytes());
+            }
+            for (rva, width) in title::DATA_GLOBALS.into_iter().chain(title::settings::GLOBALS) {
+                r.commit(base + rva, width);
+            }
+            let protect = |addr: usize, len: usize, prot| {
+                let start = addr & !(PAGE - 1);
+                let end = (addr + len + PAGE - 1) & !(PAGE - 1);
+                let mut old = 0;
+                // SAFETY: committed pages of our reservation.
+                assert_ne!(unsafe { VirtualProtect(start as _, end - start, prot, &mut old) }, 0);
+            };
+            protect(base, PAGE, PAGE_READONLY);
+            for s in code() {
+                protect(base + s.rva, s.bytes.len(), PAGE_EXECUTE_READ);
+            }
+            r
+        }
+
+        /// Commits the pages of `[addr, addr + len)` read-write (pages
+        /// already committed keep their protection).
+        pub(crate) fn commit(&self, addr: usize, len: usize) {
+            use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
+            assert!(addr >= self.base && addr + len <= self.base + title::PE_SIZE_OF_IMAGE as usize);
+            let mut page = addr & !(PAGE - 1);
+            while page < addr + len {
+                // Every committed page of the reservation is readable.
+                if !mem::query(page).is_some_and(|r| r.readable) {
+                    // SAFETY: a page of our own reservation.
+                    let p = unsafe { VirtualAlloc(page as _, PAGE, MEM_COMMIT, PAGE_READWRITE) };
+                    assert!(!p.is_null());
+                }
+                page += PAGE;
+            }
+        }
+
+        /// Writes `bytes` into committed read-write pages of the reservation.
+        pub(crate) fn write(&self, addr: usize, bytes: &[u8]) {
+            self.commit(addr, bytes.len());
+            // SAFETY: committed above; pages that were made read-only or
+            // executable are never written again (callers write `.data`).
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len()) };
+        }
+    }
+
+    impl Drop for Reservation {
+        fn drop(&mut self) {
+            use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
+            // SAFETY: release our own reservation.
+            let freed = unsafe { VirtualFree(self.base as _, 0, MEM_RELEASE) };
+            assert_ne!(freed, 0);
+        }
+    }
+
     #[test]
     fn real_process_scan_finds_a_synthetic_title_in_reserved_memory() {
-        use windows_sys::Win32::System::Memory::{
-            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
-            VirtualAlloc, VirtualFree, VirtualProtect,
-        };
-        // Reserve the full SizeOfImage and commit only the pages that hold
-        // the header, the code sites and the .data globals.
-        let size = title::PE_SIZE_OF_IMAGE as usize;
-        // SAFETY: plain reservation, released at the end of the test.
-        let base = unsafe { VirtualAlloc(std::ptr::null(), size, MEM_RESERVE, PAGE_NOACCESS) } as usize;
-        assert_ne!(base, 0);
-        let commit = |addr: usize, len: usize| {
-            let start = addr & !(PAGE - 1);
-            let end = (addr + len + PAGE - 1) & !(PAGE - 1);
-            // SAFETY: inside our own reservation.
-            let p = unsafe { VirtualAlloc(start as _, end - start, MEM_COMMIT, PAGE_READWRITE) };
-            assert!(!p.is_null());
-        };
-        let write = |addr: usize, bytes: &[u8]| {
-            commit(addr, bytes.len());
-            // SAFETY: committed read-write above.
-            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len()) };
-        };
-        write(base, &synthetic_header());
-        for s in all_sites().chain(title::ANCHORS) {
-            write(base + s.rva, s.bytes);
-        }
-        for (rva, width) in title::DATA_GLOBALS {
-            commit(base + rva, width);
-        }
-        let protect = |addr: usize, len: usize, prot| {
-            let mut old = 0;
-            // SAFETY: committed pages of our reservation.
-            assert_ne!(unsafe { VirtualProtect(addr as _, len, prot, &mut old) }, 0);
-        };
-        protect(base, PAGE, PAGE_READONLY);
-        for s in all_sites().chain(title::ANCHORS) {
-            let start = (base + s.rva) & !(PAGE - 1);
-            let end = (base + s.rva + s.bytes.len() + PAGE - 1) & !(PAGE - 1);
-            protect(start, end - start, PAGE_EXECUTE_READ);
-        }
+        let r = Reservation::new();
         let found = discover(&Process, None, false);
         let anchors = discover(&Process, None, true);
-        // SAFETY: release our own reservation.
-        let freed = unsafe { VirtualFree(base as _, 0, MEM_RELEASE) };
-        assert_ne!(freed, 0);
         let Probe::Found(img) = found else { panic!("{found:?}") };
-        assert_eq!((img.base, img.source), (base, BaseSource::AllocationScan));
-        assert!(matches!(anchors, Probe::Found(i) if i.base == base));
+        assert_eq!((img.base, img.source), (r.base, BaseSource::AllocationScan));
+        assert!(matches!(anchors, Probe::Found(i) if i.base == r.base));
+        // The build check over real memory: every site, writable .data, the
+        // settings sites, relocated vtable slots and readable globals.
+        let check = verify_build(&Process, img);
+        assert!(check.verified(), "{:?}", check.problems());
+        assert!(check.settings_ready(), "{:?}", check.settings_problems());
     }
 }

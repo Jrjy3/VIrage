@@ -19,6 +19,7 @@ pub mod privacy;
 pub mod report;
 pub mod route;
 pub mod series;
+pub mod settings;
 pub mod stats;
 pub mod verify;
 

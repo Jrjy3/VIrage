@@ -28,6 +28,7 @@ use benchflight_model::report::{
     utc_iso8601, validate_run,
 };
 use benchflight_model::route::{ArcSpline, FlightRoute, MAX_ROUTE_BYTES, SHIPPED_ROUTES};
+use benchflight_model::settings::{PrewarmRef, Preset, SettingsRecord, Snapshot, snapshot_problems};
 use benchflight_model::{MOD_VERSION, html, series};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -38,6 +39,7 @@ use crate::envlock::EnvTarget;
 use crate::image::{self, BuildCheck, Process};
 use crate::presents::{PresentTrace, TraceError};
 use crate::runtime::{self, Runtime};
+use crate::settings::Reader;
 use crate::sysinfo::{self, Dxgi};
 use crate::telemetry::Sampler;
 use crate::title;
@@ -254,6 +256,8 @@ pub struct Context {
     /// One DXGI factory for the whole session (adapter choice for the
     /// telemetry and the background sampler of every run).
     pub dxgi: Option<Dxgi>,
+    /// The settings reader, or why the build check left it off.
+    pub settings: Result<Reader, String>,
 }
 
 /// What a run measured besides its frames.
@@ -262,6 +266,9 @@ pub struct Extras {
     pub telemetry: Telemetry,
     pub background: Option<BackgroundLoad>,
     pub frame_generation: FrameGenCheck,
+    /// The title's settings at the start and the end of the measurement,
+    /// and the prewarm run this run follows.
+    pub settings: SettingsRecord,
 }
 
 impl Context {
@@ -324,6 +331,7 @@ impl Context {
             telemetry: extras.telemetry,
             frame_generation: extras.frame_generation,
             background: extras.background,
+            settings: extras.settings,
             notes,
             integrity: Integrity {
                 mod_sha256: self.mod_sha256.clone(),
@@ -361,7 +369,7 @@ impl Context {
         }
         let json = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
         write_atomic(&dir.join(format!("{stem}.json")), json.as_bytes()).map_err(io)?;
-        write_atomic(&dir.join(format!("{stem}.txt")), report.to_txt().as_bytes()).map_err(io)?;
+        write_atomic(&dir.join(format!("{stem}.txt")), report.to_txt(&self.config).as_bytes()).map_err(io)?;
         Ok((format!("{stem}.json"), doc))
     }
 }
@@ -577,6 +585,11 @@ fn setup(paths: Paths, config: Config, warnings: Vec<String>) -> Result<(Context
     if !check.verified() {
         return Err(format!("build check failed: {}", check.problems().join("; ")));
     }
+    let settings = Reader::new(&check);
+    match &settings {
+        Ok(_) => info!("settings reader on: all {} settings sites match", title::settings::SITES.len()),
+        Err(e) => warn!("{e}: every run records its settings as unavailable"),
+    }
     if !crate::module_pinned() {
         return Err("BenchFlight.asi could not be pinned in memory, so no hook is installed (an unload would leave the title jumping into freed code)".into());
     }
@@ -623,6 +636,7 @@ fn setup(paths: Paths, config: Config, warnings: Vec<String>) -> Result<(Context
         port_sha256,
         notes,
         dxgi,
+        settings,
     };
     Ok((ctx, rt))
 }
@@ -731,6 +745,9 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut Hotkey) -> bool 
         c.measured_runs,
         dir.display()
     );
+    // The prewarm run the measured runs follow: this session's, or in the
+    // runner's fresh-process mode the prewarm.json already in the folder.
+    let mut prewarm = if plan.contains(&RunKind::Prewarm) { None } else { folder_prewarm(ctx, &dir) };
     let mut docs: Vec<(String, Value)> = Vec::new();
     let mut all_valid = true;
     let mut cancelled = false;
@@ -753,6 +770,7 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut Hotkey) -> bool 
                     result: skipped_result(kind, &reason),
                     extras: Extras {
                         frame_generation: FrameGenCheck::unavailable("run not flown"),
+                        settings: SettingsRecord::unavailable("run not flown"),
                         ..Extras::default()
                     },
                 }
@@ -765,10 +783,17 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut Hotkey) -> bool 
         if kind != RunKind::Prewarm {
             all_valid &= result.valid();
         }
-        match ctx.write_run(&dir, result, flight.extras, &series_id, &run_started) {
+        let mut extras = flight.extras;
+        if kind != RunKind::Prewarm {
+            extras.settings.prewarm = prewarm.clone();
+        }
+        match ctx.write_run(&dir, result, extras, &series_id, &run_started) {
             Ok((file, doc)) => {
+                if kind == RunKind::Prewarm {
+                    prewarm = prewarm_ref(ctx, &file, &doc, PrewarmRef::THIS_SESSION);
+                }
                 info!(
-                    "{}: {} | frames {} | avg {} fps | {} | background {} | written {file}",
+                    "{}: {} | frames {} | avg {} fps | {} | background {} | settings {} | written {file}",
                     kind.stem(),
                     if result.valid() { "VALID".to_owned() } else { format!("INVALID ({})", reason.as_deref().unwrap_or("?")) },
                     result.frames.len(),
@@ -777,6 +802,7 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut Hotkey) -> bool 
                     doc.get("background")
                         .filter(|b| !b.is_null())
                         .map_or("n/a".into(), benchflight_model::background::verdict_from_json),
+                    benchflight_model::settings::seal_of(&doc).unwrap_or("n/a"),
                 );
                 docs.push((file, doc));
             }
@@ -817,6 +843,67 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut Hotkey) -> bool 
     beep(c.beep, if ok { BEEP_OK } else { BEEP_FAIL });
     log::flush();
     ok
+}
+
+/// The prewarm reference of a written prewarm document (`None`, with a
+/// warning, if it cannot rate the runs: other route, other port, edited).
+fn prewarm_ref(ctx: &Context, file: &str, doc: &Value, source: &str) -> Option<PrewarmRef> {
+    PrewarmRef::from_doc(file, doc, source, &ctx.route.sha256, &ctx.port_sha256)
+        .map_err(|e| warn!("the prewarm run cannot rate the measured runs: {e}"))
+        .ok()
+}
+
+/// The runner's fresh-process mode: the prewarm run flown by an earlier
+/// process into the same series folder, if there is one.
+fn folder_prewarm(ctx: &Context, dir: &Path) -> Option<PrewarmRef> {
+    let file = format!("{}.json", RunKind::Prewarm.stem());
+    let text = std::fs::read_to_string(dir.join(&file)).ok()?;
+    let doc: Value = serde_json::from_str(&text)
+        .map_err(|e| warn!("{file} in the series folder is not JSON ({e}): runs are not rated against it"))
+        .ok()?;
+    let found = prewarm_ref(ctx, &file, &doc, PrewarmRef::SERIES_FOLDER);
+    if found.is_some() {
+        info!("measured runs follow {file} of the series folder");
+    }
+    found
+}
+
+/// The settings in effect now, decoded; the status text on failure.
+fn read_settings(reader: &Result<Reader, String>, m: &impl image::Memory) -> Result<Snapshot, String> {
+    let reader = reader.as_ref().map_err(|e| format!("unavailable: {e}"))?;
+    let raw = reader.read(m, sleep).map_err(|e| format!("read failed: {e}"))?;
+    Snapshot::decode(&raw).map_err(|e| format!("read failed: {e}"))
+}
+
+/// The settings of one run: read on the worker thread at the first poll in
+/// the measuring phase and at the first poll after it, so within one poll
+/// interval of the start and of the end of the measurement.
+#[derive(Default)]
+struct SettingsReads {
+    start: Option<Result<Snapshot, String>>,
+    end: Option<Result<Snapshot, String>>,
+}
+
+impl SettingsReads {
+    fn poll(&mut self, measuring: bool, read: impl FnOnce() -> Result<Snapshot, String>) {
+        if self.start.is_none() {
+            if measuring {
+                self.start = Some(read());
+            }
+        } else if self.end.is_none() && !measuring {
+            self.end = Some(read());
+        }
+    }
+
+    /// The record of the run (its prewarm reference is set by the series).
+    fn record(self) -> SettingsRecord {
+        let missing = |what: &str| Err(format!("unavailable: {what}"));
+        SettingsRecord {
+            start: self.start.unwrap_or_else(|| missing("the run never reached its measurement")),
+            end: self.end.unwrap_or_else(|| missing("the end of the measurement was not seen")),
+            prewarm: None,
+        }
+    }
 }
 
 fn skipped_result(kind: RunKind, reason: &str) -> RunResult {
@@ -984,6 +1071,18 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, hotkey: &mut Hotkey, 
     background.set_baseline();
     let before = background.baseline_verdict();
     info!("background before {}: {before}", kind.stem());
+    match read_settings(&ctx.settings, &Process) {
+        Ok(s) => {
+            info!("settings before {}: {}", kind.stem(), s.label("FG:?"));
+            if kind != RunKind::Prewarm && c.preset != Preset::Custom {
+                match snapshot_problems(&s, c.preset).as_slice() {
+                    [] => info!("preset {}: the settings in effect match it", c.preset.key()),
+                    problems => warn!("preset {}: {}", c.preset.key(), problems.join("; ")),
+                }
+            }
+        }
+        Err(e) => warn!("settings before {}: not read ({e})", kind.stem()),
+    }
 
     let started = rt.with_engine(|e| e.start(plan));
     let run_id = match started {
@@ -1008,6 +1107,7 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, hotkey: &mut Hotkey, 
     let mut last_frames = 0u64;
     let mut last_progress = Instant::now();
     let mut next_report = 10.0f64;
+    let mut settings = SettingsReads::default();
     loop {
         sleep(POLL);
         log::flush();
@@ -1025,6 +1125,7 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, hotkey: &mut Hotkey, 
         if st.run_id != run_id {
             return Flown::Skipped("run replaced".into());
         }
+        settings.poll(st.phase == Phase::Measuring, || read_settings(&ctx.settings, &Process));
         if st.frames_seen != last_frames {
             last_frames = st.frames_seen;
             last_progress = Instant::now();
@@ -1046,12 +1147,19 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, hotkey: &mut Hotkey, 
         let (telemetry, background) = samplers.map_or_else(|| (Telemetry::default(), None), Samplers::finish);
         let frame_generation = frame_generation_check(&trace, &result);
         drop(trace);
+        let settings = settings.record();
+        for (edge, read) in [("start", &settings.start), ("end", &settings.end)] {
+            if let Err(e) = read {
+                warn!("{}: settings at the {edge} of the measurement: {e}", kind.stem());
+            }
+        }
         return Flown::Result(Box::new(Flight {
             result,
             extras: Extras {
                 telemetry,
                 background,
                 frame_generation,
+                settings,
             },
         }));
     }
@@ -1083,7 +1191,10 @@ mod tests {
                 image_base: title::PREFERRED_BASE as u64,
                 base_source: "preferred".into(),
                 pe_timestamp: Some(title::PE_TIMESTAMP),
-                sites: image::all_sites().map(|s| (s.name.to_owned(), "ok".to_owned())).collect(),
+                sites: image::all_sites()
+                    .chain(title::settings::SITES)
+                    .map(|s| (s.name.to_owned(), "ok".to_owned()))
+                    .collect(),
             },
             system: SystemInfo {
                 os: "Windows 11 Pro 23H2".into(),
@@ -1105,6 +1216,7 @@ mod tests {
             port_sha256: "2".repeat(64),
             notes: Vec::new(),
             dxgi: None,
+            settings: Err("settings reader off in this test".into()),
             config,
         }
     }
@@ -1163,25 +1275,34 @@ mod tests {
 
     /// The whole offline chain: simulated title -> engine -> CSV/JSON/TXT
     /// files -> independent verifier, for a prewarm run plus two measured
-    /// runs, and the series summary.
+    /// runs, and the series summary. The settings come from a simulated
+    /// title memory through the settings reader, read at the edges of each
+    /// measurement as `fly` does, against the 1440p-high preset.
     #[test]
     fn simulated_series_writes_files_that_pass_the_verifier() {
+        use crate::settings::tests::{fake_title, reader, sample_block};
         let dir = temp_dir("series");
-        let config = Config { measured_runs: 2, ..Config::default() };
-        let ctx = context(&dir, config);
+        let config = Config { measured_runs: 2, preset: Preset::High1440, ..Config::default() };
+        let mut ctx = context(&dir, config);
+        let base = title::PREFERRED_BASE;
+        let memory = fake_title(base, &sample_block(base));
+        ctx.settings = Ok(reader(&memory, base));
         let route_bytes = ctx.route.bytes.clone();
         std::fs::write(dir.join(&ctx.route.file_name), &route_bytes).unwrap();
-        let mut docs = Vec::new();
+        let mut docs: Vec<(String, Value)> = Vec::new();
+        let mut prewarm = None;
         for (i, kind) in ctx.config.run_plan().into_iter().enumerate() {
             let mut sim = Sim::new();
             let mut p = ctx.plan(kind);
             p.max_frames = plan(SHIPPED_ROUTES[0].1).max_frames;
             sim.engine.start(p).unwrap();
+            let mut reads = SettingsReads::default();
             // A cold first run: one 300 ms compile hitch after 3 s.
             for n in 0..20_000 {
                 let dt = if kind == RunKind::Prewarm && n == 900 { 300.0 } else { 16.0 + (n % 7) as f64 * 0.3 };
                 let streaming = if (2000..2006).contains(&n) { crate::title::SYS_PAUSE_STREAMING } else { 0 };
                 sim.frame(dt, streaming, false, 1);
+                reads.poll(sim.engine.phase() == Phase::Measuring, || read_settings(&ctx.settings, &memory));
                 if sim.engine.phase() == Phase::Done {
                     break;
                 }
@@ -1215,14 +1336,32 @@ mod tests {
             let background = background.finish();
             assert!(background.baseline.is_some() && background.samples.len() == 3);
             let frames = result.frames.len() as u64;
-            let extras = Extras {
+            let mut extras = Extras {
                 telemetry: sampler_tel,
                 background: Some(background),
                 frame_generation: FrameGenCheck::measured(frames, 1, frames),
+                settings: reads.record(),
             };
+            if kind != RunKind::Prewarm {
+                extras.settings.prewarm = prewarm.clone();
+            }
             let (file, doc) = ctx
                 .write_run(&dir, &result, extras, "20261213-101500Z_city_60s", &now_utc())
                 .unwrap();
+            if kind == RunKind::Prewarm {
+                prewarm = prewarm_ref(&ctx, &file, &doc, PrewarmRef::THIS_SESSION);
+                assert!(prewarm.as_ref().is_some_and(|p| p.valid && p.fingerprint.is_some()), "{prewarm:?}");
+                assert_eq!(doc["settings"]["seal"], Value::String("NOT RATED (prewarm run)".into()));
+            } else {
+                let seal = "VALIDATED \u{b7} 1440P-HIGH";
+                assert_eq!(doc["settings"]["seal"], Value::String(seal.into()), "{:#}", doc["settings"]);
+                assert_eq!(doc["settings"]["prewarm"]["source"], Value::String("this_session".into()));
+                assert_eq!(doc["settings"]["prewarm"]["report_sha256"], docs[0].1["integrity"]["report_sha256"]);
+                let txt = std::fs::read_to_string(dir.join(format!("{}.txt", kind.stem()))).unwrap();
+                assert!(txt.contains(&format!("\nSettings: {seal} | 1440p | Render 1706x960 | Base:X | ")), "{txt}");
+            }
+            assert_eq!(doc["settings"]["status"], Value::String("ok".into()));
+            assert_eq!(doc["settings"]["changed_during_run"], serde_json::json!([]));
             assert_eq!(file, format!("{}.json", kind.stem()));
             assert_eq!(doc["is_warmup_run"], Value::Bool(kind == RunKind::Prewarm), "run {i}");
             validate_run(&doc).unwrap();
@@ -1250,9 +1389,29 @@ mod tests {
         assert_eq!(docs[0].1["suspected_cold_cache"], Value::Bool(true), "the prewarm run saw the hitch");
         let sum = write_series(&dir, &docs, 2, Vec::new()).unwrap();
         assert_eq!(sum["runs_valid"].as_u64(), Some(2), "{sum:#}");
+        assert_eq!(sum["comparability"]["settings"], Value::String(benchflight_model::settings::FAIR_MATCH.into()));
         let text = std::fs::read_to_string(dir.join("series_summary.json")).unwrap();
         let v = verify::verify_series(&text, &docs);
         assert!(v.passed(), "{}", v.to_text());
+        assert_eq!(v.checks.iter().filter(|c| c.name == "prewarm_reference" && c.ok == Some(true)).count(), 2);
+        // The runner's fresh-process mode: a later process in the same
+        // folder, without a prewarm run of its own, follows this prewarm run.
+        let mut fresh = ctx.config.clone();
+        (fresh.series_dir, fresh.warmup_runs, fresh.measured_runs, fresh.first_run_index) = (Some(dir.clone()), Some(0), 1, 3);
+        assert_eq!(fresh.run_plan(), vec![RunKind::Measured(3)]);
+        let later = context(&dir, fresh);
+        let p = folder_prewarm(&later, &dir).unwrap();
+        assert_eq!((p.source.as_str(), p.file.as_str()), (PrewarmRef::SERIES_FOLDER, "prewarm.json"));
+        assert_eq!((p.report_sha256.clone(), p.fingerprint.clone()), {
+            let own = prewarm.clone().unwrap();
+            (own.report_sha256, own.fingerprint)
+        });
+        // An edited prewarm.json (hash no longer matches) rates nothing.
+        let elsewhere = temp_dir("series-edited-prewarm");
+        let edited = std::fs::read_to_string(dir.join("prewarm.json")).unwrap().replacen("\"avg_fps\": ", "\"avg_fps\": 1", 1);
+        std::fs::write(elsewhere.join("prewarm.json"), edited).unwrap();
+        assert_eq!(folder_prewarm(&later, &elsewhere), None);
+        assert_eq!(folder_prewarm(&later, &temp_dir("series-empty")), None);
         // report.html: all three runs, read back from disk and verified.
         assert_eq!(write_report(&dir, &docs, "legend-1.2", &ctx.route.file_name), Ok(3));
         let page = std::fs::read_to_string(dir.join("report.html")).unwrap();
@@ -1266,6 +1425,7 @@ mod tests {
         for (r, (file, doc)) in runs.iter().zip(&docs) {
             assert_eq!(r["file"].as_str(), Some(file.as_str()));
             assert_eq!(r["verified"], Value::Bool(true), "{file}");
+            assert_eq!(r["seal_class"], Value::String(if file == "prewarm.json" { "muted" } else { "good" }.into()), "{file}");
             assert_eq!(r["dt"].as_array().unwrap().len() as u64, doc["frames"].as_u64().unwrap(), "{file}");
             assert_eq!(r["fg"], Value::String("FG:Off".into()));
         }
@@ -1308,6 +1468,74 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `fly` reads the settings once when the measurement starts and once
+    /// when it ends; a change in between is in the record and costs the seal.
+    #[test]
+    fn settings_are_read_at_the_edges_of_the_measurement() {
+        use crate::settings::tests::{fake_title, reader, sample_block, set_live_field};
+        use benchflight_model::settings::RunFacts;
+        let base = title::PREFERRED_BASE;
+        let mut memory = fake_title(base, &sample_block(base));
+        let on: Result<Reader, String> = Ok(reader(&memory, base));
+        let mut sim = Sim::new();
+        sim.engine.start(plan(SHIPPED_ROUTES[0].1)).unwrap();
+        let mut reads = SettingsReads::default();
+        let (mut at, mut first_measuring, mut last_measuring) = (Vec::new(), None, None);
+        for n in 0..20_000u32 {
+            sim.frame(16.0, 0, false, 1);
+            let phase = sim.engine.phase();
+            if phase == Phase::Measuring {
+                first_measuring.get_or_insert(n);
+                last_measuring = Some(n);
+            }
+            reads.poll(phase == Phase::Measuring, || {
+                at.push((n, phase));
+                read_settings(&on, &memory)
+            });
+            // Half way through, the player switches hair quality to Ultra.
+            if n == 2500 {
+                assert_eq!(phase, Phase::Measuring);
+                set_live_field(&mut memory, "graphics.hairQuality", &3u32.to_le_bytes());
+            }
+            if phase == Phase::Done {
+                break;
+            }
+        }
+        let (first, last) = (first_measuring.unwrap(), last_measuring.unwrap());
+        assert_eq!(at.len(), 2, "{at:?}");
+        assert_eq!(at[0], (first, Phase::Measuring));
+        assert!(at[1].0 == last + 1 && at[1].1 != Phase::Measuring, "{at:?}");
+        let rec = reads.record();
+        let hair = |s: &Snapshot| s.value("graphics.hairQuality").cloned();
+        assert_eq!(hair(rec.start.as_ref().unwrap()), Some(Value::String("High".into())));
+        assert_eq!(hair(rec.end.as_ref().unwrap()), Some(Value::String("Ultra".into())));
+        let facts = RunFacts {
+            preset: Preset::High1440,
+            is_warmup_run: false,
+            valid: true,
+            invalid_reason: None,
+            frame_generation: FrameGenCheck::measured(3600, 1, 3600),
+        };
+        let doc = rec.to_json(&facts);
+        assert_eq!(doc["changed_during_run"], serde_json::json!(["graphics.hairQuality"]));
+        assert_eq!(
+            doc["seal"],
+            Value::String(
+                "CUSTOM (NON-COMPLIANT: no prewarm run before this run (warmup_runs = 1); settings changed during the run: graphics.hairQuality)"
+                    .into()
+            )
+        );
+        // A run that never reached its measurement, and a reader left off.
+        let none = SettingsReads::default().record();
+        assert_eq!(none.start, Err("unavailable: the run never reached its measurement".to_owned()));
+        assert_eq!(none.end, Err("unavailable: the end of the measurement was not seen".to_owned()));
+        let off: Result<Reader, String> = Err("settings reader off: settings:update (rva 0xcab44d): bytes differ".into());
+        assert_eq!(
+            read_settings(&off, &memory).unwrap_err(),
+            "unavailable: settings reader off: settings:update (rva 0xcab44d): bytes differ"
+        );
     }
 
     #[test]

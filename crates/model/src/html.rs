@@ -8,18 +8,22 @@
 //! Content-Security-Policy forbids every network request, so the file works
 //! offline and can be shared as is. All comparisons are computed here with
 //! [`series::series_summary`] / [`series::compare`] (the same code as
-//! `series_summary.json`); the page only displays them.
+//! `series_summary.json`) and, for the game settings of each side against
+//! A, [`settings::compare`] over the valid measured runs of both sides; the
+//! page only displays them.
 
 use serde_json::{Value, json};
 
 use crate::analysis::STREAMING_BIT;
 use crate::report::{FrameSample, round};
-use crate::series;
+use crate::{series, settings};
 
 const TEMPLATE: &str = include_str!("../assets/report_template.html");
 const DATA_MARKER: &str = "@@BENCHFLIGHT_DATA@@";
 /// Sides that can be compared (one categorical colour each).
 pub const MAX_GROUPS: usize = 8;
+/// Side letters as the page shows them (`A` is the baseline).
+const LETTERS: &[u8; MAX_GROUPS] = b"ABCDEFGH";
 
 /// Metrics copied per run into the page (`m` object).
 const RUN_METRICS: &[&str] = &[
@@ -150,6 +154,18 @@ fn run_json(r: &ReportRun, group: usize) -> Value {
             .get("background")
             .filter(|b| !b.is_null())
             .map_or_else(|| "not sampled".to_owned(), crate::background::verdict_from_json),
+        "seal": d.pointer("/settings/seal").and_then(Value::as_str).unwrap_or("not recorded"),
+        "seal_class": if d.pointer("/settings/compliance/rated") == Some(&Value::Bool(true)) {
+            "good"
+        } else if d.pointer("/settings/compliance/reasons").and_then(Value::as_array).is_some_and(|r| !r.is_empty()) {
+            "bad"
+        } else {
+            "muted"
+        },
+        "settings_label": d
+            .pointer("/settings/label")
+            .and_then(Value::as_str)
+            .map_or_else(|| format!("settings not read ({})", s("/settings/status")), str::to_owned),
         "spikes": d.get("top_spikes").cloned().unwrap_or_else(|| json!([])),
         "t": t,
         "dt": dt,
@@ -163,6 +179,121 @@ fn run_json(r: &ReportRun, group: usize) -> Value {
             "shared_vram_budget_mb": d.pointer("/telemetry/shared_vram_budget_mb").cloned().unwrap_or(Value::Null),
         },
     })
+}
+
+fn letter(g: usize) -> char {
+    char::from(LETTERS[g])
+}
+
+/// Display class of a settings verdict.
+fn verdict_class(verdict: &str) -> &'static str {
+    match verdict {
+        settings::FAIR_MATCH => "good",
+        settings::MISMATCH => "bad",
+        _ => "muted",
+    }
+}
+
+/// The runs behind the aggregates of side `g` (the valid measured runs, as
+/// [`series::series_summary`] takes them), file names prefixed with the
+/// side letter.
+fn behind_aggregates<'a>(runs: &'a [ReportRun], group: &str, g: usize) -> Vec<(String, &'a Value)> {
+    runs.iter()
+        .filter(|r| {
+            r.group == group
+                && r.doc.get("valid") == Some(&Value::Bool(true))
+                && r.doc.get("is_warmup_run") != Some(&Value::Bool(true))
+        })
+        .map(|r| (format!("{}/{}", letter(g), r.file), &r.doc))
+        .collect()
+}
+
+/// The distinct settings fingerprints (`cfg#...`) of these runs.
+fn cfg_text(side: &[(String, &Value)]) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    for (_, d) in side {
+        let t = d
+            .pointer("/settings/fingerprint_short")
+            .and_then(Value::as_str)
+            .unwrap_or("settings not read");
+        if !seen.contains(&t) {
+            seen.push(t);
+        }
+    }
+    if seen.is_empty() { "no valid measured run".to_owned() } else { seen.join(", ") }
+}
+
+/// The game settings of side `b` against side A: [`settings::compare`] over
+/// the runs behind the aggregates of both sides. `FAIR MATCH (Identical
+/// Settings)` only when every one of them has the same settings; a side
+/// without such a run leaves `SETTINGS UNKNOWN`. Adds the display `class`,
+/// a `title`, one row per differing setting with the distinct values of
+/// each side (`rows`) and the lines for the page's warnings (`notes`).
+fn settings_vs_a(runs: &[ReportRun], groups: &[&str], b: usize) -> Value {
+    let side_a = behind_aggregates(runs, groups[0], 0);
+    let side_b = behind_aggregates(runs, groups[b], b);
+    let both: Vec<(String, &Value)> = side_a.iter().chain(&side_b).cloned().collect();
+    let pairs: Vec<(&str, &Value)> = both.iter().map(|(f, d)| (f.as_str(), *d)).collect();
+    let mut cmp = settings::compare(&pairs);
+    let empty: Vec<Value> = [(0, side_a.is_empty()), (b, side_b.is_empty())]
+        .into_iter()
+        .filter(|(_, empty)| *empty)
+        .map(|(g, _)| json!(format!("{}: no valid measured run", letter(g))))
+        .collect();
+    if !empty.is_empty() {
+        // The runs of one side alone say nothing about the other.
+        cmp["verdict"] = json!(settings::UNKNOWN);
+        cmp["differences"] = json!([]);
+        cmp["not_compared"] = json!([]);
+        if let Some(u) = cmp["unknown"].as_array_mut() {
+            u.extend(empty);
+        }
+    }
+    let distinct = |vals: &[Value]| {
+        let mut seen: Vec<String> = Vec::new();
+        for v in vals {
+            let t = settings::value_text(v);
+            if !seen.contains(&t) {
+                seen.push(t);
+            }
+        }
+        seen.join(" / ")
+    };
+    let mut rows = Vec::new();
+    for (key, compared) in [("differences", true), ("not_compared", false)] {
+        for d in cmp[key].as_array().into_iter().flatten() {
+            // `values` follows the compared runs: side A first.
+            let values = d["values"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let (a, bv) = values.split_at(side_a.len().min(values.len()));
+            rows.push(json!({ "setting": d["setting"], "a": distinct(a), "b": distinct(bv), "compared": compared }));
+        }
+    }
+    let verdict = cmp["verdict"].as_str().unwrap_or(settings::UNKNOWN).to_owned();
+    let n = cmp["differences"].as_array().map_or(0, Vec::len);
+    let unknown: Vec<String> = cmp["unknown"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|u| u.as_str().map(str::to_owned))
+        .collect();
+    let notes: Vec<String> = match verdict.as_str() {
+        settings::MISMATCH => vec![format!(
+            "{} vs A: SETTINGS MISMATCH in {n} game setting{}, listed below",
+            letter(b),
+            if n == 1 { "" } else { "s" }
+        )],
+        settings::UNKNOWN => vec![format!(
+            "{} vs A: game settings unknown, not compared: {}",
+            letter(b),
+            series::limited(&unknown, 3, "; ")
+        )],
+        _ => Vec::new(),
+    };
+    cmp["title"] = json!(notes.first().cloned().unwrap_or_else(|| format!("A and {}: {}", letter(b), cfg_text(&both))));
+    cmp["class"] = json!(verdict_class(&verdict));
+    cmp["rows"] = json!(rows);
+    cmp["notes"] = json!(notes);
+    cmp
 }
 
 /// Renders the report. Groups keep the order in which they first appear.
@@ -201,10 +332,18 @@ pub fn render(runs: &[ReportRun], generated_utc: &str) -> Result<String, String>
         .iter()
         .enumerate()
         .map(|(i, name)| {
+            let own = summaries[i]["comparability"]["settings"].as_str().unwrap_or(settings::UNKNOWN);
+            let (side, other) = (letter(i).to_string(), i > 0);
             json!({
                 "name": name,
                 "summary": summaries[i],
-                "compare": if i == 0 { Value::Null } else { series::compare(&summaries[0], &summaries[i]) },
+                "compare": if other { series::compare_sides(&summaries[0], &summaries[i], ("A", &side)) } else { Value::Null },
+                "settings": {
+                    "verdict": own,
+                    "class": verdict_class(own),
+                    "cfg": cfg_text(&behind_aggregates(runs, name, i)),
+                },
+                "settings_vs_a": if other { settings_vs_a(runs, &groups, i) } else { Value::Null },
             })
         })
         .collect();
@@ -330,6 +469,151 @@ mod tests {
         assert_eq!((c["frame_generation"].as_str(), c["system_cleanliness"].as_str()), (Some("MIXED"), Some("ELEVATED_BACKGROUND_LOAD")));
         // The template shows both columns and marks the bad values.
         for needle in ["Frame gen", "Background", "r.fg", "r.clean"] {
+            assert!(TEMPLATE.contains(needle), "{needle}");
+        }
+    }
+
+    #[test]
+    fn run_rows_carry_the_settings_seal() {
+        use crate::settings::{Preset, SettingsRecord, tests::compliant_record};
+        let make = |idx: u32, preset: Preset, settings: SettingsRecord| {
+            let c = Config { preset, ..Config::default() };
+            let mut rep = sample_report(idx, 60.0, true);
+            rep.frame_generation = crate::framegen::FrameGenCheck::measured(3600, 1, 3600);
+            rep.settings = settings;
+            ReportRun {
+                group: "A".into(),
+                file: format!("run_{idx:02}.json"),
+                doc: rep.to_json(&c),
+                frames: Vec::new(),
+                verified: None,
+            }
+        };
+        let runs = [
+            make(1, Preset::Custom, compliant_record()),
+            make(2, Preset::High1440, compliant_record()),
+            make(3, Preset::High1440, SettingsRecord::default()),
+        ];
+        let d = data_of(&render(&runs, "x").unwrap());
+        let r = &d["runs"];
+        assert_eq!((r[0]["seal"].as_str(), r[0]["seal_class"].as_str()), (Some("CUSTOM / UNRANKED"), Some("muted")));
+        assert_eq!((r[1]["seal"].as_str(), r[1]["seal_class"].as_str()), (Some("VALIDATED \u{b7} 1440P-HIGH"), Some("good")));
+        let label = r[1]["settings_label"].as_str().unwrap();
+        assert!(label.starts_with("1440p | Render 1706x960 | Base:X | ") && label.contains(" | FG:Off | cfg#"), "{label}");
+        assert_eq!(
+            r[2]["seal"],
+            json!("CUSTOM (NON-COMPLIANT: no prewarm run before this run (warmup_runs = 1); settings not read (unavailable: not read))")
+        );
+        assert_eq!(r[2]["seal_class"], json!("bad"));
+        assert_eq!(r[2]["settings_label"], json!("settings not read (unavailable: not read)"));
+        // The series block of the group cannot compare run 3.
+        assert_eq!(d["groups"][0]["summary"]["comparability"]["settings"], json!(crate::settings::UNKNOWN));
+        // The template shows the column, with the label as tooltip.
+        for needle in ["text: 'Settings'", "r.seal_class", "title: r.settings_label", "r.seal })"] {
+            assert!(TEMPLATE.contains(needle), "{needle}");
+        }
+    }
+
+    /// Five sides against A (`Legend`, two runs with the sample settings):
+    /// B with low hair, C with one run at 720p render size plus an invalid
+    /// run, D with one unread run on another route file, E without a valid
+    /// run.
+    fn five_sides() -> Vec<ReportRun> {
+        use crate::settings::{SettingsRecord, Snapshot, tests::sample_snapshot};
+        let read = |s: Snapshot| SettingsRecord { start: Ok(s.clone()), end: Ok(s), prewarm: None };
+        let side = |group: &str, idx: u32, valid: bool, settings: SettingsRecord| {
+            let mut rep = sample_report(idx, 60.0, valid);
+            rep.settings = settings;
+            ReportRun {
+                group: group.into(),
+                file: format!("run_{idx:02}.json"),
+                doc: rep.to_json(&Config::default()),
+                frames: Vec::new(),
+                verified: None,
+            }
+        };
+        let mut low_hair = sample_snapshot().to_json();
+        low_hair["graphics"]["hairQuality"] = json!("Low");
+        let low_hair = Snapshot::from_json(&low_hair).unwrap();
+        let mut small = sample_snapshot();
+        small.render = [1280, 720];
+        let mut runs = vec![
+            side("Legend", 1, true, read(sample_snapshot())),
+            side("Legend", 2, true, read(sample_snapshot())),
+            side("LarpCity", 1, true, read(low_hair.clone())),
+            side("LarpCity", 2, true, read(low_hair)),
+            side("Third", 1, true, read(small)),
+            side("Third", 2, true, read(sample_snapshot())),
+            side("Third", 3, false, SettingsRecord::default()),
+            side("Fourth", 1, true, read(sample_snapshot())),
+            side("Fourth", 2, true, SettingsRecord::default()),
+            side("Fifth", 1, false, read(sample_snapshot())),
+        ];
+        for r in &mut runs[7..9] {
+            r.doc["route"]["sha256"] = json!("c".repeat(64));
+        }
+        runs
+    }
+
+    #[test]
+    fn sides_are_compared_with_a_on_their_game_settings() {
+        use crate::settings::{FAIR_MATCH, MISMATCH, UNKNOWN};
+        // Identical settings on both sides; the prewarm run of A is not compared.
+        let d = data_of(&render(&two_sides(), "x").unwrap());
+        let (a, b) = (&d["groups"][0], &d["groups"][1]);
+        assert!(a["settings_vs_a"].is_null(), "A is the baseline");
+        assert_eq!((a["settings"]["verdict"].as_str(), a["settings"]["class"].as_str()), (Some(FAIR_MATCH), Some("good")));
+        let cfg = a["settings"]["cfg"].as_str().unwrap();
+        assert!(cfg.starts_with("cfg#") && cfg.len() == 16, "one fingerprint: {cfg}");
+        let s = &b["settings_vs_a"];
+        assert_eq!((s["verdict"].as_str(), s["class"].as_str()), (Some(FAIR_MATCH), Some("good")));
+        assert_eq!((s["rows"].clone(), s["notes"].clone()), (json!([]), json!([])));
+        assert_eq!(s["title"], json!(format!("A and B: {cfg}")));
+        let files: Vec<&str> = s["runs"].as_array().unwrap().iter().filter_map(|r| r["file"].as_str()).collect();
+        assert_eq!(files, ["A/run_01.json", "A/run_02.json", "B/run_01.json", "B/run_02.json"]);
+
+        let d = data_of(&render(&five_sides(), "x").unwrap());
+        let g = |i: usize| &d["groups"][i];
+        let vs = |i: usize| &d["groups"][i]["settings_vs_a"];
+
+        // B: exactly the one setting, with the value of each side.
+        assert_eq!((vs(1)["verdict"].as_str(), vs(1)["class"].as_str()), (Some(MISMATCH), Some("bad")));
+        assert_eq!(vs(1)["rows"], json!([{ "setting": "graphics.hairQuality", "a": "High", "b": "Low", "compared": true }]));
+        assert_eq!(vs(1)["notes"], json!(["B vs A: SETTINGS MISMATCH in 1 game setting, listed below"]));
+        assert_eq!(vs(1)["title"], vs(1)["notes"][0]);
+        assert_eq!(g(1)["settings"]["verdict"], json!(FAIR_MATCH), "B agrees with itself");
+        assert_ne!(g(1)["settings"]["cfg"], g(0)["settings"]["cfg"]);
+
+        // C: the side's own runs differ; the invalid run 3 is left out.
+        assert_eq!(g(2)["settings"]["verdict"], json!(MISMATCH));
+        assert_eq!(vs(2)["verdict"], json!(MISMATCH));
+        assert_eq!(
+            vs(2)["rows"],
+            json!([{ "setting": "applied.render", "a": "1706x960", "b": "1280x720 / 1706x960", "compared": true }])
+        );
+        assert_eq!(vs(2)["runs"].as_array().unwrap().len(), 4);
+
+        // D: not compared, the unread run is named; its other route is noted with its letter.
+        assert_eq!((vs(3)["verdict"].as_str(), vs(3)["class"].as_str()), (Some(UNKNOWN), Some("muted")));
+        assert_eq!(vs(3)["rows"], json!([]));
+        assert_eq!(vs(3)["notes"], json!(["D vs A: game settings unknown, not compared: D/run_02.json: unavailable: not read"]));
+        assert_eq!(g(3)["compare"]["notes"], json!(["A and D used different route files: results are not comparable"]));
+
+        // E: one side alone is never a match.
+        assert_eq!(vs(4)["verdict"], json!(UNKNOWN));
+        assert_eq!(vs(4)["unknown"], json!(["E: no valid measured run"]));
+        assert_eq!(vs(4)["notes"], json!(["E vs A: game settings unknown, not compared: E: no valid measured run"]));
+        assert_eq!((g(4)["settings"]["verdict"].as_str(), g(4)["settings"]["cfg"].as_str()), (Some(UNKNOWN), Some("no valid measured run")));
+
+        // The template shows the row, the notes and the table of differences.
+        for needle in [
+            "text: 'Game settings'",
+            "settingsCell(grp.settings_vs_a)",
+            "grp.settings_vs_a.notes",
+            "id=\"settings-diff\"",
+            "' vs A: game settings that differ'",
+            "' (not compared)'",
+        ] {
             assert!(TEMPLATE.contains(needle), "{needle}");
         }
     }

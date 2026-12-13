@@ -12,9 +12,10 @@ comes from offline tests, the release build and read-only Ghidra work.
    before it was accepted.
 2. **Own review** of the changes that followed. It found eight more issues
    (#15–#22). Three of them showed up only because a test hung or failed.
-   Reviews of the later commits found #23–#25.
+   Reviews of the later commits found #23–#25. The review of the F6 work
+   (settings reader, presets, seal) found #26–#31.
 3. **Build gates:**
-   - `cargo test --workspace` (149 tests: 74 in `asi`, 75 in `model`, plus the ignored hardware test of point 4);
+   - `cargo test --workspace` (177 tests: 84 in `asi`, 93 in `model`, plus the ignored hardware test of point 4);
    - `cargo clippy --workspace --all-targets -- -D warnings` (zero
      findings, with `undocumented_unsafe_blocks` on);
    - the release package checks of `tools/package.ps1`.
@@ -23,7 +24,19 @@ comes from offline tests, the release build and read-only Ghidra work.
    own test window on a real GPU, not the game. Result: 120 of 120 presents
    counted, 0 events lost, and 2× frame generation detected as ×2.
 5. **Ghidra re-read.** The PE identity and every code site were read again,
-   read-only (`docs/ARCHITECTURE.md`, section 12).
+   read-only (`docs/ARCHITECTURE.md`, section 12). For F6 the same was done
+   for the settings manager:
+   - the twelve settings sites, byte for byte;
+   - the manager vtable;
+   - the writers of the six globals, through their cross-references;
+   - the device query behind the base profile, down to the registry value.
+6. **Browser check of `report.html`.** The comparison of a report with five
+   sides was rendered with the release code and opened in headless Edge.
+   The DOM was dumped and read back, and a screenshot was checked:
+   - no script error;
+   - the "Game settings" row with its verdicts;
+   - the notes named with the right side letter;
+   - the tables of differing settings.
 
 Severity:
 
@@ -60,6 +73,12 @@ Severity:
 | 23 | major | integrity | route hashes depended on the checkout's line ends | fixed |
 | 24 | minor | build | the binary depended on the checkout's line ends | fixed |
 | 25 | minor | tests | the privacy test could fail for a short account name | fixed |
+| 26 | minor | schema | the published schema did not list how the image was found | fixed |
+| 27 | minor | seal | an unread prewarm run was reported as a settings change | fixed |
+| 28 | minor | series | skipped and invalid runs decided the comparability verdicts | fixed |
+| 29 | minor | report | with three or more sides, notes named side B for every side | fixed |
+| 30 | minor | docs | the Series S base profile was described by an API name, not by the verified registry path | fixed |
+| 31 | minor | process | two agent findings were wrong and were corrected before use | fixed |
 
 ### 1. Player restore was tried once (major)
 
@@ -392,6 +411,114 @@ account name as a substring. An account such as `dev` would match
 checked as substrings. In `report.html` only the embedded data is
 searched; the static template has its own tests.
 
+### 26. The published schema did not list how the image was found (minor, schema)
+
+**Problem.** `docs/schema/run.v1.schema.json` gave `build.base_source` the
+values `preferred`, `region_scan` and `anchor_scan`. The code writes
+`preferred`, `module_handle`, `allocation_scan` and `anchor_scan`. A
+document found through the module handle or the allocation walk would
+fail validation against the published schema. No document could ever
+contain `region_scan`.
+
+**Fix.** The enum lists exactly the four values the code writes, each
+described.
+
+**Proof.** `image::every_base_source_is_in_the_published_schema` reads the
+schema file and checks every `BaseSource` name against it.
+
+### 27. An unread prewarm run was reported as a settings change (minor, seal)
+
+**Problem.** A measured run whose prewarm run had no settings fingerprint
+(the reader was off in that run) was sealed `NON-COMPLIANT` with the reason
+"settings changed after the prewarm run". The seal was right, but the
+reason was not: nothing was known to have changed.
+
+**Fix.** That case has its own reason, "the settings of the prewarm run
+... were not read". It is checked before the fingerprint comparison.
+
+**Proof.** `settings::a_compliant_run_is_validated_and_each_rule_can_fail_it`
+(case `unread_pre`): the new reason appears, "changed after" does not.
+
+### 28. Skipped and invalid runs decided the comparability verdicts (minor, series)
+
+**Problem.** `series_summary.comparability` was computed over every measured
+run, valid or not. The aggregates, however, use the valid runs only.
+
+A skipped run has no frame-generation result, no background sample and no
+settings. Its presence alone turned the verdicts into the following:
+
+- `MIXED` frame generation;
+- `INCOMPLETE` background;
+- `SETTINGS UNKNOWN`.
+
+An aborted run with frame generation on had the same effect, although
+neither run contributed a single number to the results. The error could
+only raise false alarms, never hide a real difference.
+
+**Fix.** The comparability block and its warnings cover the runs behind the
+aggregates. Each run's own values stay in its row.
+
+**Proof.**
+`series::only_the_runs_behind_the_aggregates_decide_comparability` builds
+a series with one skipped run and one aborted run that has frame generation
+on, background load and other settings. The block reads `FG:Off`, `CLEAN`
+and `FAIR MATCH` with no warning, and the rows keep `FG:?` and `FG:x2`. The
+same documents, all marked valid, give `MIXED`, `ELEVATED_BACKGROUND_LOAD`
+and `SETTINGS UNKNOWN`, so the test cannot pass by accident. The verifier
+recomputes the block with the same code.
+
+### 29. With three or more sides, notes named side B for every side (minor, report)
+
+**Problem.** `report.html` compares every side with A through
+`series::compare`. That function wrote "A and B used different route
+files" and "B has runs with a suspected cold cache" whatever the side was.
+A note about side C or D named side B. A note about A was repeated once for
+every side.
+
+**Fix.**
+
+- `series::compare_sides` takes the names of the two sides; `compare` keeps
+  "A" and "B" for the runner.
+- The page shows each note once.
+
+**Proof.**
+
+- `series::ab_comparison_separates_signal_from_noise` checks both note
+  forms.
+- `html::sides_are_compared_with_a_on_their_game_settings` expects "A and
+  D used different route files".
+- The browser check (method, point 6) shows it.
+
+### 30. The Series S base profile was described by an API name (minor, docs)
+
+**Problem.** The model documented the Series S base profile as
+`XSystemGetDeviceType() == 6`. That was a name, not something read in the
+binary.
+
+**Fix.** The documentation now gives the verified chain:
+
+1. `FUN_145B56BC0` stores the base profile.
+2. It asks `FUN_14501AD20`, whose cached device type comes from
+   `FUN_1455DEB88`.
+3. That function reads the registry value
+   `HKLM\Software\Microsoft\Windows NT\CurrentVersion\OEM` `ConsoleMode`.
+   `0x60` means type 6; a missing key or value means type 1.
+
+This also shows a limit: a port that does not report a Series S always gets
+the Series X base profile (known limits).
+
+### 31. Two agent findings were wrong (minor, process)
+
+Two findings of earlier analysis agents did not hold when re-read in Ghidra:
+
+- `FUN_14375D6B0` was reported as a platform check. It is a language check
+  (Japanese).
+- The applied scaling mode's writer was given as `0x145EA77A0`. The only
+  write cross-reference of the global is `0x145EB77A0`.
+
+Neither value reached the code. Every address in `title.rs` is taken from
+the Ghidra database itself, never from a report.
+
 ## Checklist
 
 | Item | Result |
@@ -405,6 +532,7 @@ searched; the static template has its own tests.
 | Unicode paths | Module, INI, log and result paths are wide-character paths throughout (`worker::paths_follow_the_module_name_including_unicode_folders`, with `Größe 端末`). |
 | Warnings | `cargo build`, `cargo test` and `cargo clippy -D warnings` produce no warnings. The localized linker message of a German Visual Studio is avoided with `/NOIMPLIB /NOEXP` (`crates/asi/build.rs`) instead of silencing the lint. |
 | Privacy | No API that returns process, module, window or user names is called (`privacy::no_source_reads_foreign_process_window_or_user_names`). Documents and logs are redacted (#17, #18). Release binaries are scanned (#19). Every file of a series, `report.html` included, is scanned for the profile path and the account (`worker::simulated_series_writes_files_that_pass_the_verifier`, #25). |
+| Settings reader | It only reads, through `ReadProcessMemory`: no title call, no write, the settings file is never touched. It runs only when its twelve code sites, the two manager vtable slots and the six globals match. Otherwise only the reader goes off, never the benchmark (`image::a_settings_mismatch_switches_off_only_the_settings_reader`). Pointers and both vtables are checked on every read (`settings::refuses_anything_but_this_builds_settings_manager`). A copy counts only when two reads in a row agree (`settings::a_change_during_the_copy_is_read_again`). The reader is tested on the memory of the test process (`settings::reads_real_memory_of_this_process`). The worker reads exactly at the start and at the end of the measurement (`worker::settings_are_read_at_the_edges_of_the_measurement`). |
 | Static CRT and imports | `tools/package.ps1` reads the PE import table. Imports: `kernel32`, `user32`, `advapi32`, `ntdll`, `pdh`, `api-ms-win-core-synch-l1-2-0`. No C runtime DLL, no graphics DLL. Exports exactly `DllMain` and `InitializeASI`. |
 
 ## Known limits
@@ -417,17 +545,30 @@ searched; the static template has its own tests.
   built with Rust 1.98.1. A CI job with 1.88 is open.
 - **ETW rights and cost.** The frame-generation check needs an
   administrator or a member of "Performance Log Users". Without that it
-  reports `unavailable`, and a run cannot earn the validated seal (roadmap
-  F6). The real-time session and its consumer thread cost some CPU during
+  reports `unavailable`, and a run with a preset is sealed `NON-COMPLIANT`
+  ("frame generation not verified"). The real-time session and its consumer
+  thread cost some CPU during
   the run. That cost has not been measured inside the title yet. The
   background sampler records its own cost per sample (`cost_ms`).
 - **Collision with other tools.** A tool that patches the same entries
   after BenchFlight, or that suspends threads at the same instant as
   BenchFlight's installer, is outside BenchFlight's control. It is detected
   where possible (#10, the build check) but cannot be prevented.
+- **Series S base profile on ports.** The title loads the Series S base
+  profile only when the registry value `ConsoleMode` is `0x60`
+  (`docs/ARCHITECTURE.md`, section 9). A port that does not report a
+  Series S always runs with the Series X base profile. On such a port,
+  `1080p-standard` cannot validate: it seals every run `NON-COMPLIANT`
+  ("base profile Series X ..."). That is correct, but it means the preset
+  needs a port that reports a Series S.
+- **`enforce_preset` is not implemented.** Applying a preset would need the
+  title's setter, a complete settings block and certainty that the title
+  does not write the settings file. Restart-bound changes and the base
+  profile cannot be applied at all (`docs/ARCHITECTURE.md`, section 9).
+  BenchFlight checks the settings; the user sets them.
 - **Not implemented yet**, see `docs/ROADMAP.md`:
   - the runner GUI;
   - the overlay;
-  - the settings reader, presets, seal and proof snapshots (F6);
+  - the proof snapshots and the runner and overlay parts of F6;
   - the overlay and runner parts of the background load (F7);
   - weather and time-of-day extensions (F8).

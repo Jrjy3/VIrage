@@ -17,7 +17,7 @@ as they were, and writes CSV, JSON and TXT results with public integrity
 hashes. Because every port flies the same route under the same conditions,
 results from different ports and machines can be compared.
 
-> **Status: pre-release.** The mod is built and covered by 149 offline unit
+> **Status: pre-release.** The mod is built and covered by 177 offline unit
 > tests, but it has not yet run inside the game. The first live runs are
 > done by testers. Please report what you see, including the log file.
 
@@ -60,10 +60,10 @@ Results are written to `mods\BenchFlight\results\<YYYYMMDD-hhmmssZ>_<route>[_<la
 | File | Content |
 |---|---|
 | `run_01.csv` | one row per measured frame: `frame_idx, elapsed_ms, dt_ms, inst_fps, pos_x, pos_y, pos_z, sys_pause, live`, after a few `# key: value` header lines |
-| `run_01.json` | everything: frame statistics, memory telemetry, frame-generation check, background load, system and driver, route, validity, integrity hashes (schema: `docs/schema/run.v1.schema.json`) |
+| `run_01.json` | everything: frame statistics, memory telemetry, frame-generation check, background load, game settings and seal, system and driver, route, validity, integrity hashes (schema: `docs/schema/run.v1.schema.json`) |
 | `run_01.txt` | a short summary for copy and paste |
-| `series_summary.json/.txt` | mean, median, min/max and run-to-run spread of the measured runs; a comparability line (same frame-generation state in every run, background load clean in every run) |
-| `report.html` | one offline page: frame-time graph, percentile curve, memory, run table with the verifier's verdict per run (every run is read back from disk and checked first) |
+| `series_summary.json/.txt` | mean, median, min/max and run-to-run spread of the measured runs. A comparability line covers the valid runs: the same frame-generation state, background load clean, and the same game settings in every run. Each run's seal is listed. |
+| `report.html` | one offline page: frame-time graph, percentile curve, memory, run table with the seal and the verifier's verdict per run (every run is read back from disk and checked first), game settings of each side compared with side A |
 | the route file | a copy of the route that was flown |
 
 The log is `mods\BenchFlight\BenchFlight.log`.
@@ -89,6 +89,60 @@ numbers are still written, so you can see what happened.
 Short streaming stalls are normal. They are counted (`streaming_pauses`),
 the route waits for them, and they stay in the CSV as frames.
 
+### Standard profiles and the settings seal
+
+BenchFlight reads the game's settings from memory at the start and at the
+end of every measurement. It never changes them, and it never writes the
+game's settings file. Set them yourself in the game's menu. If the game
+asks for a restart, restart it before the benchmark.
+
+`preset` in `BenchFlight.ini` (or `BENCHFLIGHT_PRESET`) names the profile
+the runs are checked against:
+
+| `preset` | Output | Base profile | Also required |
+|---|---|---|---|
+| `custom` (default) | any | any | nothing: every run is `CUSTOM / UNRANKED` |
+| `1080p-standard` | 1920x1080 | Series S | see below |
+| `1440p-high` | 2560x1440 | Series X | see below |
+
+With `1080p-standard` or `1440p-high`, a run also needs all of these:
+
+- motion blur off;
+- frame generation measured off (this needs the ETW rights described under
+  [What is measured](#what-is-measured));
+- a valid prewarm run with the same settings before it (`warmup_runs = 1`,
+  or a series);
+- the settings applied, with no change waiting for a restart;
+- no change during the run;
+- a valid run.
+
+Every run gets a seal in its JSON, CSV header, TXT, the series summary and
+`report.html`:
+
+| Seal | Meaning |
+|---|---|
+| `VALIDATED · 1080P-STANDARD` or `VALIDATED · 1440P-HIGH` | the run meets the profile |
+| `CUSTOM (NON-COMPLIANT: <reasons>)` | it does not, and every reason is named |
+| `CUSTOM / UNRANKED` | `preset = custom` |
+| `NOT RATED (prewarm run)` | the prewarm run itself |
+
+Next to the seal stands the settings label, for example
+`1440p | Render 1706x960 | Base:X | RT:Low | Hair:High | MB:Off | FG:Off | cfg#3f9a1c0e52d4`.
+The `cfg#` code is a short hash of the settings. Two runs with the same
+code have the same settings, except display calibration (HDR brightness,
+black level, gamma) and the choice of adapter and monitor. Runs are
+compared as follows:
+
+- `FAIR MATCH (Identical Settings)`: the same settings, render size and
+  frame-generation state in every run.
+- `SETTINGS MISMATCH`: lists every setting that differs, with its values.
+
+**Base profile and ports.** The game loads the Series S base profile only
+when the port reports a Series S: the registry value
+`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\OEM` `ConsoleMode` = `0x60`.
+Every other port runs with the Series X base profile. `1080p-standard` can
+therefore only validate on a port that reports a Series S.
+
 ## Automated runs (harness mode)
 
 For test labs and CI, the mod can start by itself and quit the game
@@ -103,6 +157,7 @@ afterwards. These INI keys can be overridden with environment variables:
 | `BENCHFLIGHT_ROUTE` | `route` |
 | `BENCHFLIGHT_OUTPUT` | `output_dir` |
 | `BENCHFLIGHT_LABEL` | `label`, for example the port and its version |
+| `BENCHFLIGHT_PRESET` | `preset` (`custom`, `1080p-standard`, `1440p-high`) |
 
 Exit codes with `exit_after_run`:
 
@@ -148,6 +203,10 @@ Exit codes with `exit_after_run`:
     reasons.
 
   No process name, window title or user name is ever read or stored.
+- **Game settings.** The game's own settings at the start and at the end
+  of the measurement: graphics, advanced and video settings, the base
+  profile, the applied output and render size and the scaling mode. See
+  [Standard profiles and the settings seal](#standard-profiles-and-the-settings-seal).
 - **System.** Windows build, CPU, RAM, every GPU with its exact driver
   version.
 

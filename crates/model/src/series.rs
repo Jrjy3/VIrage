@@ -15,9 +15,14 @@
 //!
 //! `warnings` are generated from the run documents (mixed routes, hosts,
 //! labels or builds, suspected cold caches, frame generation that differs
-//! between runs, runs with elevated background load) and recomputed by the
-//! verifier, like `comparability`; `notes` are free-form text from the
-//! caller.
+//! between runs, runs with elevated background load, game settings that
+//! differ between runs) and recomputed by the verifier, like
+//! `comparability`; `notes` are free-form text from the caller.
+//!
+//! `comparability` and its warnings (frame generation, background load,
+//! game settings) speak about the runs behind the aggregates, the valid
+//! measured runs: a run that was skipped or invalidated does not make the
+//! results incomparable. Its own values stay in its row of `runs`.
 
 use serde_json::{Value, json};
 
@@ -126,8 +131,25 @@ fn cleanliness(doc: &Value) -> Option<&str> {
     doc.pointer("/background/system_cleanliness").and_then(Value::as_str)
 }
 
-/// What makes the measured runs comparable with each other: one frame
-/// generation state and a clean machine in every run.
+/// The first `max` items joined with `sep`, then `and N more`.
+pub(crate) fn limited(items: &[String], max: usize, sep: &str) -> String {
+    let shown = items.iter().take(max).cloned().collect::<Vec<_>>().join(sep);
+    if items.len() > max {
+        format!("{shown} and {} more", items.len() - max)
+    } else {
+        shown
+    }
+}
+
+/// The settings comparison of the measured runs ([`crate::settings::compare`]).
+fn settings_compare(runs: &[&(String, Value)]) -> Value {
+    let pairs: Vec<(&str, &Value)> = runs.iter().map(|(f, d)| (f.as_str(), d)).collect();
+    crate::settings::compare(&pairs)
+}
+
+/// What makes the results comparable: one frame generation state, a clean
+/// machine and the same game settings in every run behind the aggregates
+/// (`runs` = the valid measured runs).
 fn comparability(runs: &[&(String, Value)]) -> Value {
     let mut fg: Vec<String> = runs.iter().map(|(_, d)| fg_short(d)).collect();
     fg.sort();
@@ -147,6 +169,7 @@ fn comparability(runs: &[&(String, Value)]) -> Value {
     } else {
         crate::background::CLEAN
     };
+    let settings = settings_compare(runs);
     json!({
         "frame_generation": match fg.as_slice() {
             [] => "FG:?".to_owned(),
@@ -156,6 +179,13 @@ fn comparability(runs: &[&(String, Value)]) -> Value {
         "system_cleanliness": clean,
         "background_sampled_runs": sampled,
         "elevated_runs": elevated,
+        "settings": settings["verdict"],
+        "settings_differences": settings["differences"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|d| d["setting"].clone())
+            .collect::<Vec<_>>(),
     })
 }
 
@@ -188,11 +218,13 @@ pub fn series_summary(runs: &[(String, Value)], runs_planned: u32, notes: Vec<St
             .and_then(Value::as_u64)
             .unwrap_or(u64::MAX)
     });
-    let valid: Vec<&Value> = sorted
+    // The runs behind the aggregates and the comparability verdicts.
+    let valid_runs: Vec<&(String, Value)> = sorted
         .iter()
-        .map(|(_, d)| d)
-        .filter(|d| d.get("valid") == Some(&Value::Bool(true)))
+        .copied()
+        .filter(|(_, d)| d.get("valid") == Some(&Value::Bool(true)))
         .collect();
+    let valid: Vec<&Value> = valid_runs.iter().map(|(_, d)| d).collect();
     let first = sorted.first().map(|(_, d)| d);
     let mut warnings: Vec<String> = Vec::new();
     for (what, ptr) in [
@@ -209,13 +241,13 @@ pub fn series_summary(runs: &[(String, Value)], runs_planned: u32, notes: Vec<St
             warnings.push(format!("runs differ in {what}: {}", seen.join(", ")));
         }
     }
-    let mut fg: Vec<String> = sorted.iter().map(|(_, d)| fg_short(d)).collect();
+    let mut fg: Vec<String> = valid_runs.iter().map(|(_, d)| fg_short(d)).collect();
     fg.sort();
     fg.dedup();
     if fg.len() > 1 {
         warnings.push(format!("runs differ in frame generation: {}", fg.join(", ")));
     }
-    for (_, d) in &sorted {
+    for (_, d) in &valid_runs {
         if cleanliness(d) == Some(crate::background::ELEVATED) {
             warnings.push(format!(
                 "run {}: {}; other processes loaded the machine during the measurement",
@@ -223,6 +255,41 @@ pub fn series_summary(runs: &[(String, Value)], runs_planned: u32, notes: Vec<St
                 d.get("background").map_or_else(|| "n/a".to_owned(), crate::background::verdict_from_json),
             ));
         }
+    }
+    let cmp = settings_compare(&valid_runs);
+    match cmp["verdict"].as_str() {
+        Some(crate::settings::MISMATCH) => {
+            // Frame generation has its own warning above.
+            let items: Vec<String> = cmp["differences"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|d| d["setting"] != "frame_generation")
+                .map(|d| {
+                    let mut vals: Vec<String> = Vec::new();
+                    for v in d["values"].as_array().into_iter().flatten() {
+                        let v = crate::settings::value_text(v);
+                        if !vals.contains(&v) {
+                            vals.push(v);
+                        }
+                    }
+                    format!("{} ({})", d["setting"].as_str().unwrap_or("?"), vals.join(" / "))
+                })
+                .collect();
+            if !items.is_empty() {
+                warnings.push(format!("runs differ in game settings: {}", limited(&items, 6, ", ")));
+            }
+        }
+        Some(crate::settings::UNKNOWN) if !valid_runs.is_empty() => {
+            let unknown: Vec<String> = cmp["unknown"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|u| u.as_str().map(str::to_owned))
+                .collect();
+            warnings.push(format!("game settings unknown, runs not compared: {}", limited(&unknown, 3, "; ")));
+        }
+        _ => {}
     }
     for (_, d) in &sorted {
         if d.get("suspected_cold_cache") == Some(&Value::Bool(true)) {
@@ -267,6 +334,8 @@ pub fn series_summary(runs: &[(String, Value)], runs_planned: u32, notes: Vec<St
                 "restore_error_m": d.get("restore_error_m"),
                 "frame_generation": fg_short(d),
                 "system_cleanliness": cleanliness(d),
+                "seal": d.pointer("/settings/seal"),
+                "settings": d.pointer("/settings/fingerprint_short"),
             })
         })
         .collect();
@@ -293,7 +362,7 @@ pub fn series_summary(runs: &[(String, Value)], runs_planned: u32, notes: Vec<St
         "runs": rows,
         "prewarm": prewarm,
         "metrics": metrics,
-        "comparability": comparability(&sorted),
+        "comparability": comparability(&valid_runs),
         "warnings": warnings,
         "notes": notes,
         "integrity": { "runs": hashes, "summary_sha256": "" },
@@ -319,7 +388,8 @@ fn fmt_opt(v: Option<f64>, d: usize) -> String {
     v.map_or("-".to_owned(), |v| format!("{v:.d$}"))
 }
 
-/// `series_summary.txt` (ASCII, copy-paste friendly).
+/// `series_summary.txt` (UTF-8, copy-paste friendly; ASCII except the
+/// middle dot of a `VALIDATED · <PRESET>` seal).
 pub fn series_txt(sum: &Value) -> String {
     let mut t = format!(
         "BenchFlight {} series | {} | {} | host {}{}\nRuns: {} valid of {} completed ({} planned)\n",
@@ -347,7 +417,7 @@ pub fn series_txt(sum: &Value) -> String {
     let c = &sum["comparability"];
     if c.is_object() {
         t += &format!(
-            "Comparability: frame generation {} | background {}{}\n",
+            "Comparability: frame generation {} | background {}{} | {}\n",
             c["frame_generation"].as_str().unwrap_or("?"),
             c["system_cleanliness"].as_str().unwrap_or("?"),
             match c["elevated_runs"].as_array().map(Vec::as_slice) {
@@ -356,7 +426,8 @@ pub fn series_txt(sum: &Value) -> String {
                     " (runs {})",
                     runs.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(", ")
                 ),
-            }
+            },
+            c["settings"].as_str().unwrap_or("settings ?"),
         );
     }
     t += "\nRun  Valid  Avg FPS  1%avg  P99fps  P99 ms  Stut%  >250  VRAM MB  Cold  Stream  FG     Background  Note\n";
@@ -395,6 +466,30 @@ pub fn series_txt(sum: &Value) -> String {
             row["invalid_reason"].as_str().unwrap_or(""),
         );
     }
+    // The settings seal of each run: one line when all runs share it.
+    let seals: Vec<(u64, &str, &str)> = sum["runs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some((
+                row["index"].as_u64().unwrap_or(0),
+                row["seal"].as_str()?,
+                row["settings"].as_str().unwrap_or("settings not read"),
+            ))
+        })
+        .collect();
+    match seals.as_slice() {
+        [] => {}
+        [(_, seal, cfg), rest @ ..] if rest.iter().all(|r| (r.1, r.2) == (*seal, *cfg)) => {
+            t += &format!("Settings (all runs): {seal} | {cfg}\n");
+        }
+        all => {
+            for (i, seal, cfg) in all {
+                t += &format!("Settings run {i}: {seal} | {cfg}\n");
+            }
+        }
+    }
     t += "\nMetric               Mean      Median    Min       Max       CV %    Spread %\n";
     for (name, _) in METRICS {
         let m = &sum["metrics"][*name];
@@ -423,6 +518,12 @@ pub fn series_txt(sum: &Value) -> String {
 
 /// Compares series B against baseline A (both `series_summary` documents).
 pub fn compare(a: &Value, b: &Value) -> Value {
+    compare_sides(a, b, ("A", "B"))
+}
+
+/// [`compare`] with the names of the two sides in its `notes` (the report
+/// compares sides C, D, ... against A).
+pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
     let mut metrics = serde_json::Map::new();
     for (name, higher_better) in METRICS {
         let (ma, mb) = (&a["metrics"][*name], &b["metrics"][*name]);
@@ -467,9 +568,12 @@ pub fn compare(a: &Value, b: &Value) -> Value {
     };
     let mut notes = Vec::new();
     if a.pointer("/route/sha256") != b.pointer("/route/sha256") {
-        notes.push("A and B used different route files: results are not comparable".to_owned());
+        notes.push(format!(
+            "{} and {} used different route files: results are not comparable",
+            names.0, names.1
+        ));
     }
-    for (side, x) in [("A", a), ("B", b)] {
+    for (side, x) in [(names.0, a), (names.1, b)] {
         let cold: Vec<String> = x["runs"]
             .as_array()
             .into_iter()
@@ -565,13 +669,27 @@ mod tests {
         let clean = series_summary(&comparable_docs(&[1, 1, 1], &[Some(1.0), Some(2.0), Some(0.5)]), 3, Vec::new());
         assert_eq!(
             clean["comparability"],
-            json!({ "frame_generation": "FG:Off", "system_cleanliness": "CLEAN", "background_sampled_runs": 3, "elevated_runs": [] })
+            json!({
+                "frame_generation": "FG:Off",
+                "system_cleanliness": "CLEAN",
+                "background_sampled_runs": 3,
+                "elevated_runs": [],
+                "settings": crate::settings::FAIR_MATCH,
+                "settings_differences": [],
+            })
         );
         assert_eq!(clean["warnings"], json!([]));
         assert_eq!(clean["runs"][1]["frame_generation"], json!("FG:Off"));
         assert_eq!(clean["runs"][1]["system_cleanliness"], json!("CLEAN"));
         let txt = series_txt(&clean);
-        assert!(txt.contains("Comparability: frame generation FG:Off | background CLEAN\n"), "{txt}");
+        assert!(
+            txt.contains("Comparability: frame generation FG:Off | background CLEAN | FAIR MATCH (Identical Settings)\n"),
+            "{txt}"
+        );
+        let cfg = clean["runs"][0]["settings"].as_str().unwrap();
+        assert!(cfg.starts_with("cfg#") && cfg.len() == 16, "{cfg}");
+        assert_eq!(clean["runs"][2]["seal"], json!("CUSTOM / UNRANKED"));
+        assert!(txt.contains(&format!("Settings (all runs): CUSTOM / UNRANKED | {cfg}\n")), "{txt}");
 
         // Frame generation switched on in run 3, run 2 under background load.
         let mixed = series_summary(&comparable_docs(&[1, 1, 2], &[Some(1.0), Some(9.5), Some(0.5)]), 3, Vec::new());
@@ -581,6 +699,10 @@ mod tests {
         let w: Vec<&str> = mixed["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         assert!(w.contains(&"runs differ in frame generation: FG:Off, FG:x2"), "{w:?}");
         assert!(w.iter().any(|w| w.starts_with("run 2: ELEVATED_BACKGROUND_LOAD (")), "{w:?}");
+        // Frame generation also decides the settings verdict, but is warned once.
+        assert_eq!(c["settings"], json!(crate::settings::MISMATCH));
+        assert_eq!(c["settings_differences"], json!(["frame_generation"]));
+        assert!(!w.iter().any(|w| w.contains("game settings")), "{w:?}");
         assert_eq!(mixed["runs"][2]["frame_generation"], json!("FG:x2"));
         let txt = series_txt(&mixed);
         assert!(txt.contains("background ELEVATED_BACKGROUND_LOAD (runs 2)"), "{txt}");
@@ -592,6 +714,111 @@ mod tests {
         assert_eq!(partial["runs"][1]["system_cleanliness"], Value::Null);
         let none = series_summary(&comparable_docs(&[1], &[None]), 1, Vec::new());
         assert_eq!(none["comparability"]["system_cleanliness"], json!("NOT_SAMPLED"));
+    }
+
+    #[test]
+    fn only_the_runs_behind_the_aggregates_decide_comparability() {
+        use crate::settings::{FAIR_MATCH, SettingsRecord};
+        let c = Config::default();
+        let mut runs = comparable_docs(&[1, 1, 1, 1], &[Some(1.0), Some(2.0), Some(0.5), Some(0.7)]);
+        // Run 2 was skipped: invalid, nothing measured, nothing read.
+        let mut skipped = sample_report(2, 60.0, false);
+        skipped.frame_generation = crate::framegen::FrameGenCheck::unavailable("run not flown");
+        skipped.background = None;
+        skipped.settings = SettingsRecord::unavailable("run not flown");
+        runs[1].1 = skipped.to_json(&c);
+        // Run 3 was aborted with frame generation on, under background load
+        // and with other settings.
+        let mut aborted = sample_report(3, 60.0, false);
+        aborted.frame_generation = crate::framegen::FrameGenCheck::measured(3600 * 2, 1, 3600);
+        aborted.background = Some(crate::background::tests::sample_load(9.5, Some(400.0)));
+        let mut low_hair = crate::settings::tests::sample_snapshot().to_json();
+        low_hair["graphics"]["hairQuality"] = json!("Low");
+        let low_hair = crate::settings::Snapshot::from_json(&low_hair).unwrap();
+        aborted.settings = SettingsRecord { start: Ok(low_hair.clone()), end: Ok(low_hair), prewarm: None };
+        runs[2].1 = aborted.to_json(&c);
+
+        let sum = series_summary(&runs, 4, Vec::new());
+        assert_eq!((sum["runs_valid"].as_u64(), sum["runs_completed"].as_u64()), (Some(2), Some(4)));
+        assert_eq!(
+            sum["comparability"],
+            json!({
+                "frame_generation": "FG:Off",
+                "system_cleanliness": "CLEAN",
+                "background_sampled_runs": 2,
+                "elevated_runs": [],
+                "settings": FAIR_MATCH,
+                "settings_differences": [],
+            })
+        );
+        assert_eq!(sum["warnings"], json!([]));
+        // Their rows keep what they recorded.
+        let row = |i: usize, k: &str| sum["runs"][i][k].clone();
+        assert_eq!((row(1, "valid"), row(1, "frame_generation"), row(1, "system_cleanliness"), row(1, "settings")), (json!(false), json!("FG:?"), Value::Null, Value::Null));
+        assert_eq!((row(2, "frame_generation"), row(2, "system_cleanliness")), (json!("FG:x2"), json!("ELEVATED_BACKGROUND_LOAD")));
+        assert_ne!(row(2, "settings"), row(0, "settings"));
+        let txt = series_txt(&sum);
+        assert!(txt.contains("Comparability: frame generation FG:Off | background CLEAN | FAIR MATCH (Identical Settings)\n"), "{txt}");
+        // All four runs valid: the same documents decide every verdict.
+        for (_, d) in &mut runs {
+            d["valid"] = json!(true);
+        }
+        let all = series_summary(&runs, 4, Vec::new());
+        let c = &all["comparability"];
+        assert_eq!(
+            (c["frame_generation"].as_str(), c["system_cleanliness"].as_str(), c["settings"].as_str()),
+            (Some("MIXED"), Some("ELEVATED_BACKGROUND_LOAD"), Some(crate::settings::UNKNOWN))
+        );
+    }
+
+    #[test]
+    fn game_settings_decide_comparability() {
+        use crate::settings::{MISMATCH, SettingsRecord, Snapshot, UNKNOWN, tests::sample_snapshot};
+        let c = Config::default();
+        let with = |idx: u32, settings: SettingsRecord| {
+            let mut rep = sample_report(idx, 60.0, true);
+            rep.settings = settings;
+            (format!("run_{idx:02}.json"), rep.to_json(&c))
+        };
+        let read = |s: Snapshot| SettingsRecord { start: Ok(s.clone()), end: Ok(s), prewarm: None };
+        let mut low_hair = sample_snapshot().to_json();
+        low_hair["graphics"]["hairQuality"] = json!("Low");
+        let low_hair = Snapshot::from_json(&low_hair).unwrap();
+        let mut smaller = sample_snapshot();
+        smaller.render = [1280, 720];
+
+        // Run 2 with low hair, run 3 rendering at 720p.
+        let runs = vec![with(1, read(sample_snapshot())), with(2, read(low_hair)), with(3, read(smaller))];
+        let sum = series_summary(&runs, 3, Vec::new());
+        assert_eq!(sum["comparability"]["settings"], json!(MISMATCH));
+        assert_eq!(sum["comparability"]["settings_differences"], json!(["graphics.hairQuality", "applied.render"]));
+        let w: Vec<&str> = sum["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(
+            w,
+            ["runs differ in game settings: graphics.hairQuality (High / Low), applied.render (1706x960 / 1280x720)"]
+        );
+        let fp = |i: usize| sum["runs"][i]["settings"].as_str().unwrap().to_owned();
+        assert_ne!(fp(0), fp(1), "hair quality is fingerprinted");
+        assert_eq!(fp(0), fp(2), "the applied render size is compared, not fingerprinted");
+        let txt = series_txt(&sum);
+        assert!(txt.contains("| SETTINGS MISMATCH\n"), "{txt}");
+        for i in 0..3 {
+            assert!(txt.contains(&format!("Settings run {}: CUSTOM / UNRANKED | {}\n", i + 1, fp(i))), "{txt}");
+        }
+
+        // Settings not read in run 2: nothing is compared.
+        let runs = vec![with(1, read(sample_snapshot())), with(2, SettingsRecord::default())];
+        let sum = series_summary(&runs, 2, Vec::new());
+        assert_eq!(sum["comparability"]["settings"], json!(UNKNOWN));
+        assert_eq!(sum["comparability"]["settings_differences"], json!([]));
+        assert_eq!(sum["warnings"], json!(["game settings unknown, runs not compared: run_02.json: unavailable: not read"]));
+        let txt = series_txt(&sum);
+        assert!(txt.contains("| SETTINGS UNKNOWN\n") && txt.contains("Settings run 2: CUSTOM / UNRANKED | settings not read\n"), "{txt}");
+
+        // More than six differences are cut off.
+        let items: Vec<String> = (1..=8).map(|i| i.to_string()).collect();
+        assert_eq!(limited(&items, 6, ", "), "1, 2, 3, 4, 5, 6 and 2 more");
+        assert_eq!(limited(&items[..2], 6, ", "), "1, 2");
     }
 
     fn docs(fps: &[f64], invalid_at: Option<usize>) -> Vec<(String, Value)> {
@@ -681,7 +908,14 @@ mod tests {
         assert!(txt.contains("B better") && compare_txt(&n).contains("within noise"));
         let mut other = b.clone();
         other["route"]["sha256"] = json!("c".repeat(64));
-        assert_eq!(compare(&a, &other)["notes"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            compare(&a, &other)["notes"],
+            json!(["A and B used different route files: results are not comparable"])
+        );
+        // The report names the side it compares against A.
+        let named = compare_sides(&a, &other, ("A", "C"));
+        assert_eq!(named["notes"], json!(["A and C used different route files: results are not comparable"]));
+        assert_eq!(named["metrics"], compare(&a, &other)["metrics"]);
     }
 
     #[test]

@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::route::{parse_bool, parse_hhmm, valid_weather};
+use crate::settings::Preset;
 
 /// `Route` = use the route file's value, `Keep` = leave the title alone.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,6 +57,9 @@ pub struct Config {
     pub warmup_runs: Option<u32>,
     /// Settle time between two runs of a series (player is already back).
     pub between_runs_pause_s: f64,
+    /// Standard profile the runs are checked against (`custom` = none):
+    /// decides the settings seal, never changes a setting of the title.
+    pub preset: Preset,
     /// Environment only (`BENCHFLIGHT_SERIES_DIR`): write runs straight into
     /// this folder and leave the series summary to the runner (used by the
     /// runner's "fresh process per run" mode).
@@ -86,6 +90,7 @@ impl Default for Config {
             measured_runs: 1,
             warmup_runs: None,
             between_runs_pause_s: 5.0,
+            preset: Preset::Custom,
             series_dir: None,
             first_run_index: 1,
         }
@@ -234,6 +239,7 @@ impl Config {
             "between_runs_pause_s" => {
                 parse_secs(value, 600.0).map(|v| self.between_runs_pause_s = v)
             }
+            "preset" => Preset::parse(value).map(|p| self.preset = p),
             _ => None,
         }
         .is_some()
@@ -241,7 +247,8 @@ impl Config {
 
     /// `BENCHFLIGHT_AUTO=1`, `BENCHFLIGHT_EXIT=1`, `BENCHFLIGHT_ROUTE`,
     /// `BENCHFLIGHT_OUTPUT`, `BENCHFLIGHT_LABEL`, `BENCHFLIGHT_RUNS` (measured
-    /// runs, 0 = prewarm only) and `BENCHFLIGHT_WARMUP_RUNS` override the INI;
+    /// runs, 0 = prewarm only), `BENCHFLIGHT_WARMUP_RUNS` and
+    /// `BENCHFLIGHT_PRESET` override the INI;
     /// `BENCHFLIGHT_SERIES_DIR` (absolute) and `BENCHFLIGHT_RUN_INDEX` exist
     /// only as environment variables (set by the runner).
     pub fn apply_env(&mut self, get: impl Fn(&str) -> Option<String>, warnings: &mut Vec<String>) {
@@ -278,6 +285,7 @@ impl Config {
             ("BENCHFLIGHT_ROUTE", "route"),
             ("BENCHFLIGHT_OUTPUT", "output_dir"),
             ("BENCHFLIGHT_LABEL", "label"),
+            ("BENCHFLIGHT_PRESET", "preset"),
         ] {
             if let Some(v) = get(var).filter(|v| !v.trim().is_empty())
                 && !self.apply(key, v.trim())
@@ -340,6 +348,7 @@ impl Config {
                 self.warmup_runs.map_or("auto".to_owned(), |n| n.to_string()),
             ),
             ("between_runs_pause_s", fmt_num(self.between_runs_pause_s)),
+            ("preset", self.preset.key().to_owned()),
             ("route", self.route.display().to_string()),
             ("output_dir", self.output_dir.display().to_string()),
             ("label", self.label.clone()),
@@ -450,8 +459,25 @@ mod tests {
         c.strict_sys_pause = true;
         c.max_streaming_pause_ms = 0.0;
         c.beep = false;
+        c.preset = Preset::High1440;
         assert_eq!(Config::parse(&c.to_ini(), &mut w), c);
         assert!(w.is_empty(), "{w:?}");
+    }
+
+    #[test]
+    fn preset_from_ini_and_environment() {
+        let mut w = Vec::new();
+        assert_eq!(Config::parse("preset = 1080P-Standard\n", &mut w).preset, Preset::Standard1080);
+        assert_eq!(Config::parse("preset = custom\n", &mut w).preset, Preset::Custom);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(Config::parse("preset = 4k-ultra\n", &mut w).preset, Preset::Custom);
+        assert_eq!(w.len(), 1, "an unknown profile is a warning, not a guess");
+        let mut c = Config::default();
+        let mut w = Vec::new();
+        c.apply_env(|k| (k == "BENCHFLIGHT_PRESET").then(|| "1440p-high".into()), &mut w);
+        assert_eq!((c.preset, w.len()), (Preset::High1440, 0));
+        c.apply_env(|k| (k == "BENCHFLIGHT_PRESET").then(|| "best".into()), &mut w);
+        assert_eq!((c.preset, w.len()), (Preset::High1440, 1));
     }
 
     #[test]

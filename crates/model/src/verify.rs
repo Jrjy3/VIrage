@@ -24,6 +24,7 @@ use crate::framegen::FrameGenCheck;
 use crate::report::{self, CSV_HEADER, FrameSample, canonical_report, sha256_hex, validate_run};
 use crate::route::{ArcSpline, FlightRoute, SHIPPED_ROUTES};
 use crate::series;
+use crate::settings::{PrewarmRef, RunFacts, SettingsRecord};
 use crate::stats;
 
 /// Default tolerance for `restore_error_m` (same as Legend's player flight).
@@ -294,6 +295,8 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
             None
         }
     };
+
+    check_settings(&mut v, &doc);
 
     // ---- CSV ----
     let frames_claimed = doc.get("frames").and_then(Value::as_u64).unwrap_or(0);
@@ -600,6 +603,35 @@ fn check_frame_generation(v: &mut Verification, doc: &Value, rows: u64) {
     }
 }
 
+/// `settings`: fingerprint, label, changes, compliance and seal follow
+/// from the stored snapshots, the prewarm reference, `config.preset` and the
+/// run's validity and frame-generation check.
+fn check_settings(v: &mut Verification, doc: &Value) {
+    let stored = &doc["settings"];
+    let again = SettingsRecord::from_json(stored).and_then(|rec| Ok(rec.to_json(&RunFacts::from_doc(doc)?)));
+    match again {
+        Err(e) => v.add("settings", false, e),
+        Ok(again) if again == *stored => {
+            let seal = again["seal"].as_str().unwrap_or("?");
+            match again["label"].as_str() {
+                Some(label) => v.add("settings", true, format!("{seal} | {label}")),
+                None => v.info("settings", format!("{seal} | {}", again["status"].as_str().unwrap_or("?"))),
+            }
+        }
+        Ok(again) => {
+            let keys: Vec<&String> = again
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(k, val)| stored.get(k.as_str()) != Some(*val))
+                .map(|(k, _)| k)
+                .collect();
+            let keys: Vec<&str> = keys.iter().map(|k| k.as_str()).collect();
+            v.add("settings", false, format!("settings.{} differ from the values recomputed from the snapshots", keys.join(", settings.")));
+        }
+    }
+}
+
 /// Recomputes `series_summary.json` from its run documents and checks the
 /// stored aggregates, the per-run report hashes and the summary hash.
 pub fn verify_series(summary_json: &str, runs: &[(String, Value)]) -> Verification {
@@ -643,15 +675,16 @@ pub fn verify_series(summary_json: &str, runs: &[(String, Value)]) -> Verificati
     v.add(
         "warnings_recomputed",
         again["warnings"] == sum["warnings"],
-        "mixed-run, frame-generation, background and cold-cache warnings",
+        "mixed-run, frame-generation, background, game-settings and cold-cache warnings",
     );
     v.add(
         "comparability_recomputed",
         again["comparability"] == sum["comparability"],
         format!(
-            "frame generation {}, background {}",
+            "frame generation {}, background {}, {}",
             sum["comparability"]["frame_generation"].as_str().unwrap_or("?"),
-            sum["comparability"]["system_cleanliness"].as_str().unwrap_or("?")
+            sum["comparability"]["system_cleanliness"].as_str().unwrap_or("?"),
+            sum["comparability"]["settings"].as_str().unwrap_or("settings ?")
         ),
     );
     v.add(
@@ -665,6 +698,29 @@ pub fn verify_series(summary_json: &str, runs: &[(String, Value)]) -> Verificati
             .and_then(Value::as_str)
             == Some(report::report_sha256(doc).as_str());
         v.add("run_report_sha256", ok, file.clone());
+    }
+    // A measured run that names its prewarm run: that prewarm document is
+    // part of the series, with the referenced hash, validity and settings.
+    for (file, doc) in runs {
+        let Some(p) = doc.pointer("/settings/prewarm").and_then(PrewarmRef::from_json) else {
+            continue;
+        };
+        let found = runs.iter().any(|(_, d)| {
+            d.get("is_warmup_run") == Some(&Value::Bool(true))
+                && d.pointer("/integrity/report_sha256").and_then(Value::as_str) == Some(p.report_sha256.as_str())
+                && d.pointer("/settings/fingerprint").and_then(Value::as_str) == p.fingerprint.as_deref()
+                && (d.get("valid") == Some(&Value::Bool(true))) == p.valid
+        });
+        v.add(
+            "prewarm_reference",
+            found,
+            format!(
+                "{file} follows {} ({}){}",
+                p.file,
+                p.source,
+                if found { "" } else { ": no such prewarm document in the series" }
+            ),
+        );
     }
     v
 }
@@ -869,8 +925,68 @@ mod tests {
         // The header lines are skipped by the row parser and read back.
         assert_eq!(parse_csv(&text).unwrap().len() as u64, rows);
         let meta = parse_csv_meta(&text);
-        assert_eq!(meta.len(), 3);
+        assert_eq!(meta.len(), 5);
         assert_eq!(meta[0], ("benchflight_csv".to_owned(), "1".to_owned()));
+        assert_eq!(meta[3], ("settings_seal".to_owned(), "CUSTOM / UNRANKED".to_owned()));
+        let label = base.pointer("/settings/label").and_then(Value::as_str).unwrap();
+        assert!(label.starts_with("1440p | Render 1706x960 | Base:X | "), "{label}");
+        assert_eq!(meta[4], ("settings_fingerprint".to_owned(), label.to_owned()));
+    }
+
+    #[test]
+    fn settings_record_is_recomputed() {
+        let (json, csv, route) = honest_run(0);
+        let v = verify_run(&RunInputs {
+            json: &json,
+            csv: Some(&csv),
+            route: Some(route.as_bytes()),
+            ..Default::default()
+        });
+        let check = v.checks.iter().find(|c| c.name == "settings").unwrap();
+        assert_eq!(check.ok, Some(true), "{}", v.to_text());
+        assert!(check.detail.starts_with("CUSTOM / UNRANKED | 1440p | Render 1706x960 | Base:X | "), "{}", check.detail);
+        let base: Value = serde_json::from_str(&json).unwrap();
+        let rehash = |mut doc: Value| {
+            doc["integrity"]["report_sha256"] = serde_json::json!(report::report_sha256(&doc));
+            doc.to_string()
+        };
+        // A seal claimed without the preset.
+        let mut doc = base.clone();
+        doc["settings"]["seal"] = serde_json::json!("VALIDATED \u{b7} 1440P-HIGH");
+        fails(&rehash(doc), &csv, Some(route.as_bytes()), "settings");
+        // The preset switched afterwards: the stored seal is not the one the
+        // run earns under it (no prewarm run, so non-compliant).
+        let mut doc = base.clone();
+        doc["config"]["preset"] = serde_json::json!("1440p-high");
+        fails(&rehash(doc), &csv, Some(route.as_bytes()), "settings");
+        // A read setting edited: fingerprint and label no longer match it.
+        let mut doc = base.clone();
+        doc["settings"]["start"]["graphics"]["hairQuality"] = serde_json::json!("Ultra");
+        fails(&rehash(doc), &csv, Some(route.as_bytes()), "settings");
+        // Edited and every derived member recomputed: the JSON is
+        // consistent again, the CSV header written at the time is not.
+        let mut doc = base.clone();
+        for side in ["start", "end"] {
+            doc["settings"][side]["graphics"]["hairQuality"] = serde_json::json!("Ultra");
+        }
+        let rec = SettingsRecord::from_json(&doc["settings"]).unwrap();
+        doc["settings"] = rec.to_json(&RunFacts::from_doc(&doc).unwrap());
+        let doc = rehash(doc);
+        let v = verify_run(&RunInputs {
+            json: &doc,
+            csv: Some(&csv),
+            route: Some(route.as_bytes()),
+            ..Default::default()
+        });
+        assert!(v.checks.iter().any(|c| c.name == "settings" && c.ok == Some(true)), "{}", v.to_text());
+        fails(&doc, &csv, Some(route.as_bytes()), "csv_meta");
+        // An unknown method or a missing snapshot is refused.
+        let mut doc = base.clone();
+        doc["settings"]["method"] = serde_json::json!("guess");
+        fails(&rehash(doc), &csv, Some(route.as_bytes()), "settings");
+        let mut doc = base;
+        doc["settings"]["start"] = Value::Null;
+        fails(&rehash(doc), &csv, Some(route.as_bytes()), "settings");
     }
 
     #[test]
@@ -1002,7 +1118,7 @@ mod tests {
         );
         assert_eq!(doc["invalid_reason"], serde_json::json!("cannot open c:/users/<user>/out"));
         assert!(crate::privacy::profile_paths_in(&doc).is_empty());
-        let txt = rep.to_txt();
+        let txt = rep.to_txt(&Config::default());
         assert!(txt.contains(r"C:\Users\<user>\mods") && !txt.contains("Alice") && !txt.contains("alice"), "{txt}");
         // Added after writing: rejected even with a recomputed report hash.
         let (json, csv, route) = honest_run(0);

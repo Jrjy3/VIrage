@@ -18,7 +18,9 @@ and what is still open.
   title.
 - **Non-invasive.** There are two entry detours in title code (camera
   commit, script tick) and nothing else. No DXGI, D3D12, swap-chain or
-  input hooks. No remote-thread injection. No game file is written.
+  input hooks. No remote-thread injection. No game file is written. The
+  game settings are only read (memory reads, no title call); BenchFlight
+  never changes them and never touches the settings file.
 - **Deterministic.** The same route, the same speed profile, pinned time of
   day, locked weather, depth of field off, and the player carried along so
   that streaming follows the camera.
@@ -51,7 +53,7 @@ Unwinding stays enabled because every hook callback catches panics with
 
 | Crate | Output | Content |
 |---|---|---|
-| `crates/model` | library | Routes (`route.rs`), INI (`config.rs`), frame statistics (`stats.rs`, `analysis.rs`), run and series documents (`report.rs`, `series.rs`), frame-generation and background-load records (`framegen.rs`, `background.rs`), integrity verification (`verify.rs`), privacy redaction (`privacy.rs`), offline HTML report (`html.rs`) |
+| `crates/model` | library | Routes (`route.rs`), INI (`config.rs`), frame statistics (`stats.rs`, `analysis.rs`), run and series documents (`report.rs`, `series.rs`), frame-generation and background-load records (`framegen.rs`, `background.rs`), game settings, presets and the seal (`settings.rs`), integrity verification (`verify.rs`), privacy redaction (`privacy.rs`), offline HTML report (`html.rs`) |
 | `crates/asi` | `benchflight.dll`, shipped as `BenchFlight.asi` | Everything that runs inside the title process |
 | `crates/gui` | `BenchFlightRunner.exe` | Companion runner (open, see the roadmap) |
 
@@ -203,6 +205,7 @@ series starts once the world has been live for `auto_start_delay_s`. With
 | memory | DXGI `QueryVideoMemoryInfo` of the adapter the title renders with (process-local VRAM, shared memory, budget), `K32GetProcessMemoryInfo` (working set, private commit); 0.5 s grid |
 | frame generation | DXGI ETW events of this process (see below) |
 | background load | other processes' CPU, RAM, VRAM and GPU engine load, 1 s grid, plus a 1 s baseline before the run (see below) |
+| game settings | the title's settings manager, read only, at the start and at the end of the measurement (see below) |
 | system | OS build, CPU, cores, RAM, every hardware GPU with its exact driver version (registry, DXGI) |
 
 **Frame generation without a hook.** `dxgi.dll` logs `Present_Start`
@@ -237,6 +240,135 @@ A run is `ELEVATED_BACKGROUND_LOAD` if any of these holds:
 
 Otherwise it is `CLEAN`. The reasons are numeric.
 
+### Game settings, presets and the seal
+
+**Reader** (`asi/src/settings.rs`). It follows the title's own pointers:
+
+1. the `.data` holder pointer;
+2. the settings manager at holder `+0x08`, whose vtable must be this
+   build's manager vtable;
+3. the *current block* at manager `+0x848`: `0x6F8` bytes, the block the
+   title reads its settings from, whose vtable must be the block vtable;
+4. the two change flags at manager `+0x2488` (a change waits for the next
+   update) and `+0x248B` (a change waits for a game restart);
+5. the applied output size, the final render size and the applied scaling
+   mode, from the `.data` globals their only writers fill.
+
+The title may apply a change on its own thread meanwhile, so a copy counts
+only when two reads in a row agree (five tries, 2 ms apart). Every address
+is proven by twelve code sites (section 12). They are checked byte for byte
+at start-up together with two manager vtable slots and the six globals. A
+mismatch switches off the settings reader only, never the benchmark: the
+runs then record `settings.status = "unavailable: settings reader off:
+..."` and cannot be validated.
+
+**When.** The worker reads the settings at its first poll in the
+`Measuring` phase and at its first poll after it (polls are 20 ms apart).
+It also reads them once before every run, to log the settings and the
+preset problems it can already see.
+
+**Decoding** (`model/src/settings.rs`). The block is decoded into:
+
+- the 117 members of the title's reflected `graphics`, `advanced` and
+  `video` structures. Offset, type and name come from the title's
+  reflection data; every name is checked against the Jenkins
+  one-at-a-time hash the title stores with it.
+- the base profile at block `+0x6F0`: `0xDEADBEEF` = Series S, `0xBEEFBABE`
+  = Series X.
+
+The run document stores the decoded members, never the raw block.
+
+**Base profile and ports.** The title picks the base profile from its
+device query `FUN_1455DEB88`. It reads the registry value
+`HKLM\Software\Microsoft\Windows NT\CurrentVersion\OEM` `ConsoleMode` and
+maps `0x60` to device type 6, Series S. Without that value the device is a
+PC (type 1). Every type but 6 gets the Series X profile. A port that does
+not report a Series S therefore always runs with the Series X base profile.
+
+**Fingerprint.** `settings.fingerprint` is SHA-256 of
+`benchflight.settings.v1\n` plus the canonical JSON of the base profile and
+every member except display calibration and the adapter and monitor choice
+(`NOT_FINGERPRINTED`: HDR brightness values, black level, gamma,
+`adapterIndex`, `outputIndex`).
+
+- `fingerprint_short` is `cfg#` plus its first 12 hex digits.
+- The label reads, for example, `1440p | Render 1706x960 | Base:X | RT:Low |
+  Hair:High | MB:Off | FG:Off | cfg#...`.
+
+**Presets** (`preset` in `BenchFlight.ini`).
+
+| Preset | Output | Base profile |
+|---|---|---|
+| `custom` (default) | any | any; always sealed `CUSTOM / UNRANKED` |
+| `1080p-standard` | 1920x1080 | Series S |
+| `1440p-high` | 2560x1440 | Series X |
+
+A run meets `1080p-standard` or `1440p-high` only if every rule below holds.
+
+- **The run**
+  - The run is valid.
+  - Frame generation was measured off. "Not verified" also fails.
+- **The prewarm run**
+  - A valid prewarm run came before it (`warmup_runs = 1`, or the series
+    folder's `prewarm.json` from an earlier process of the same series).
+    It must be an intact prewarm document of the same route and port
+    executable.
+  - Its settings were read, and its fingerprint equals this run's.
+- **The settings at the start of the measurement**
+  - Base profile and output size are the preset's.
+  - The output setting is the applied output size.
+  - Motion blur is off.
+  - The render size is known.
+  - The scaling-mode setting is the applied one.
+  - No change waits for the next update or for a restart.
+- **The settings at the end of the measurement**
+  - They were read and nothing changed.
+
+The seal is one of the following:
+
+- `VALIDATED · 1080P-STANDARD` or `VALIDATED · 1440P-HIGH` when every rule
+  holds;
+- `CUSTOM (NON-COMPLIANT: <reasons>)` when one does not;
+- `CUSTOM / UNRANKED` without a preset;
+- `NOT RATED (prewarm run)` for a prewarm run.
+
+The seal and the label appear in the JSON (`settings`), in the CSV header
+(`# settings_seal`, `# settings_fingerprint`), in the TXT, in the series
+summary and in `report.html`. Everything derived (fingerprint, label,
+changes, compliance, seal) is covered by `report_sha256` and recomputed by
+the verifier from the stored members.
+
+**Comparing.** `settings::compare` puts runs side by side: every
+fingerprinted member, the base profile, the applied output, render size and
+scaling mode, and the frame-generation state.
+
+- `FAIR MATCH (Identical Settings)`: all of them are equal.
+- `SETTINGS MISMATCH`: lists every differing item with the value of each
+  run.
+- `SETTINGS UNKNOWN`: a run has no settings.
+- Differences in display calibration are listed as "not compared".
+
+The series summary compares its valid measured runs. `report.html` also
+compares each side with side A.
+
+**`enforce_preset` is not implemented.** Applying a preset cannot meet the
+rules above:
+
+- **The base profile is not a setting.** It follows the device query, so no
+  settings change turns a Series X base profile into Series S.
+- **Restart-bound changes.** A change the title marks as needing a restart
+  goes to the restart block (`+0x1638`) and sets `+0x248B`. The apply
+  (`FUN_142246720`) does nothing while that flag is set. Such a change takes
+  effect only after the game restarts.
+- **The title's own setter.** Any other change means calling the setter
+  (`FUN_142244BF0`) with a complete settings block, which also holds
+  pointers and a string the reader does not decode. It also means running
+  the listeners of the apply. Which of the title's paths then write the
+  settings file was not verified, and BenchFlight must never write it.
+- **Writing the block directly.** This would bypass the apply. The output
+  and scaling globals and the renderer would keep the old values while the
+  block showed the new ones.
+
 ## 10. Outputs
 
 Each run writes three files, atomically (temp file plus rename):
@@ -266,6 +398,8 @@ the hashes do not claim to be a signature.
   - the statistics, from the CSV;
   - the route path, from the route file;
   - the frame-generation and background records;
+  - the settings record (fingerprint, label, changes, compliance, seal),
+    from the stored members;
   - the CSV meta lines;
   - the privacy rule.
 
@@ -273,17 +407,33 @@ the hashes do not claim to be a signature.
 - A series ends with `series_summary.json/.txt`: mean, median, min, max and
   run-to-run spread of the measured runs, the prewarm runs listed apart, and
   the hashes of every run document.
-  - `comparability` states whether the measured runs can be compared:
-    `frame_generation` is the one state of all runs (`FG:Off`, `FG:x2`, ...)
-    or `MIXED` / `FG:?`; `system_cleanliness` is `CLEAN`,
-    `ELEVATED_BACKGROUND_LOAD` (with `elevated_runs`), `INCOMPLETE` (some
-    runs not sampled) or `NOT_SAMPLED`. Each problem also adds a warning.
+  - `comparability` states whether the results can be compared. It covers
+    the runs behind the aggregates, the valid measured runs; a skipped or
+    invalid run keeps its own values in its row.
+    - `frame_generation` is the one state of all runs (`FG:Off`,
+      `FG:x2`, ...) or `MIXED` / `FG:?`.
+    - `system_cleanliness` is `CLEAN`, `ELEVATED_BACKGROUND_LOAD` (with
+      `elevated_runs`), `INCOMPLETE` (some runs not sampled) or
+      `NOT_SAMPLED`.
+    - `settings` is the verdict of `settings::compare`, with the differing
+      keys in `settings_differences`.
+
+    Each problem also adds a warning.
+  - Each row carries the run's seal and `cfg#` fingerprint.
   - The verifier recomputes the block (`comparability_recomputed`).
 - Then `report.html` (`html::render`): every run is read back from disk
   (JSON, CSV, the route file of the folder) and checked by
   `verify::verify_run` first, so the page shows exactly what a reader
   receives, with the verdict per run. The page is one file: no network,
   no external resource (Content-Security-Policy `default-src 'none'`).
+  - The run table shows each run's seal, with the settings label as
+    tooltip.
+  - The comparison has a "Game settings" row: each side's own verdict and,
+    for every side, `settings::compare` against A over the valid measured
+    runs of both sides. A side without such a run is `SETTINGS UNKNOWN`,
+    never a match.
+  - Every differing setting is listed in a table with the values of each
+    side.
 
 ## 11. Privacy
 
@@ -395,3 +545,78 @@ base `0x140000000`.
 The unit test `title::every_code_site_lies_in_text_and_every_global_in_data`
 keeps every RVA inside its section and every 8-byte global naturally
 aligned.
+
+### Settings manager (read only, `title::settings`)
+
+The settings reader depends on twelve code sites. Each one is checked byte
+for byte at start-up. A mismatch switches off the settings reader, never
+the benchmark.
+
+| Site | Address | Bytes | What it proves |
+|---|---|---|---|
+| `settings:holder-thunk` (`FUN_140CAB240`) | `0x140CAB240` | 18 | `mov rax,[rip+0x14AAD3CE0]; mov rcx,[rax+0x08]; mov rax,[rcx]; jmp [rax+0x18]`: the holder global, the manager at holder `+0x08`, the update in vtable slot `+0x18` |
+| `settings:manager-ctor` (`FUN_145812900`) | `0x145812900` | 72 | manager vtable `0x146194CC0` at `+0`; `0x6F0` bytes cleared at `+0x850`; block vtable `0x14655B9A0` at `+0x848` |
+| `settings:current-getter` (`FUN_145073A10`, vtable slot `+0x48`) | `0x145073A10` | 8 | `lea rax,[rcx+0x848]; ret`: the block the title reads its settings from |
+| `settings:update` (in `FUN_140CAB420`, vtable slot `+0x18`) | `0x140CAB44D` | 39 | when `+0x2488` is 1: apply the pending block, then clear `+0x2488` |
+| `settings:apply-pending` (`FUN_142246720`) | `0x142246720` | 25 | returns while `+0x248B` (restart pending) is set, else applies the pending block `+0xF40` |
+| `settings:set` (in `FUN_142244BF0`) | `0x142244C28` | 38 | a change goes to the pending block `+0xF40` and sets `+0x2488`, or to the restart block `+0x1638` and sets `+0x248B` |
+| `settings:base-profile` (`FUN_145B56BC0`) | `0x145B56BC0` | 56 | block `+0x6F0` = `0xBEEFBABE` when the device query `FUN_14501AD20` returns 2, else `0xDEADBEEF` |
+| `settings:output-writer` (`FUN_142478130`) | `0x142478130` | 13 | the only direct writer of the applied output size |
+| `settings:scaling-writer` (`FUN_145EB77A0`) | `0x145EB77A0` | 7 | the only writer of the applied scaling mode |
+| `settings:render-size` (in `FUN_141DE4030`) | `0x141DE40C1` | 68 | render size = output × num / den, stored to the render-size globals (their only writer) |
+| `settings:apply-current` (in `FUN_141D70C40`) | `0x141D712A2` | 250 | `lea r12,[rsi+0x848]`; the copy `FUN_141D70750(r12, new)` into the current block; the listeners; `FUN_1422434A0(rsi+0xC98)` with the block's system part (`+0x450`) |
+| `settings:apply-system` (`FUN_1422434A0`, entry) | `0x1422434A0` | 250 | output setting at part `+0x204/+0x208` (block `+0x654/+0x658`) to the output writer; scaling mode at part `+0x144` (block `+0x594`) to the scaling writer |
+
+| Manager vtable slot (`.rdata`) | Must hold |
+|---|---|
+| `0x146194CC0 + 0x18` | `0x140CAB420` (update) |
+| `0x146194CC0 + 0x48` | `0x145073A10` (current-block getter) |
+
+| `.data` global | Address | Only writer |
+|---|---|---|
+| settings holder pointer | `0x14AAD3CE0` | (read by `settings:holder-thunk`) |
+| applied output width, height (`u32`) | `0x14A9438CC`, `0x14A9438D0` | `FUN_142478130` |
+| render width, height (`u32`) | `0x1499FECF8`, `0x1499FECFC` | `FUN_141DE4030` |
+| applied scaling mode (`u32` enum index) | `0x1485642B4` | `FUN_145EB77A0` |
+
+The device query behind the base profile was followed to its end:
+
+- `FUN_14501AD20` returns 1 only when `FUN_140075140` (cached) sees device
+  type 6 from `FUN_1455DEB88`.
+- That function opens `HKLM\Software\Microsoft\Windows NT\CurrentVersion\OEM`,
+  reads `ConsoleMode` (DWORD) and maps it:
+
+  | `ConsoleMode` | Device type |
+  |---|---|
+  | key or value missing | 1 |
+  | `0x10`, `0x20`, `0x21`, `0x30`, `0x31` | 2 |
+  | `0x40` | 3 |
+  | `0x50` | 4 |
+  | `0x58` | 5 |
+  | `0x60` | 6 |
+  | `0x64` | 7 |
+  | `0x68` | 8 |
+  | anything else | 0 |
+
+- The registry is read through the import slots `0x146793C30` and
+  `0x146793C38`, plus a third slot for closing the key. Ghidra's decompiler
+  names them `RegOpenKeyW`, `RegQueryValueExW` and `RegCloseKey`. The calls
+  match those signatures: the open takes three arguments (`RCX` =
+  `HKEY_LOCAL_MACHINE`, the key path, the result handle), and the query
+  reads 4 bytes.
+- When the key cannot be opened, or `ConsoleMode` cannot be read, the result
+  is 1 (PC).
+
+Three unit tests check these values:
+
+- `title::settings_sites_prove_every_settings_address` decodes every
+  RIP-relative operand, displacement and immediate of the twelve sites. It
+  compares them with the constants of the reader and of
+  `benchflight_model::settings`: block size, base profile values and
+  offset, system part, and the offsets of `video.resolutionFullscreen` and
+  `advanced.scalingMode`.
+- `title::settings_sites_globals_and_vtables_lie_in_their_sections` keeps
+  every site in `.text`, the vtables in `.rdata` and the globals in
+  `.data`.
+- `image::a_settings_mismatch_switches_off_only_the_settings_reader`
+  patches one site and checks that only the reader goes off.

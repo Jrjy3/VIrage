@@ -11,6 +11,7 @@ use crate::background::{self, BackgroundLoad};
 use crate::config::{Config, Override};
 use crate::framegen::{self, FrameGenCheck};
 use crate::math::Vec3;
+use crate::settings::{RunFacts, SettingsRecord};
 use crate::stats::{self, FrameStats};
 
 pub const RUN_SCHEMA: &str = "benchflight.run";
@@ -57,7 +58,7 @@ pub struct BuildInfo {
     pub title_build: String,
     pub verified: bool,
     pub image_base: u64,
-    /// `preferred`, `region_scan` or `anchor_scan`.
+    /// `preferred`, `module_handle`, `allocation_scan` or `anchor_scan`.
     pub base_source: String,
     pub pe_timestamp: Option<u32>,
     /// Hook or call site -> status (`ok`, `collision: ...`, `mismatch`).
@@ -283,6 +284,8 @@ pub struct RunReport {
     pub frame_generation: FrameGenCheck,
     /// Load of every other process during the run (numbers only).
     pub background: Option<BackgroundLoad>,
+    /// The title's settings at the start and the end of the measurement.
+    pub settings: SettingsRecord,
     pub notes: Vec<String>,
     pub integrity: Integrity,
 }
@@ -397,6 +400,7 @@ pub fn config_json(c: &Config) -> Value {
         },
         "strict_sys_pause": c.strict_sys_pause,
         "max_streaming_pause_ms": c.max_streaming_pause_ms,
+        "preset": c.preset.key(),
     })
 }
 
@@ -431,6 +435,7 @@ pub fn definitions_json() -> Value {
         "warmup": "Frames between the teleport to the route start and the start of the measurement. Excluded from every statistic.",
         "telemetry": format!("Sampled every {TELEMETRY_INTERVAL_S} s during the measurement: DXGI IDXGIAdapter3::QueryVideoMemoryInfo of this process (local = vram_mb, non-local = shared_vram_mb), GetProcessMemoryInfo working set (process_ram_mb) and private commit (commit_mb). *_peak_mb = maximum of the series."),
         "frame_generation": format!("Present_Start events (IDs 42/55) of the Microsoft-Windows-DXGI ETW provider for this process only, counted in the measured QPC window on the busiest swap chain, divided by the title frames of the window (CSV rows). ratio >= {} = generated pictures (fg_detected), multiplier_est = round(ratio). No hook, no DXGI object of the title is touched. Needs an administrator or a member of 'Performance Log Users'; otherwise status = unavailable.", framegen::FG_RATIO_THRESHOLD),
+        "settings": "The title's settings, only read (never written), at the start and at the end of the measurement: the 117 members of the reflected graphics/advanced/video structures of the settings manager's current block, its base profile (Series S / Series X), the applied output size and scaling mode and the final render size. fingerprint = SHA-256 of 'benchflight.settings.v1\\n' + the canonical JSON of the base profile and every member except display calibration (HDR brightness, black level, gamma) and the adapter/monitor choice. seal: VALIDATED \u{b7} <PRESET> when the run meets config.preset (output size, base profile, motion blur off, frame generation measured off, a valid prewarm run with the same fingerprint, settings applied and unchanged during the run, a valid run); CUSTOM (NON-COMPLIANT: <reasons>) when it does not; CUSTOM / UNRANKED without a preset; NOT RATED (prewarm run) for the prewarm run.",
         "background": format!("Other processes only, numbers only (no names): process count (K32EnumProcesses), RAM in use by others = total - available - game working set, CPU of others = system busy time - game - BenchFlight Runner (GetSystemTimes/GetProcessTimes), VRAM of others = PDH 'GPU Process Memory(*)\\Local Usage' of every other process on the game's adapter, GPU of others = busiest engine's summed 'GPU Engine(*)\\Utilization Percentage'. One sample every {} s from the start of the measurement plus a 1 s baseline before the run. ELEVATED_BACKGROUND_LOAD when cpu_other_avg >= {} %, gpu_other_avg >= {} %, vram_other_avg >= max({} MiB, {} x vram_total) or ram_available_min < {} MiB.", background::INTERVAL_S, background::CPU_OTHER_AVG_MAX_PCT, background::GPU_OTHER_AVG_MAX_PCT, background::VRAM_OTHER_AVG_MAX_MIB, background::VRAM_OTHER_AVG_MAX_SHARE, background::RAM_AVAILABLE_MIN_MIB),
     })
 }
@@ -472,6 +477,17 @@ impl RunReport {
 
     pub fn suspected_cold_cache(&self) -> bool {
         analysis::suspected_cold_cache(self.early_compile_spikes, self.warmup.settle_spikes)
+    }
+
+    /// What the settings seal depends on besides the settings.
+    pub fn facts(&self, config: &Config) -> RunFacts {
+        RunFacts {
+            preset: config.preset,
+            is_warmup_run: self.is_warmup_run,
+            valid: self.valid,
+            invalid_reason: self.invalid_reason.clone(),
+            frame_generation: self.frame_generation.clone(),
+        }
     }
 
     /// The `run_NN.json` document (schema `benchflight.run` v1).
@@ -589,6 +605,7 @@ impl RunReport {
             },
             "frame_generation": self.frame_generation.to_json(),
             "background": self.background.as_ref().map_or(Value::Null, BackgroundLoad::to_json),
+            "settings": self.settings.to_json(&self.facts(config)),
             "definitions": definitions_json(),
             "notes": self.notes,
             "integrity": {
@@ -606,8 +623,9 @@ impl RunReport {
         doc
     }
 
-    /// Short, copy-paste friendly plain-text summary (ASCII only).
-    pub fn to_txt(&self) -> String {
+    /// Short, copy-paste friendly plain-text summary (UTF-8; ASCII except
+    /// the middle dot of a `VALIDATED · <PRESET>` seal).
+    pub fn to_txt(&self, config: &Config) -> String {
         let run = if self.is_warmup_run {
             "PREWARM run (not measured)".to_owned()
         } else {
@@ -730,6 +748,14 @@ impl RunReport {
             );
         }
         t += &format!("Frame generation: {}\n", self.frame_generation.describe());
+        let s = self.settings.to_json(&self.facts(config));
+        t += &format!(
+            "Settings: {} | {}\n",
+            s["seal"].as_str().unwrap_or("?"),
+            s["label"]
+                .as_str()
+                .map_or_else(|| format!("not read ({})", s["status"].as_str().unwrap_or("?")), str::to_owned)
+        );
         match &self.background {
             Some(b) => {
                 let s = b.summary();
@@ -777,10 +803,20 @@ pub fn csv_meta(doc: &Value) -> Vec<(String, String)> {
         .get("background")
         .filter(|v| !v.is_null())
         .map_or_else(|| "n/a (not sampled)".to_owned(), background::verdict_from_json);
+    let seal = crate::settings::seal_of(doc).unwrap_or("n/a (not recorded)").to_owned();
+    let label = match doc.pointer("/settings/label").and_then(Value::as_str) {
+        Some(l) => l.to_owned(),
+        None => format!(
+            "n/a ({})",
+            doc.pointer("/settings/status").and_then(Value::as_str).unwrap_or("not recorded")
+        ),
+    };
     vec![
         ("benchflight_csv".to_owned(), CSV_VERSION.to_string()),
         ("frame_generation".to_owned(), fg),
         ("system_cleanliness".to_owned(), bg),
+        ("settings_seal".to_owned(), seal),
+        ("settings_fingerprint".to_owned(), label),
     ]
 }
 
@@ -943,6 +979,7 @@ pub const RUN_REQUIRED: &[(&str, &str)] = &[
     ("telemetry", "o"),
     ("frame_generation", "o"),
     ("background", "o?"),
+    ("settings", "o"),
     ("definitions", "o"),
     ("notes", "a"),
     ("integrity", "o"),
@@ -992,6 +1029,9 @@ pub fn validate_run(doc: &Value) -> Result<(), Vec<String>> {
         "/telemetry/source",
         "/frame_generation/method",
         "/frame_generation/status",
+        "/settings/method",
+        "/settings/status",
+        "/settings/seal",
     ] {
         if !doc.pointer(path).is_some_and(Value::is_string) {
             errs.push(format!("`{path}` must be a string"));
@@ -1178,6 +1218,13 @@ pub(crate) mod tests {
                 route_sha256: "a".repeat(64),
                 csv_sha256: "3".repeat(64),
             },
+            // The settings as the reader of a verified build records them
+            // (no prewarm run in a sample series).
+            settings: SettingsRecord {
+                start: Ok(crate::settings::tests::sample_snapshot()),
+                end: Ok(crate::settings::tests::sample_snapshot()),
+                prewarm: None,
+            },
             ..RunReport::default()
         };
         for _ in 0..600 {
@@ -1260,7 +1307,7 @@ pub(crate) mod tests {
         assert_eq!(d["cold_cache"]["early_spikes"], json!(1));
         assert_eq!(d["hitches_250ms"], json!(1));
         assert_eq!(d["top_spikes"][0]["frame_idx"], json!(50));
-        assert!(cold.to_txt().contains("COLD CACHE SUSPECTED"));
+        assert!(cold.to_txt(&c).contains("COLD CACHE SUSPECTED"));
         // Cold cache from the warm-up alone.
         let mut w = sample_report(1, 60.0, true);
         w.warmup.push(400.0, 0);
@@ -1281,7 +1328,7 @@ pub(crate) mod tests {
         validate_run(&doc).unwrap();
         assert!(doc["vram_peak_mb"].is_null() && doc["shared_vram_peak_mb"].is_null());
         assert_eq!(doc["process_ram_peak_mb"], json!(6019.0));
-        assert!(r.to_txt().contains("VRAM n/a"));
+        assert!(r.to_txt(&Config::default()).contains("VRAM n/a"));
         let empty = Telemetry::default();
         assert_eq!(telemetry_peaks(&empty.rows()), [None; 4]);
         let mut d = doc.clone();
@@ -1332,6 +1379,11 @@ pub(crate) mod tests {
             ("/vram_peak_mb", json!(1.0)),
             ("/telemetry/series/3/1", json!(1.0)),
             ("/config/weather", json!("rain")),
+            ("/config/preset", json!("1440p-high")),
+            ("/settings/seal", json!("VALIDATED \u{b7} 1440P-HIGH")),
+            ("/settings/start/graphics/hairQuality", json!("Ultra")),
+            ("/settings/fingerprint_short", json!("cfg#000000000000")),
+            ("/settings/compliance/rated", json!(true)),
         ] {
             let mut t = back.clone();
             *t.pointer_mut(ptr).unwrap() = v;
@@ -1443,7 +1495,7 @@ pub(crate) mod tests {
     #[test]
     fn txt_summary_is_ascii_and_mentions_the_essentials() {
         for valid in [true, false] {
-            let t = sample_report(2, 60.0, valid).to_txt();
+            let t = sample_report(2, 60.0, valid).to_txt(&Config::default());
             assert!(t.is_ascii());
             assert!(t.contains("city_60s") && t.contains("run 2/3") && t.contains("Port.exe"));
             assert!(t.contains("VALID"));
@@ -1454,14 +1506,44 @@ pub(crate) mod tests {
             assert_eq!(t.contains("Worst spikes: #1 40.0 ms @ 0.04 s (-432.0, 737.0, 5.5)"), valid, "{t}");
             assert_eq!(t.contains("Stutter 2.37 % of time (6 frames > 2x local median)"), valid, "{t}");
             assert_eq!(t.contains("1% low: avg"), valid);
+            assert!(t.contains("\nSettings: CUSTOM / UNRANKED | 1440p | Render 1706x960 | Base:X | "), "{t}");
             assert!(t.lines().count() >= 4);
         }
+        let mut unread = sample_report(2, 60.0, true);
+        unread.settings = SettingsRecord::default();
+        let t = unread.to_txt(&Config::default());
+        assert!(t.contains("\nSettings: CUSTOM / UNRANKED | not read (unavailable: not read)\n"), "{t}");
         let mut pre = sample_report(0, 60.0, true);
         pre.is_warmup_run = true;
-        assert!(pre.to_txt().contains("| PREWARM run (not measured) |"));
+        assert!(pre.to_txt(&Config::default()).contains("| PREWARM run (not measured) |"));
         let doc = pre.to_json(&Config::default());
         validate_run(&doc).unwrap();
         assert_eq!((doc["is_warmup_run"].as_bool(), doc["run"]["index"].as_u64()), (Some(true), Some(0)));
+    }
+
+    #[test]
+    fn validated_seal_in_txt_json_and_csv_header() {
+        let c = Config { preset: crate::settings::Preset::High1440, ..Config::default() };
+        let mut rep = sample_report(1, 60.0, true);
+        rep.frame_generation = crate::framegen::FrameGenCheck::measured(3600, 1, 3600);
+        rep.settings = crate::settings::tests::compliant_record();
+        let (csv, doc) = finish_run(&mut rep, &sample_frames(60.0, false), &c).unwrap();
+        validate_run(&doc).unwrap();
+        let seal = "VALIDATED \u{b7} 1440P-HIGH";
+        assert_eq!(doc["settings"]["seal"], json!(seal));
+        assert_eq!(doc["settings"]["compliance"], json!({ "preset": "1440p-high", "rated": true, "reasons": [] }));
+        assert_eq!(doc["config"]["preset"], json!("1440p-high"));
+        let label = doc["settings"]["label"].as_str().unwrap();
+        assert!(csv.contains(&format!("\n# settings_seal: {seal}\n# settings_fingerprint: {label}\n")), "{}", &csv[..400]);
+        let txt = rep.to_txt(&c);
+        assert!(txt.contains(&format!("\nSettings: {seal} | {label}\n")), "{txt}");
+        // The middle dot of the seal is the only character outside ASCII.
+        assert_eq!(txt.chars().filter(|c| !c.is_ascii()).collect::<String>(), "\u{b7}");
+        // The same run without its prewarm run is not rated.
+        rep.settings.prewarm = None;
+        let doc = rep.to_json(&c);
+        assert_eq!(doc["settings"]["seal"], json!("CUSTOM (NON-COMPLIANT: no prewarm run before this run (warmup_runs = 1))"));
+        assert_eq!(doc["settings"]["compliance"]["rated"], json!(false));
     }
 
     #[test]

@@ -57,6 +57,7 @@
     "telemetry",
     "frame_generation",
     "background",
+    "settings",
     "definitions",
     "notes",
     "integrity"
@@ -89,6 +90,82 @@
         "null"
       ],
       "minimum": 0
+    },
+    "settings_snapshot": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Decoded settings at one moment; null when not read (see the matching status). Never the raw block: only the typed members.",
+      "required": [
+        "base_profile",
+        "base_profile_hash",
+        "graphics",
+        "advanced",
+        "video",
+        "applied",
+        "pending_apply",
+        "restart_pending"
+      ],
+      "properties": {
+        "base_profile": {
+          "enum": [
+            "Series S",
+            "Series X",
+            "unknown"
+          ],
+          "description": "Name of base_profile_hash: 0xdeadbeef = Series S (the device reports itself as a Series S), 0xbeefbabe = Series X (every other device type)."
+        },
+        "base_profile_hash": {
+          "type": "string",
+          "description": "Block + 0x6F0 as 0x-prefixed lower-case hex."
+        },
+        "graphics": {
+          "type": "object",
+          "description": "The 28 members of the reflected graphics structure, by their names in the title. bool, integer, f32 (shortest decimal of the f32, non-finite as \"NaN\"/\"inf\"/\"-inf\"), quality enums by name (Low, Medium, High, Ultra, Custom, Special; unknown values as numbers)."
+        },
+        "advanced": {
+          "type": "object",
+          "description": "The 80 members of the advanced structure (as graphics; scalingMode by its enum name, Mode1o1 .. Mode5o2)."
+        },
+        "video": {
+          "type": "object",
+          "description": "The 9 members of the video structure; uiResolution, refreshRate and resolutionFullscreen as [u32, u32]."
+        },
+        "applied": {
+          "type": "object",
+          "required": [
+            "output",
+            "render",
+            "scaling_mode"
+          ],
+          "properties": {
+            "output": {
+              "type": "array",
+              "description": "Applied output size [w, h] (written by the title only from video.resolutionFullscreen)."
+            },
+            "render": {
+              "type": "array",
+              "description": "Final render size [w, h] (output x scaling ratio, possibly changed by the upscaler)."
+            },
+            "scaling_mode": {
+              "type": [
+                "string",
+                "integer"
+              ],
+              "description": "Applied scaling mode (written from advanced.scalingMode)."
+            }
+          }
+        },
+        "pending_apply": {
+          "type": "boolean",
+          "description": "A settings change waited for the title's next update."
+        },
+        "restart_pending": {
+          "type": "boolean",
+          "description": "A settings change waits for a game restart; until then the title applies no further change."
+        }
+      }
     }
   },
   "properties": {
@@ -232,7 +309,7 @@
         },
         "verified": {
           "type": "boolean",
-          "description": "identity anchors and all used code sites matched"
+          "description": "identity anchors and every site the benchmark uses matched (the settings: sites only switch the settings reader on or off)"
         },
         "image_base": {
           "type": "string",
@@ -241,9 +318,11 @@
         "base_source": {
           "enum": [
             "preferred",
-            "region_scan",
+            "module_handle",
+            "allocation_scan",
             "anchor_scan"
-          ]
+          ],
+          "description": "how the title image was found: preferred base, module handle, allocation walk or code anchors"
         },
         "pe_timestamp": {
           "type": [
@@ -267,7 +346,8 @@
                 "type": "string"
               }
             }
-          }
+          },
+          "description": "every verified code site with its state (ok, bytes differ, hooked by another tool, unreadable); names starting with settings: belong to the settings reader"
         }
       }
     },
@@ -359,7 +439,7 @@
     },
     "config": {
       "type": "object",
-      "description": "effective BenchFlight.ini settings"
+      "description": "effective BenchFlight.ini settings (preset: the standard profile the seal checks, custom = none)"
     },
     "measurement": {
       "type": "object",
@@ -1023,6 +1103,111 @@
               ]
             }
           }
+        }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "description": "The title's settings (roadmap F6), only read, never written: the settings manager's current block at the start and at the end of the measurement. fingerprint, fingerprint_short, label, changed_during_run, compliance and seal are derived; the verifier recomputes them from start, end, prewarm, config.preset, is_warmup_run, valid, invalid_reason and frame_generation.",
+      "required": [
+        "method",
+        "status",
+        "start",
+        "end_status",
+        "end",
+        "prewarm",
+        "fingerprint",
+        "fingerprint_short",
+        "label",
+        "changed_during_run",
+        "compliance",
+        "seal"
+      ],
+      "properties": {
+        "method": {
+          "const": "settings_manager_current_block"
+        },
+        "status": {
+          "type": "string",
+          "description": "ok, or unavailable: <why> (settings reader disabled by the build check, manager not created, run never reached the measurement, ...)."
+        },
+        "start": {
+          "$ref": "#/$defs/settings_snapshot"
+        },
+        "end_status": {
+          "type": "string",
+          "description": "As status, for the end of the measurement."
+        },
+        "end": {
+          "$ref": "#/$defs/settings_snapshot"
+        },
+        "prewarm": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "The prewarm run this run follows (null: none). source this_session = flown earlier in this game session, series_folder = prewarm.json of the series folder (an earlier process); only an intact prewarm document of the same route and port executable is referenced.",
+          "required": [
+            "source",
+            "file",
+            "report_sha256",
+            "valid",
+            "fingerprint"
+          ]
+        },
+        "fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "SHA-256 (hex) of 'benchflight.settings.v1\\n' + canonical JSON {base_profile_hash, members} of the start snapshot; members = every member except display calibration (hdrIntensity, hdrPeakBrightness*, hdrBlackLevels, gamma) and adapterIndex/outputIndex."
+        },
+        "fingerprint_short": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "cfg# + the first 12 hex digits of fingerprint."
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "e.g. 1440p | Render 1706x960 | Base:X | RT:Low | Hair:High | MB:Off | FG:Off | cfg#0123456789ab"
+        },
+        "changed_during_run": {
+          "type": "array",
+          "description": "Keys (group.member, base_profile, applied.*, pending_apply, restart_pending) that differ between start and end."
+        },
+        "compliance": {
+          "type": "object",
+          "required": [
+            "preset",
+            "rated",
+            "reasons"
+          ],
+          "properties": {
+            "preset": {
+              "enum": [
+                "custom",
+                "1080p-standard",
+                "1440p-high"
+              ]
+            },
+            "rated": {
+              "type": "boolean",
+              "description": "true only for a measured run that meets its standard preset."
+            },
+            "reasons": {
+              "type": "array",
+              "description": "Why the run does not meet the preset (empty when it does, without a preset and for the prewarm run)."
+            }
+          }
+        },
+        "seal": {
+          "type": "string",
+          "description": "VALIDATED \u00b7 1080P-STANDARD / VALIDATED \u00b7 1440P-HIGH, CUSTOM (NON-COMPLIANT: <reasons>), CUSTOM / UNRANKED (preset custom) or NOT RATED (prewarm run). Also in the CSV header (settings_seal) and the TXT summary."
         }
       }
     },
