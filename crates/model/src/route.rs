@@ -400,6 +400,16 @@ mod tests {
 
     const SHIPPED: &[(&str, &str)] = SHIPPED_ROUTES;
 
+    /// `route_sha256` hashes the file bytes: a checkout that turned the line
+    /// ends into CRLF would give the same route another hash on another
+    /// machine (`.gitattributes` pins `*.flight` to LF).
+    #[test]
+    fn shipped_routes_have_lf_line_ends_on_every_checkout() {
+        for (name, text) in SHIPPED {
+            assert!(!text.contains('\r'), "{name} has CR line ends: route hashes would differ between machines");
+        }
+    }
+
     #[test]
     fn default_city_route_matches_the_legend_reference_course() {
         let r = FlightRoute::parse(SHIPPED[0].1).unwrap();

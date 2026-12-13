@@ -1,0 +1,4 @@
+# Route files are hashed byte for byte (route_sha256 in every result).
+# The same route must have the same bytes on every checkout and machine,
+# whatever core.autocrlf says.
+*.flight text eol=lf
