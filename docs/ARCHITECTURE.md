@@ -533,7 +533,15 @@ the hashes do not claim to be a signature.
     side.
   - The comparison graphic shows the frame times of the runs shown (with
     the page's zoom and scale) and the main metrics, seals and settings of
-    every side. It is drawn once into a list of commands. That list is
+    every side, then a "System" block per side: CPU (brand string without
+    trademark signs, generation prefix and clock) and its logical cores,
+    RAM, the GPU the title rendered with, its dedicated VRAM, the driver
+    and Windows (`html::system_json`). The GPU is the adapter the memory
+    telemetry followed, found by name in `system.gpus`; without it the only
+    adapter, or the largest one marked "(assumed)". Sizes are whole GiB,
+    rounded as the TXT summary rounds the RAM. The block takes the runs
+    behind the side's numbers and says how many machines there were when
+    they differ. It is drawn once into a list of commands. That list is
     replayed into an inline SVG (the preview and the SVG download) and
     into a canvas (the PNG download, at twice the size), so both files
     show the same picture. The SVG namespace comes from the inline

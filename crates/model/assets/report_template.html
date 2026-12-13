@@ -1075,7 +1075,27 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
   CanvasPainter.prototype.clip = function (x, y, w, h) { const g = this.g; g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip(); };
   CanvasPainter.prototype.unclip = function () { this.g.restore(); };
 
-  const GKEYS = ['avg_fps', 'low_1pct_avg_fps', 'low_0_1pct_avg_fps', 'p99_ms', 'stutter_pct'];
+  const GKEYS = ['avg_fps', 'low_1pct_avg_fps', 'low_0_1pct_avg_fps', 'p99_ms', 'stutter_pct', 'hitches_50ms', 'hitches_100ms', 'vram_peak_mb'];
+  // The machine of a side (html.rs system_json), from the runs behind its
+  // numbers: one text per row, or how many different ones there are.
+  const SYS_ROWS = [
+    ['CPU', function (s) { return s.cpu ? s.cpu + (s.threads ? ' · ' + s.threads + ' threads' : '') : null; }],
+    ['RAM', function (s) { return s.ram_gib != null ? s.ram_gib + ' GiB' : null; }],
+    ['GPU', function (s) { return s.gpu ? s.gpu + (s.gpu_pick === 'largest' ? ' (assumed)' : '') : null; }],
+    ['VRAM', function (s) { return s.vram_gib != null ? s.vram_gib + ' GiB' : null; }],
+    ['GPU driver', function (s) { return s.driver || null; }],
+    ['Windows', function (s) { return s.os || null; }]
+  ];
+  function sysText(g, show) {
+    const list = behind(g);
+    if (!list.length) return 'no valid measured run';
+    const seen = [];
+    for (const r of list) {
+      const v = r.sys ? show(r.sys) : null;
+      if (v !== null && seen.indexOf(v) < 0) seen.push(v);
+    }
+    return seen.length === 0 ? 'not recorded' : seen.length === 1 ? seen[0] : seen.length + ' different';
+  }
   function inkOf(cls) { return cssVar(cls === 'good' ? '--good-text' : cls === 'bad' ? '--critical' : '--text-secondary'); }
   // The runs behind a side's numbers: valid, measured, not failed by the verifier.
   function behind(g) { return runsOf(g).filter(function (r) { return !r.prewarm && r.valid && r.verified !== false; }); }
@@ -1178,14 +1198,25 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
         vs: function (grp) { return verdictText(grp.compare ? grp.compare.metrics[m[0]] : null); }
       });
     }
+    rows.push({ header: 'System' });
+    for (const s of SYS_ROWS) {
+      rows.push({ label: s[0], small: true, cell: function (grp, g) { return { text: sysText(g, s[1]), cls: null }; } });
+    }
     for (const row of rows) {
+      if (row.header) {
+        p.text(x0, y + 26, row.header, { size: 12, weight: 600, fill: ink2 });
+        y += 34;
+        p.line(x0, y + 0.5, x1, y + 0.5, grid, 1);
+        continue;
+      }
       const vs = two && row.vs;
       const base = y + 18;
       p.text(x0, base, fit(row.label, lab - 12, 13), { size: 13, fill: ink });
       GROUPS.forEach(function (grp, g) {
         const cx = x0 + lab + g * cw;
         const c = row.cell(grp, g);
-        p.text(cx, base, fit(c.text, cw - 12, 14, 500), { size: 14, weight: 500, fill: c.cls ? inkOf(c.cls) : ink });
+        const size = row.small ? 13 : 14, weight = row.small ? 400 : 500;
+        p.text(cx, base, fit(c.text, cw - 12, size, weight), { size: size, weight: weight, fill: c.cls ? inkOf(c.cls) : ink });
         if (vs && g > 0) {
           const v = row.vs(grp);
           if (v) p.text(cx, base + 16, fit((n > 2 ? LETTERS[g] + ' vs A: ' : 'vs A: ') + v.text, cw - 12, 11), { size: 11, fill: inkOf(v.cls) });

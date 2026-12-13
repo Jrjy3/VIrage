@@ -390,7 +390,7 @@
         },
         "ram_mb": {
           "type": "integer",
-          "description": "installed physical memory"
+          "description": "physical memory Windows can use (GlobalMemoryStatusEx ullTotalPhys) in MiB, a little below the installed size; reports round it to whole GiB"
         },
         "gpus": {
           "type": "array",

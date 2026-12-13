@@ -347,9 +347,13 @@ BenchFlightRunner check-ini <BenchFlight.ini>
   `report.html`.
 
 The page holds a comparison graphic: the frame times of the runs shown
-(with the page's zoom and scale) and the main metrics, seals and settings
-of every side. Two buttons download it as PNG or SVG; both files show the
-same picture, in the page's theme. The graphic ends with one line at the
+(with the page's zoom and scale), the main metrics (average, 1 % and 0.1 %
+low, P99, stutter, hitches over 50 and 100 ms, VRAM peak), seals and
+settings of every side, and the machine each side ran on: CPU and its
+threads, RAM, the GPU the game rendered with, its VRAM, the GPU driver and
+Windows. Sizes are whole GiB, rounded as in the TXT summary. Two buttons
+download it as PNG or SVG; both files show the same picture, in the
+page's theme. The graphic ends with one line at the
 bottom right, and the page footer shows the same line:
 
 ```

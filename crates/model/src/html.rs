@@ -184,6 +184,87 @@ fn run_json(r: &ReportRun, group: usize) -> Value {
             "vram_budget_mb": d.pointer("/telemetry/vram_budget_mb").cloned().unwrap_or(Value::Null),
             "shared_vram_budget_mb": d.pointer("/telemetry/shared_vram_budget_mb").cloned().unwrap_or(Value::Null),
         },
+        "sys": system_json(d),
+    })
+}
+
+/// MiB as whole GiB, rounded as the TXT summary rounds the RAM; `None` for
+/// a size that was not read (0).
+fn whole_gib(mib: Option<u64>) -> Option<u64> {
+    mib.filter(|m| *m > 0).map(|m| (m + 512) / 1024)
+}
+
+/// The CPU brand string without trademark signs, generation prefix, core
+/// count, clock and the words "CPU" / "Processor":
+/// `12th Gen Intel(R) Core(TM) i9-12900K` -> `Intel Core i9-12900K`.
+pub fn cpu_short(brand: &str) -> String {
+    let mut s = brand.to_owned();
+    for mark in ["(R)", "(r)", "(TM)", "(tm)", "\u{ae}", "\u{2122}"] {
+        s = s.replace(mark, " ");
+    }
+    let words: Vec<&str> = s.split_whitespace().collect();
+    let mut out: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i];
+        let ordinal = w.len() > 2
+            && w[..w.len() - 2].bytes().all(|b| b.is_ascii_digit())
+            && ["st", "nd", "rd", "th"].contains(&&w[w.len() - 2..]);
+        if ordinal && words.get(i + 1).is_some_and(|n| n.eq_ignore_ascii_case("gen")) {
+            i += 2;
+            continue;
+        }
+        if w == "@" {
+            // "@ 3.70GHz": the clock is not part of the name.
+            i += 2;
+            continue;
+        }
+        let core_count = w
+            .strip_suffix("-Core")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if !(core_count || w.eq_ignore_ascii_case("cpu") || w.eq_ignore_ascii_case("processor")) {
+            out.push(w);
+        }
+        i += 1;
+    }
+    if out.is_empty() { brand.trim().to_owned() } else { out.join(" ") }
+}
+
+/// The machine of a run for the page: the CPU, its logical cores, the RAM,
+/// the GPU the title rendered with, its dedicated VRAM and driver, and
+/// Windows. Sizes are whole GiB. The GPU is the adapter the memory telemetry
+/// followed (the one holding most of the title's memory), found by name in
+/// `system.gpus` (`gpu_pick` = `title`); otherwise the only adapter (`only`)
+/// or the one with the most dedicated memory (`largest`). `Null` without a
+/// `system` record.
+fn system_json(d: &Value) -> Value {
+    let Some(sys) = d.get("system").filter(|s| s.is_object()) else {
+        return Value::Null;
+    };
+    fn text(v: Option<&Value>) -> Option<&str> {
+        v.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+    }
+    let gpus: Vec<&Value> = sys.get("gpus").and_then(Value::as_array).map(|g| g.iter().collect()).unwrap_or_default();
+    let vram = |g: &Value| g.get("dedicated_vram_mb").and_then(Value::as_u64).unwrap_or(0);
+    let used = text(d.pointer("/telemetry/adapter"));
+    let (gpu, pick) = match used.and_then(|n| gpus.iter().find(|g| text(g.get("name")) == Some(n))) {
+        Some(g) => (Some(*g), "title"),
+        None if gpus.len() == 1 => (Some(gpus[0]), "only"),
+        None => (gpus.iter().copied().max_by_key(|g| vram(g)), "largest"),
+    };
+    let os = match (text(sys.get("os")), text(sys.get("os_build"))) {
+        (Some(os), Some(build)) => Some(format!("{os} ({build})")),
+        (os, _) => os.map(str::to_owned),
+    };
+    json!({
+        "cpu": text(sys.get("cpu")).map(cpu_short),
+        "threads": sys.get("logical_cores").and_then(Value::as_u64).filter(|n| *n > 0),
+        "ram_gib": whole_gib(sys.get("ram_mb").and_then(Value::as_u64)),
+        "gpu": gpu.and_then(|g| text(g.get("name"))),
+        "gpu_pick": gpu.map(|_| pick),
+        "vram_gib": gpu.and_then(|g| whole_gib(Some(vram(g)))),
+        "driver": gpu.and_then(|g| text(g.get("driver_version_vendor")).or_else(|| text(g.get("driver_version")))),
+        "os": os,
     })
 }
 
@@ -735,6 +816,74 @@ mod tests {
         // The claim follows every run's verdict, which every run carries.
         let d = data_of(&render(&two_sides(), "2026-12-13T12:00:00Z").unwrap());
         assert!(d["runs"].as_array().unwrap().iter().all(|r| r["verified"] == json!(true)));
+    }
+
+    #[test]
+    fn the_machine_of_each_run_is_named_for_the_graphic() {
+        for (brand, short) in [
+            ("12th Gen Intel(R) Core(TM) i9-12900K", "Intel Core i9-12900K"),
+            ("AMD Ryzen 9 7950X3D 16-Core Processor          ", "AMD Ryzen 9 7950X3D"),
+            ("Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz", "Intel Core i7-8700K"),
+            ("AMD Ryzen 7 5800X3D 8-Core Processor", "AMD Ryzen 7 5800X3D"),
+            ("Intel\u{ae} Core\u{2122} Ultra 9 285K", "Intel Core Ultra 9 285K"),
+            ("CPU", "CPU"),
+        ] {
+            assert_eq!(cpu_short(brand), short, "{brand}");
+        }
+        // As the live run wrote it: the title rendered on the second adapter.
+        let gpu = |name: &str, vram: u64, nv: Option<&str>| {
+            json!({ "name": name, "dedicated_vram_mb": vram, "driver_version": "32.0.15.9649", "driver_version_vendor": nv })
+        };
+        let mut doc = json!({
+            "system": {
+                "os": "Windows 10 Pro 22H2", "os_build": "19045.6466",
+                "cpu": "12th Gen Intel(R) Core(TM) i9-12900K", "logical_cores": 24, "ram_mb": 32523,
+                "gpus": [gpu("Intel(R) UHD Graphics 770", 128, None), gpu("NVIDIA GeForce RTX 4080", 16050, Some("596.49"))],
+            },
+            "telemetry": { "adapter": "Intel(R) UHD Graphics 770" },
+        });
+        let s = system_json(&doc);
+        assert_eq!(s["cpu"], json!("Intel Core i9-12900K"));
+        assert_eq!((s["threads"].as_u64(), s["ram_gib"].as_u64()), (Some(24), Some(32)));
+        assert_eq!((s["gpu"].as_str(), s["gpu_pick"].as_str()), (Some("Intel(R) UHD Graphics 770"), Some("title")));
+        assert_eq!(s["vram_gib"], json!(0), "128 MiB round down to 0 GiB");
+        assert_eq!(s["driver"], json!("32.0.15.9649"), "the Windows driver version without a vendor number");
+        assert_eq!(s["os"], json!("Windows 10 Pro 22H2 (19045.6466)"));
+        doc["telemetry"]["adapter"] = json!("NVIDIA GeForce RTX 4080");
+        let s = system_json(&doc);
+        assert_eq!((s["gpu"].as_str(), s["vram_gib"].as_u64(), s["driver"].as_str()), (Some("NVIDIA GeForce RTX 4080"), Some(16), Some("596.49")));
+        // Without the telemetry's adapter: the largest, and it says so.
+        doc["telemetry"]["adapter"] = json!("");
+        let s = system_json(&doc);
+        assert_eq!((s["gpu"].as_str(), s["gpu_pick"].as_str()), (Some("NVIDIA GeForce RTX 4080"), Some("largest")));
+        doc["system"]["gpus"] = json!([gpu("Radeon RX 7900 XTX", 24560, None)]);
+        assert_eq!(system_json(&doc)["gpu_pick"], json!("only"));
+        doc["system"]["gpus"] = json!([]);
+        doc["system"]["ram_mb"] = json!(0);
+        let s = system_json(&doc);
+        assert!(s["gpu"].is_null() && s["gpu_pick"].is_null() && s["vram_gib"].is_null() && s["ram_gib"].is_null());
+        assert!(system_json(&json!({})).is_null());
+        // The graphic shows it under the metrics, one row per part.
+        for part in [
+            "'hitches_50ms', 'hitches_100ms', 'vram_peak_mb']",
+            "rows.push({ header: 'System' });",
+            "['CPU', function (s)",
+            "['RAM', function (s)",
+            "['GPU', function (s)",
+            "['VRAM', function (s)",
+            "['GPU driver', function (s)",
+            "['Windows', function (s)",
+            "s.gpu_pick === 'largest' ? ' (assumed)'",
+        ] {
+            assert!(TEMPLATE.contains(part), "{part}");
+        }
+        // Every run of the page carries it.
+        let d = data_of(&render(&two_sides(), "2026-12-13T12:00:00Z").unwrap());
+        for r in d["runs"].as_array().unwrap() {
+            assert_eq!(r["sys"]["gpu"], json!("Test GPU"));
+            assert_eq!((r["sys"]["gpu_pick"].as_str(), r["sys"]["ram_gib"].as_u64(), r["sys"]["vram_gib"].as_u64()), (Some("title"), Some(16), Some(8)));
+            assert_eq!(r["sys"]["cpu"], json!("Test"));
+        }
     }
 
     #[test]
