@@ -10,14 +10,18 @@
   2. Source paths compiled into the binaries (panic locations of crates from
      the Cargo registry) are rewritten with --remap-path-prefix: without it
      they would carry the builder's Windows profile path and account name.
-  3. Every binary is scanned for the profile path, the account name, the
-     Cargo home and the repository path (as ASCII and UTF-16); any hit stops
-     the script.
+  3. Every binary is scanned byte for byte for the profile path, the account
+     name, the Cargo home, the repository path and any Windows profile path
+     (":\Users\"), each as UTF-8 and as UTF-16LE (non-ASCII names included)
+     and with either slash; any hit stops the script.
   4. The imports and exports of BenchFlight.asi are read from its PE headers:
-     no C runtime DLL (static CRT), no graphics DLL (DXGI is loaded at run
-     time, nothing is hooked), exactly the exports DllMain and InitializeASI.
+     no C runtime DLL (static CRT), no graphics DLL and no pdh.dll (DXGI and
+     PDH are loaded at run time from System32 only, nothing is hooked),
+     exactly the exports DllMain and InitializeASI.
   5. dist\BenchFlight-<version>\ gets mods\BenchFlight.asi, mods\BenchFlight.ini,
-     mods\routes\*.flight, the runner, LICENSE, README.md and SHA256SUMS.txt.
+     mods\routes\*.flight, the runner, LICENSE, README.md, SOURCE.txt (where
+     the source code of exactly these binaries is, GPL-3.0 section 6) and
+     SHA256SUMS.txt.
 
   Nothing outside the repository is written. The game is not touched.
 
@@ -75,15 +79,36 @@ if (-not $SkipRunner) { $binaries += Join-Path $release 'BenchFlightRunner.exe' 
 
 # --- 3: no personal path in any binary --------------------------------------
 
+# Bytes are compared as Latin-1 text: one character per byte, so a needle's
+# UTF-8 and UTF-16LE bytes can be searched for directly. ASCII letters match
+# in any case; for other letters the needle is also tried in lower and upper
+# case (their UTF-8 bytes differ in more than case).
 $latin1 = [Text.Encoding]::GetEncoding(28591)
-function Find-Needle([string]$text, [string]$needle) {
-    if ($needle.Length -lt 3) { return $false }
-    if ($text.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
-    # UTF-16LE: every character followed by a zero byte.
-    $wide = -join ($needle.ToCharArray() | ForEach-Object { "$_" + [char]0 })
-    return $text.IndexOf($wide, [StringComparison]::OrdinalIgnoreCase) -ge 0
+function Get-ByteForms([string]$needle) {
+    foreach ($c in @($needle, $needle.ToLowerInvariant(), $needle.ToUpperInvariant())) {
+        foreach ($t in @($c, $c.Replace('\', '/'))) {
+            foreach ($enc in @([Text.Encoding]::UTF8, [Text.Encoding]::Unicode)) {
+                $latin1.GetString($enc.GetBytes($t))
+            }
+        }
+    }
 }
-$needles = @($cargoHome, $repo)
+function Find-Needle([string]$bytes, [string]$needle) {
+    if ($needle.Length -lt 3) { return $false }
+    foreach ($form in (Get-ByteForms $needle)) {
+        if ($bytes.IndexOf($form, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+    }
+    return $false
+}
+# Self-check of the search: a non-ASCII account name in UTF-8 and in UTF-16LE.
+foreach ($enc in @([Text.Encoding]::UTF8, [Text.Encoding]::Unicode)) {
+    $probe = $latin1.GetString($enc.GetBytes("x C:/Users/Zo$([char]0xEB)/y"))
+    if (-not (Find-Needle $probe "C:\Users\ZO$([char]0xCB)") -or -not (Find-Needle $probe ':\Users\')) {
+        throw 'privacy scan self-check failed'
+    }
+}
+# Any Windows profile path counts, whoever's it is.
+$needles = @($cargoHome, $repo, ':\Users\')
 if ($env:USERPROFILE) { $needles += [IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\') }
 # The account name alone only when it cannot be an ordinary word of a binary
 # ("user" is part of user32.dll); the profile path above always counts.
@@ -92,12 +117,10 @@ if ($env:USERNAME -and $env:USERNAME.Length -ge 5 -and $generic -notcontains $en
     $needles += $env:USERNAME
 }
 foreach ($bin in $binaries) {
-    $text = $latin1.GetString([IO.File]::ReadAllBytes($bin))
+    $bytes = $latin1.GetString([IO.File]::ReadAllBytes($bin))
     foreach ($n in $needles) {
-        foreach ($form in @($n, $n.Replace('\', '/'))) {
-            if (Find-Needle $text $form) {
-                throw "$([IO.Path]::GetFileName($bin)) contains a personal path or the account name: not packaged"
-            }
+        if (Find-Needle $bytes $n) {
+            throw "$([IO.Path]::GetFileName($bin)) contains a personal path, a profile path or the account name: not packaged"
         }
     }
     Write-Host "privacy scan ok: $([IO.Path]::GetFileName($bin))"
@@ -171,7 +194,7 @@ Write-Host "BenchFlight.asi imports: $($mod.Imports -join ', ')"
 Write-Host "BenchFlight.asi exports: $($mod.Exports -join ', ')"
 $forbidden = $mod.Imports | Where-Object {
     $_ -match '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt-)' -or
-    $_ -match '^(dxgi|d3d1[012]|d3d9|dcomp|gameinput|dbghelp)\.dll$'
+    $_ -match '^(dxgi|d3d1[012]|d3d9|dcomp|gameinput|dbghelp|pdh)\.dll$'
 }
 if ($forbidden) { throw "BenchFlight.asi must not import: $($forbidden -join ', ')" }
 $expected = @('DllMain', 'InitializeASI')
@@ -192,6 +215,37 @@ Copy-Item (Join-Path $repo 'routes\*.flight') (Join-Path $mods 'routes')
 if (-not $SkipRunner) { Copy-Item $binaries[1] $dist }
 Copy-Item (Join-Path $repo 'LICENSE') $dist
 if (Test-Path (Join-Path $repo 'README.md')) { Copy-Item (Join-Path $repo 'README.md') $dist }
+
+# GPL-3.0 section 6: the binaries name where their source code is. A build
+# from uncommitted changes says so, because no public commit matches it.
+$commit = $null
+$dirty = $false
+try {
+    $commit = (& git -C $repo rev-parse HEAD) | Select-Object -First 1
+    $dirty = [bool]((& git -C $repo status --porcelain --untracked-files=no) | Select-Object -First 1)
+} catch {
+    $commit = $null
+}
+$source = @(
+    "BenchFlight $version",
+    '',
+    'These files are free software under the GNU General Public License,',
+    'version 3 or (at your option) any later version; see LICENSE.',
+    '',
+    'The complete source code is at https://github.com/fixafail/BenchFlight'
+)
+if ($commit -match '^[0-9a-f]{40}$') {
+    if ($dirty) {
+        $source += "Built from commit $commit WITH LOCAL CHANGES that are not in the"
+        $source += 'repository: do not share this build; commit and push first.'
+        Write-Warning 'the working tree has uncommitted changes: SOURCE.txt says so; do not share this build'
+    } else {
+        $source += "Built from commit $commit."
+    }
+} else {
+    $source += 'Built outside a git checkout: the commit is unknown.'
+}
+[IO.File]::WriteAllLines((Join-Path $dist 'SOURCE.txt'), [string[]]$source)
 
 $sums = Get-ChildItem $dist -Recurse -File | Sort-Object FullName | ForEach-Object {
     $rel = $_.FullName.Substring($dist.Length + 1).Replace('\', '/')

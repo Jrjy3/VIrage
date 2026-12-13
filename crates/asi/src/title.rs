@@ -24,6 +24,10 @@ pub const PE_SIZE_OF_IMAGE: u32 = 0x0B06_D000;
 pub const PE_CHECKSUM: u32 = 0x072A_A97F;
 pub const PE_ENTRY_RVA: u32 = 0x056A_1EC8;
 pub const BUILD_NAME: &str = "1.0.2.1";
+/// SHA-256 of the analysed `game_scarlett_master.exe` (the file of the
+/// Ghidra database). Not checked at run time: a port maps the image itself,
+/// and the build check verifies the PE identity and every code site byte
+/// for byte instead. It names the binary every RVA here was taken from.
 pub const TITLE_SHA256: &str = "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993";
 /// `.text` `[start, end)` (VirtualAddress, VirtualSize 0x05F3F966).
 pub const TEXT: (usize, usize) = (0x0000_1000, 0x05F4_0966);
@@ -174,7 +178,6 @@ pub const CLOCK_SCRIPT_PAUSED: usize = 0x092E_0031;
 /// `CWeather`: type count (`u32`), types array (`ptr`, stride 0x38, hash at +0).
 pub const WEATHER_NUM_TYPES: usize = 0x0AB4_5E80;
 pub const WEATHER_TYPES: usize = 0x0AB4_5EB8;
-pub const WEATHER_TYPE_STRIDE: usize = 0x38;
 pub const WEATHER_PREV: usize = 0x0AB4_6190;
 pub const WEATHER_NEXT: usize = 0x0AB4_6194;
 pub const WEATHER_FORCED: usize = 0x0AB4_61CC;
@@ -539,6 +542,26 @@ pub mod settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The legal notice states exactly what game bytes the source holds:
+    /// every code site of this file, their number and their total length.
+    #[test]
+    fn the_legal_notice_names_every_embedded_game_byte() {
+        let all: Vec<CodeSite> = [COMMIT_RENDERED_FRAME, SCR_THREAD_UPDATE_ALL]
+            .into_iter()
+            .chain(CALLED_SITES)
+            .chain(ANCHORS)
+            .chain(settings::SITES)
+            .collect();
+        let bytes: usize = all.iter().map(|s| s.bytes.len()).sum();
+        // Every byte literal of this file belongs to one of these sites.
+        let source = include_str!("title.rs");
+        assert_eq!(source.matches(concat!("bytes: ", "&[")).count(), all.len());
+        assert_eq!((all.len(), bytes), (22, 1026));
+        let readme = include_str!("../../../README.md").replace("\r\n", "\n").replace('\n', " ");
+        let claim = format!("{} byte sequences copied from the game executable ({bytes} bytes in total)", all.len());
+        assert!(readme.contains(&claim), "README legal notice must say: {claim}");
+    }
 
     #[test]
     fn every_code_site_lies_in_text_and_every_global_in_data() {

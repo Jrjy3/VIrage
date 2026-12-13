@@ -43,6 +43,8 @@
     "cold_cache",
     "warmup",
     "route_time_s",
+    "flown_m",
+    "first_flight_in_process",
     "streaming_pauses",
     "streaming_pause_frames",
     "streaming_pause_ms",
@@ -197,6 +199,7 @@
         "of",
         "series_id",
         "started_utc",
+        "measurement_start_utc",
         "label"
       ],
       "properties": {
@@ -207,8 +210,8 @@
         },
         "of": {
           "type": "integer",
-          "minimum": 1,
-          "description": "runs planned for the series"
+          "minimum": 0,
+          "description": "measured runs planned for the whole series (BENCHFLIGHT_SERIES_RUNS in the runner's fresh-process mode, else measured_runs); 0 in a process that flies only the prewarm run"
         },
         "series_id": {
           "type": "string",
@@ -217,6 +220,14 @@
         "started_utc": {
           "type": "string",
           "format": "date-time"
+        },
+        "measurement_start_utc": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+          "description": "UTC wall time of the measurement's time origin (elapsed_ms = 0) with milliseconds, e.g. 2026-12-13T14:33:31.612Z; null if the run never reached its measurement"
         },
         "label": {
           "type": "string",
@@ -439,7 +450,24 @@
     },
     "config": {
       "type": "object",
-      "description": "effective BenchFlight.ini settings (preset: the standard profile the seal checks, custom = none)"
+      "description": "Effective BenchFlight.ini settings, every key except route and label (members of their own) and output_dir (a path is never written into a report). preset: the standard profile the seal checks, custom = none.",
+      "required": [
+        "hotkey",
+        "auto_start",
+        "auto_start_delay_s",
+        "exit_after_run",
+        "image_wait_s",
+        "beep",
+        "measured_runs",
+        "warmup_runs",
+        "between_runs_pause_s",
+        "time_of_day",
+        "weather",
+        "disable_dof",
+        "strict_sys_pause",
+        "max_streaming_pause_ms",
+        "preset"
+      ]
     },
     "measurement": {
       "type": "object",
@@ -490,7 +518,29 @@
         "string",
         "null"
       ],
-      "description": "user_abort, hard_pause:<flag>, strict_sys_pause, streaming_pause_too_long, player_follow_failed, world_not_live, arm_timeout, frame_buffer_full, restore_failed, restore_timeout, ..."
+      "enum": [
+        null,
+        "paused",
+        "engine_stall",
+        "streaming_pause_too_long",
+        "streaming_pause_strict",
+        "world_not_settled",
+        "weather_not_applied",
+        "world_not_live",
+        "player_follow_failed",
+        "player_follow_lost",
+        "restore_failed",
+        "restore_not_confirmed",
+        "clock_anomaly",
+        "frame_buffer_full",
+        "user_abort",
+        "internal_error",
+        "unloaded",
+        "previous_run_not_restored",
+        "run_already_active",
+        "run_replaced"
+      ],
+      "description": "null for a valid run, else why it is not comparable: one identifier from benchflight_model::reasons (listed with their meaning in the README, section When a run is INVALID)."
     },
     "frames": {
       "type": "integer",
@@ -699,6 +749,15 @@
       "type": "number",
       "description": "route time flown; frozen during streaming pauses"
     },
+    "flown_m": {
+      "type": "number",
+      "minimum": 0,
+      "description": "metres of the route covered by the measurement: speed_kmh / 3.6 x min(route_time_s, duration_s), at most length_m, rounded to 0.1 m"
+    },
+    "first_flight_in_process": {
+      "type": "boolean",
+      "description": "no run was flown in this game process before this one: the title's caches started cold"
+    },
     "streaming_pauses": {
       "type": "integer",
       "description": "episodes of the title's streaming pause (sys_pause 0x02)"
@@ -789,10 +848,11 @@
         },
         "vram_budget_mb": {
           "$ref": "#/$defs/mb",
-          "description": "DXGI local budget at the first sample"
+          "description": "the driver's local-memory budget for this process at the last sample (MiB)"
         },
         "shared_vram_budget_mb": {
-          "$ref": "#/$defs/mb"
+          "$ref": "#/$defs/mb",
+          "description": "the driver's non-local budget at the last sample (MiB)"
         },
         "samples": {
           "type": "integer"
@@ -922,6 +982,11 @@
         "gpu_status",
         "gpu_other_processes_avg_pct",
         "gpu_other_processes_peak_pct",
+        "gpu_game_avg_pct",
+        "gpu_contention_avg_pct",
+        "gpu_contention_peak_pct",
+        "gpu_samples",
+        "gpu_overlap_samples",
         "sampling_cost_ms_avg",
         "sampling_cost_ms_max",
         "system_cleanliness",
@@ -936,7 +1001,7 @@
           "type": "string"
         },
         "excluded": {
-          "type": "string"
+          "const": "the title's process (with BenchFlight inside it)"
         },
         "interval_s": {
           "type": "number"
@@ -1036,13 +1101,45 @@
           "type": [
             "number",
             "null"
-          ]
+          ],
+          "description": "the others' busiest GPU engine of the title's adapter, average (informational: it may be an engine the title does not use)"
         },
         "gpu_other_processes_peak_pct": {
           "type": [
             "number",
             "null"
           ]
+        },
+        "gpu_game_avg_pct": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "the title's own busiest GPU engine, average"
+        },
+        "gpu_contention_avg_pct": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "the others' share of the title's busiest engine, average over the consistent samples only (decides the GPU part of the verdict)"
+        },
+        "gpu_contention_peak_pct": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "its maximum over the consistent samples"
+        },
+        "gpu_samples": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "samples with both the title's and the others' share of that engine"
+        },
+        "gpu_overlap_samples": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "of those, samples whose two shares add up to more than thresholds.gpu_overlap_max_pct (overlapping per-process counters): they decide nothing"
         },
         "sampling_cost_ms_avg": {
           "type": [
@@ -1068,10 +1165,18 @@
           "items": {
             "type": "string"
           },
-          "description": "numeric reasons, e.g. background_cpu_avg=18.5%"
+          "description": "numeric reasons, e.g. background_cpu_avg=18.5% or background_gpu_on_title_engine_avg=12.0%"
         },
         "thresholds": {
-          "type": "object"
+          "type": "object",
+          "required": [
+            "cpu_other_avg_pct",
+            "gpu_contention_avg_pct",
+            "gpu_overlap_max_pct",
+            "vram_other_avg_mib",
+            "vram_other_avg_share",
+            "ram_available_min_mib"
+          ]
         },
         "samples": {
           "type": "integer",
@@ -1080,22 +1185,24 @@
         "columns": {
           "const": [
             "t_s",
-            "background_process_count",
-            "ram_other_processes_mib",
+            "process_count",
+            "ram_other_mib",
             "ram_game_mib",
             "ram_available_mib",
-            "cpu_other_processes_pct",
+            "cpu_other_pct",
             "cpu_game_pct",
-            "vram_other_processes_mib",
-            "gpu_other_processes_pct"
+            "vram_other_mib",
+            "gpu_other_pct",
+            "gpu_game_pct",
+            "gpu_contention_pct"
           ]
         },
         "series": {
           "type": "array",
           "items": {
             "type": "array",
-            "minItems": 9,
-            "maxItems": 9,
+            "minItems": 11,
+            "maxItems": 11,
             "items": {
               "type": [
                 "number",
@@ -1255,7 +1362,8 @@
         },
         "report_sha256": {
           "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
+          "pattern": "^[0-9a-f]{64}$",
+          "description": " Canonical form: the document without notes and with integrity.report_sha256 = \"\", object keys sorted by their UTF-8 bytes at every level, no whitespace, strings as JSON strings (serde_json escaping), counts as JSON integers (3) and every other number as the shortest decimal that reads back to the same 64-bit float (serde_json / ryu): 60.0, 16.6667, 0.0001, 1e-7, 1e+16; hashed as \"benchflight.run.v1\\n\" followed by that text (report::tests::canonical_numbers_are_written_as_documented)."
         }
       }
     }

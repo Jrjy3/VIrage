@@ -27,10 +27,10 @@ and what is still open.
 - **Honest numbers.** The CSV is the source of truth. Every derived number
   in the JSON can be recomputed from it, and any invalidating event makes
   the run `INVALID` with a reason.
-- **Offline-proven.** The developer never starts the game. Every part is
-  covered by offline unit tests against a simulated title, synthetic PE
-  images and in-process hook targets. The first live test is done by
-  testers.
+- **Offline-proven first.** Every part is covered by offline unit tests
+  against a simulated title, synthetic PE images and in-process hook
+  targets. Live runs come on top: the first ones ran in Legend v0.3.0,
+  started through the port's test bridge in an isolated copy of the port.
 - **Free software.** GPL-3.0-or-later. No game files, assets or proprietary
   SDKs in the repository.
 
@@ -53,9 +53,9 @@ Unwinding stays enabled because every hook callback catches panics with
 
 | Crate | Output | Content |
 |---|---|---|
-| `crates/model` | library | Routes (`route.rs`), INI (`config.rs`), frame statistics (`stats.rs`, `analysis.rs`), run and series documents (`report.rs`, `series.rs`), frame-generation and background-load records (`framegen.rs`, `background.rs`), game settings, presets and the seal (`settings.rs`), integrity verification (`verify.rs`), privacy redaction (`privacy.rs`), offline HTML report (`html.rs`) |
+| `crates/model` | library | Routes (`route.rs`), INI (`config.rs`), frame statistics (`stats.rs`, `analysis.rs`), run and series documents (`report.rs`, `series.rs`), the invalid reasons (`reasons.rs`), frame-generation and background-load records (`framegen.rs`, `background.rs`), game settings, presets and the seal (`settings.rs`), integrity verification (`verify.rs`), the run files of a series folder (`folder.rs`), privacy redaction (`privacy.rs`), offline HTML report (`html.rs`) |
 | `crates/asi` | `benchflight.dll`, shipped as `BenchFlight.asi` | Everything that runs inside the title process |
-| `crates/gui` | `BenchFlightRunner.exe` | Companion runner (open, see the roadmap) |
+| `crates/gui` | `BenchFlightRunner.exe` | Command-line runner: `verify`, `report` (one page over several result folders) and `check-ini`; the graphical runner is open (see the roadmap) |
 
 ## 4. Loading
 
@@ -88,8 +88,8 @@ The title image is searched in this order:
 
 A matching header is not enough on its own: the code anchors must match
 too. Otherwise the image is mapped but not yet decrypted or relocated, and
-the worker keeps polling. It backs off to one probe per second, for up to
-`image_wait_s` (0 waits forever). The build check then compares every
+the worker keeps polling. It backs off from 0.25 s to one probe every 2 s,
+for up to `image_wait_s` (0 waits forever). The build check then compares every
 hooked and every called code site byte for byte. A foreign patch on a site
 (`jmp`, `call`, `int3`, ...) is reported with its kind and target and
 disables BenchFlight for the session. BenchFlight never chains onto another
@@ -157,8 +157,12 @@ acknowledgements and the worker. Its phases:
 1. **Warm-up.** The camera cuts to the route start and hovers there. The
    environment lock and the player follow are established. The warm-up
    lasts `warmup_s` of unpaused time, with the last second free of
-   streaming waits. It is never measured; its spikes feed the cold-cache
-   check.
+   streaming waits. A pause, or a single frame longer than 10 s, starts
+   that clock over (the stall is noted, not failed: the warm-up exists to
+   absorb the first loads). It is never measured; its spikes feed the
+   cold-cache check. It fails with `world_not_settled` when it has not
+   ended after `warmup_s` + 60 s, and with `weather_not_applied` when the
+   title does not know the requested weather.
 2. **Measuring.** One sample per engine frame, deduplicated by the title's
    frame QPC stamp. Route time advances with frame time, except during
    streaming waits (`sys_pause` bit `0x02`), which freeze the route and are
@@ -190,11 +194,28 @@ is sticky), and after a fatal skip (`internal_error`,
 whole route so that shaders, PSOs and assets are cached. They are written
 as `prewarm.*` with `"is_warmup_run": true` and never enter the series
 statistics. Then `measured_runs` runs follow, with `between_runs_pause_s`
-between two runs. In harness mode (`auto_start`, `BENCHFLIGHT_AUTO=1`) the
-series starts once the world has been live for `auto_start_delay_s`. With
+between two runs. Every run records whether it was the first flight of its
+game process (`first_flight_in_process`); the series summary lists such
+measured runs as `cold_start_runs`, with a warning, because the title's
+caches started cold.
+
+In harness mode (`auto_start`, `BENCHFLIGHT_AUTO=1`) the series starts once
+the world has been live for `auto_start_delay_s`. The wait for a live world
+has no limit of its own: the outer harness's timeout ends a session whose
+world never comes up, and the log notes every minute of waiting. With
 `exit_after_run` the process exits with 0 (all measured runs valid),
-2 (a run invalid, the series cancelled or a file not written) or
-3 (setup failed).
+2 (a run invalid, the series cancelled or a file not written: run files,
+the route copy, the series summary or `report.html`) or 3 (setup failed).
+
+A series can also be flown with one process per run (the runner's "fresh
+process" mode). Each process gets `BENCHFLIGHT_SERIES_DIR` (the shared
+folder), `BENCHFLIGHT_RUN_INDEX` (its first run number) and
+`BENCHFLIGHT_SERIES_RUNS` (the runs of the whole series, written as
+`run.of`). Every process writes the series summary and `report.html` over
+all run files of the folder, so the last one leaves the summary of the
+whole series. A process that flies only the prewarm run
+(`BENCHFLIGHT_RUNS=0` + `BENCHFLIGHT_WARMUP_RUNS=1`) exits by that run's
+validity.
 
 ## 9. Measurements
 
@@ -216,25 +237,47 @@ busiest swap chain in the measured window `(start, end]` and divides them by
 the title frames. A ratio ≥ 1.5 means frame generation is on, with the
 multiplier rounded. Lost events or lost buffers, queried from the session
 itself, make the result `unavailable`. So do missing rights: an ETW session
-needs an administrator or a member of "Performance Log Users".
+needs a member of "Performance Log Users" (the advised way) or an
+administrator.
 
 The kernel's per-process present statistics (`D3DKMTQueryStatistics`) were
 measured and rejected: they stay 0 for windowed flip-model swap chains.
 
 **Background load without names.** Processes are counted with
 `K32EnumProcesses` (IDs only). CPU comes from `GetSystemTimes` /
-`GetProcessTimes`, RAM from `GlobalMemoryStatusEx` and the working sets of
-the excluded processes. VRAM and GPU come from PDH
+`GetProcessTimes`, RAM from `GlobalMemoryStatusEx` and the title's own
+working set. VRAM and GPU come from PDH
 `\GPU Process Memory(*)\Local Usage` and
 `\GPU Engine(*)\Utilization Percentage`. Only the numbers in the instance
-names are parsed: process ID, adapter LUID and engine index. The title and
-the runner (`BENCHFLIGHT_RUNNER_PID`) are excluded. `Dedicated Usage` was
-measured and rejected: it reported 74 GB on a 16 GB card.
+names are parsed: process ID, adapter LUID and engine index. Only the
+title's own process is left out; every other process, a runner included,
+counts as background. `Dedicated Usage` was measured and rejected: it
+reported 74 GB on a 16 GB card.
+
+The others' RAM is `total − available − the title's working set`. It
+therefore also holds the kernel, the drivers and the part of the title's
+own memory that is outside its working set, and reads high even on an idle
+machine. The verdict uses available RAM only.
+
+The GPU engine counters are attributions, not exclusive shares. In the
+first live run, other processes read 82 to 99 % of an engine while the
+title rendered on it at an unchanged frame rate. So every sample keeps
+three numbers: the others' busiest engine (`gpu_other_pct`, as Task
+Manager shows it), the title's busiest engine (`gpu_game_pct`) and the
+others' share of that same engine (`gpu_contention_pct`). The verdict uses
+the contention, and only in samples where the title's and the others'
+share of the engine add up to at most 105 %; the other samples are kept
+and counted as overlapping, but they decide nothing.
+
+`pdh.dll` and `dxgi.dll` are loaded at run time from `System32` only
+(`LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_SYSTEM32`), never from the
+game's folder, and neither is in the import table.
 
 A run is `ELEVATED_BACKGROUND_LOAD` if any of these holds:
 
 - other processes' CPU average ≥ 5 %,
-- their GPU average ≥ 5 %,
+- their average share of the title's busiest GPU engine ≥ 5 % (consistent
+  samples only),
 - their VRAM average ≥ max(1 GiB, 15 % of the card),
 - or available RAM drops below 1 GiB.
 
@@ -394,16 +437,25 @@ the hashes do not claim to be a signature.
   the free-text `notes` and the hash itself. New members are covered
   automatically.
 - `verify.rs` recomputes the following:
-  - every hash;
-  - the statistics, from the CSV;
-  - the route path, from the route file;
+  - every hash; a run document without its CSV fails;
+  - the statistics, from the CSV, and every row's `inst_fps` text;
+  - the route members (name, mode, warm-up, duration, speed, length,
+    waypoints, the environment the INI asked for), from the route file;
+  - the route path, from the route file, and the route time, summed from
+    the CSV's frames: a valid run must have flown the whole route;
   - the frame-generation and background records;
   - the settings record (fingerprint, label, changes, compliance, seal),
     from the stored members;
   - the CSV meta lines;
-  - the privacy rule.
+  - the fixed constants of this mod version (measurement, definitions,
+    cold-cache and telemetry parameters) and the INI rules of the run
+    (no streaming stall in a strict run, none longer than
+    `max_streaming_pause_ms`);
+  - the privacy rule: no absolute path in any string.
 
-  It reports each check separately.
+  It reports each check separately. `BenchFlightRunner verify` runs it on
+  files and folders. Documents written by earlier pre-release builds do not
+  pass: the format gained members on the way to the first release.
 - A series ends with `series_summary.json/.txt`: mean, median, min, max and
   run-to-run spread of the measured runs, the prewarm runs listed apart, and
   the hashes of every run document.
@@ -420,7 +472,9 @@ the hashes do not claim to be a signature.
 
     Each problem also adds a warning.
   - Each row carries the run's seal and `cfg#` fingerprint.
-  - The verifier recomputes the block (`comparability_recomputed`).
+  - The verifier recomputes the block (`comparability_recomputed`) and
+    every other member of the summary from its run documents
+    (`summary_recomputed`); `runs_planned` must equal every run's `run.of`.
 - Then `report.html` (`html::render`): every run is read back from disk
   (JSON, CSV, the route file of the folder) and checked by
   `verify::verify_run` first, so the page shows exactly what a reader
@@ -440,23 +494,27 @@ the hashes do not claim to be a signature.
 Nothing BenchFlight writes names another process, a window or a user.
 
 - **Sources.** The background sampler uses only APIs that return IDs and
-  numbers. A source-scan unit test (`asi/src/privacy.rs`) fails if any
-  source file calls an API that returns process or module names, window
-  titles or classes, or user names.
+  numbers. A source-scan unit test (`asi/src/privacy.rs`) reads every
+  source file of every crate, examples included, and fails if one calls an
+  API that returns process or module names or paths, window titles or
+  classes, user or computer names, or the user's folders.
 - **Paths.** Result files store file names only (`host_exe`, the route
   file). Free text that may quote a path (notes, reasons, log lines) passes
-  `model::privacy::redact_user_paths`, which replaces the account folder of
-  `X:\Users\<name>` with `<user>`.
+  `model::privacy::redact_paths`: every absolute path (`X:\...`, `X:/...`,
+  `\\server\...`, `\??\...`, `\Device\...`) keeps only its last part,
+  behind `<path>`.
   - The run and series writers redact the whole document before hashing.
-  - The verifier fails a document that still names a profile path.
+  - The verifier fails a document that still contains an absolute path,
+    and names the worst case, a profile path, on its own.
   - An end-to-end test writes a series under the user's temp folder and
     checks that no file names that path or the account.
 - **Release binaries.** They are built by `tools/package.ps1` with
   `--remap-path-prefix` for the Cargo home and the repository. Without it,
   panic locations of registry crates would embed the builder's profile
-  path. The script scans every binary for the profile path, the Cargo home,
-  the repository path and the account name, as ASCII and UTF-16, and stops
-  on any hit.
+  path. The script scans every binary byte for byte for the profile path,
+  the Cargo home, the repository path, the account name and any
+  `:\Users\` path, each as UTF-8 and as UTF-16LE (non-ASCII names
+  included), and stops on any hit.
 
 ## 12. Binary verification
 

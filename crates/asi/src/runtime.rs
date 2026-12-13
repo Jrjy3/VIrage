@@ -193,7 +193,7 @@ pub unsafe extern "system" fn on_commit_frame(regs: *mut Regs) {
         rt.frame_faulted.store(true, Ordering::Relaxed);
         crate::error!("internal error in the camera hook (see the PANIC line): camera hook disabled, run ended");
         let mut e = rt.engine_guard();
-        e.force_finish("internal_error");
+        e.force_finish(benchflight_model::reasons::INTERNAL_ERROR);
         rt.publish(&e);
     }
 }
@@ -212,7 +212,7 @@ pub unsafe extern "system" fn on_script_tick(_regs: *mut Regs) {
         rt.script_faulted.store(true, Ordering::Relaxed);
         crate::error!("internal error in the script hook (see the PANIC line): script hook disabled");
         let mut e = rt.engine_guard();
-        e.force_finish("internal_error");
+        e.force_finish(benchflight_model::reasons::INTERNAL_ERROR);
         rt.publish(&e);
     }
 }

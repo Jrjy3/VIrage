@@ -53,6 +53,42 @@ pub struct RouteInfo {
     pub disable_dof: bool,
 }
 
+impl RouteInfo {
+    /// The members that follow from the route file and the length of its
+    /// spline. The `.asi` adds the file name, the hash and the environment
+    /// it applied; the verifier compares these members with the route file.
+    pub fn of_route(r: &crate::route::FlightRoute, length_m: f64) -> Self {
+        Self {
+            name: r.name.clone(),
+            mode: if r.player_flight { "player_flight" } else { "camera" }.to_owned(),
+            warmup_s: r.warmup_s,
+            duration_s: r.duration_s,
+            speed_kmh: r.speed_mps(length_m) * 3.6,
+            length_m,
+            waypoints: r.waypoints.len(),
+            ..Self::default()
+        }
+    }
+
+    /// The `route` member of a run document.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "name": self.name,
+            "file": self.file,
+            "sha256": self.sha256,
+            "mode": self.mode,
+            "warmup_s": self.warmup_s,
+            "duration_s": self.duration_s,
+            "speed_kmh": round(self.speed_kmh, 3),
+            "length_m": round(self.length_m, 2),
+            "waypoints": self.waypoints,
+            "time_of_day": self.time_of_day.map(|(h, m)| format!("{h:02}:{m:02}")),
+            "weather": self.weather,
+            "disable_dof": self.disable_dof,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BuildInfo {
     pub title_build: String,
@@ -286,6 +322,12 @@ pub struct RunReport {
     pub background: Option<BackgroundLoad>,
     /// The title's settings at the start and the end of the measurement.
     pub settings: SettingsRecord,
+    /// No run was flown in this game process before this one: its shader,
+    /// pipeline and streaming caches started cold.
+    pub first_flight_in_process: bool,
+    /// UTC wall time of the measurement's time origin (`elapsed_ms` = 0),
+    /// with milliseconds; `None` if the run never reached its measurement.
+    pub measurement_start_utc: Option<String>,
     pub notes: Vec<String>,
     pub integrity: Integrity,
 }
@@ -380,10 +422,15 @@ pub fn config_json(c: &Config) -> Value {
         Override::Keep => json!("keep"),
         Override::Set(v) => json!(v),
     };
+    // Every setting of the INI except `route` and `label` (members of their
+    // own) and `output_dir` (a path: never in a report).
     json!({
         "hotkey": c.hotkey_name,
         "auto_start": c.auto_start,
+        "auto_start_delay_s": c.auto_start_delay_s,
         "exit_after_run": c.exit_after_run,
+        "image_wait_s": c.image_wait_s,
+        "beep": c.beep,
         "measured_runs": c.measured_runs,
         "warmup_runs": c.warmup_runs_effective(),
         "between_runs_pause_s": c.between_runs_pause_s,
@@ -404,6 +451,11 @@ pub fn config_json(c: &Config) -> Value {
     })
 }
 
+/// `flown_m` of a run document from its members (see [`RunReport::flown_m`]).
+pub fn flown_m(speed_kmh: f64, route_time_s: f64, duration_s: f64, length_m: f64) -> f64 {
+    round((speed_kmh / 3.6 * route_time_s.min(duration_s)).min(length_m).max(0.0), 1)
+}
+
 /// How the frames were measured (constant for this BenchFlight version).
 pub fn measurement_json() -> Value {
     json!({
@@ -422,21 +474,25 @@ pub fn measurement_json() -> Value {
 pub fn definitions_json() -> Value {
     json!({
         "native_engine_fps": "Engine frames per second measured inside the title: one QPC sample per engine frame at camManager::CommitRenderedFrame. Frames inserted after the engine (driver, upscaler or port frame generation) are not counted. Same value as avg_fps.",
-        "percentiles": "p50/p95/p99/p99_9_ms: nearest-rank percentile sorted[round((n-1)*p)] of the frame times.",
-        "low_1pct_avg_fps": "Average definition: frame count divided by the summed time of the slowest ceil(n*0.01) frames ('1% low average').",
-        "low_0_1pct_avg_fps": "Average definition: as low_1pct_avg_fps with the slowest ceil(n*0.001) frames.",
+        "percentiles": "p50/p95/p99/p99_9_ms: nearest-rank percentile sorted[round((n-1)*p)] of the frame times sorted ascending; round() rounds halves away from zero.",
+        "low_1pct_avg_fps": "Average definition ('1% low average'): the slowest ceil(n*0.01) frames (at least one), their count x 1000 divided by their summed time in ms, i.e. the average FPS over just those frames.",
+        "low_0_1pct_avg_fps": "Average definition: as low_1pct_avg_fps with the slowest ceil(n*0.001) frames (at least one).",
         "p99_fps": "Percentile definition of the 1% low: 1000 / p99_ms, the FPS of the 99th percentile frame time.",
         "p99_9_fps": "Percentile definition of the 0.1% low: 1000 / p99_9_ms, the FPS of the 99.9th percentile frame time.",
-        "delta_p95_ms": "P95 of |dt[i] - dt[i-1]| (frame pacing jitter).",
-        "stutter_pct": format!("Share of measured time in frames longer than {} x the lower median of the {} surrounding frames (adaptive stutter).", stats::STUTTER_FACTOR, stats::STUTTER_WINDOW),
+        "delta_p95_ms": "P95 of |dt[i] - dt[i-1]| over consecutive engine frames: the jitter of the engine's frame cadence, not of the display's presentation (frame generation and the swap chain are after it).",
+        "stutter_pct": format!("Share of measured time in frames longer than {} x the lower median of a window of {} frames: the frame itself and {} on each side, shifted inward at the start and end of the recording (adaptive stutter).", stats::STUTTER_FACTOR, stats::STUTTER_WINDOW, stats::STUTTER_WINDOW / 2),
         "hitches": format!("hitches_50ms/100ms/250ms: frames strictly longer than {:?} ms.", stats::HITCH_THRESHOLDS_MS),
         "top_spikes": format!("The {} longest frames at least {} ms apart; t_s = elapsed_ms/1000 of that CSV row (end of the frame), x/y/z = camera position of that frame, streaming = the title was waiting for streaming.", analysis::TOP_SPIKES, analysis::SPIKE_SEPARATION_MS),
         "suspected_cold_cache": format!("True if a frame longer than {} ms without the streaming flag starts in the first {} ms of the measurement, or in the warm-up after its first {} ms (the teleport quarantine). Typical for the first run after a start (shader compilation): repeat the run.", analysis::COMPILE_SPIKE_MS, analysis::EARLY_WINDOW_MS, analysis::WARMUP_SETTLE_MS),
         "warmup": "Frames between the teleport to the route start and the start of the measurement. Excluded from every statistic.",
-        "telemetry": format!("Sampled every {TELEMETRY_INTERVAL_S} s during the measurement: DXGI IDXGIAdapter3::QueryVideoMemoryInfo of this process (local = vram_mb, non-local = shared_vram_mb), GetProcessMemoryInfo working set (process_ram_mb) and private commit (commit_mb). *_peak_mb = maximum of the series."),
-        "frame_generation": format!("Present_Start events (IDs 42/55) of the Microsoft-Windows-DXGI ETW provider for this process only, counted in the measured QPC window on the busiest swap chain, divided by the title frames of the window (CSV rows). ratio >= {} = generated pictures (fg_detected), multiplier_est = round(ratio). No hook, no DXGI object of the title is touched. Needs an administrator or a member of 'Performance Log Users'; otherwise status = unavailable.", framegen::FG_RATIO_THRESHOLD),
+        "telemetry": format!("Sampled every {TELEMETRY_INTERVAL_S} s during the measurement (samples after the last measured frame are left out): DXGI IDXGIAdapter3::QueryVideoMemoryInfo of this process (local = vram_mb, non-local = shared_vram_mb), GetProcessMemoryInfo working set (process_ram_mb) and private commit (commit_mb). Every *_mb value is in MiB (2^20 bytes). *_peak_mb = maximum of the series; vram_budget_mb / shared_vram_budget_mb = the budget the driver gave at the last sample."),
+        "flown_m": "Metres of the route covered by the measurement: speed_kmh / 3.6 x min(route_time_s, duration_s), at most length_m, rounded to 0.1 m.",
+        "first_flight_in_process": "True when no run was flown in this game process before this one: the title's shader, pipeline and streaming caches started cold (a prewarm run, warmup_runs = 1, avoids it).",
+        "measurement_start_utc": "UTC wall time of the measurement's time origin (elapsed_ms = 0) with milliseconds, from a QueryPerformanceCounter / system time pair taken right after the run.",
+        "restore_error_m": "Player flights: the distance between the player's position before the run and right after the restore put it back, read in the same script tick as the placement (it shows that the title took the position, not later physics). Camera flights: how far the untouched player moved during the run.",
+        "frame_generation": format!("Present_Start events (IDs 42/55) of the Microsoft-Windows-DXGI ETW provider for this process only, counted in the measured QPC window on the busiest swap chain, divided by the title frames of the window (CSV rows). ratio >= {} = generated pictures (fg_detected), multiplier_est = round(ratio). No hook, no DXGI object of the title is touched. Needs a member of 'Performance Log Users' or an administrator; otherwise status = unavailable.", framegen::FG_RATIO_THRESHOLD),
         "settings": "The title's settings, only read (never written), at the start and at the end of the measurement: the 117 members of the reflected graphics/advanced/video structures of the settings manager's current block, its base profile (Series S / Series X), the applied output size and scaling mode and the final render size. fingerprint = SHA-256 of 'benchflight.settings.v1\\n' + the canonical JSON of the base profile and every member except display calibration (HDR brightness, black level, gamma) and the adapter/monitor choice. seal: VALIDATED \u{b7} <PRESET> when the run meets config.preset (output size, base profile, motion blur off, frame generation measured off, a valid prewarm run with the same fingerprint, settings applied and unchanged during the run, a valid run); CUSTOM (NON-COMPLIANT: <reasons>) when it does not; CUSTOM / UNRANKED without a preset; NOT RATED (prewarm run) for the prewarm run.",
-        "background": format!("Other processes only, numbers only (no names): process count (K32EnumProcesses), RAM in use by others = total - available - game working set, CPU of others = system busy time - game - BenchFlight Runner (GetSystemTimes/GetProcessTimes), VRAM of others = PDH 'GPU Process Memory(*)\\Local Usage' of every other process on the game's adapter, GPU of others = busiest engine's summed 'GPU Engine(*)\\Utilization Percentage'. One sample every {} s from the start of the measurement plus a 1 s baseline before the run. ELEVATED_BACKGROUND_LOAD when cpu_other_avg >= {} %, gpu_other_avg >= {} %, vram_other_avg >= max({} MiB, {} x vram_total) or ram_available_min < {} MiB.", background::INTERVAL_S, background::CPU_OTHER_AVG_MAX_PCT, background::GPU_OTHER_AVG_MAX_PCT, background::VRAM_OTHER_AVG_MAX_MIB, background::VRAM_OTHER_AVG_MAX_SHARE, background::RAM_AVAILABLE_MIN_MIB),
+        "background": format!("Every process except the title's, numbers only (no names). Process count: K32EnumProcesses (average and peak). RAM in use by others = installed - available - the title's working set; it therefore includes the kernel, drivers and the file cache in use, and the title's own memory outside its working set (modified pages). CPU of others = system busy time - the title's (GetSystemTimes / GetProcessTimes), as a share of all processors. VRAM of others = PDH 'GPU Process Memory(*)\\Local Usage' of every other process on the title's adapter (MiB = 2^20 bytes). GPU, per engine of the title's adapter, from the summed 'GPU Engine(*)\\Utilization Percentage': gpu_game_pct = the title's busiest engine, gpu_contention_pct = the others' share of that engine, gpu_other_pct = the others' busiest engine; Windows attributes engine time per process and under contention those shares can overlap, so a sample whose gpu_game_pct + gpu_contention_pct exceeds {} % is counted in gpu_overlap_samples and decides nothing. One sample every {} s from the start of the measurement plus a 1 s baseline before the run. ELEVATED_BACKGROUND_LOAD when cpu_other_avg >= {} %, the average gpu_contention_pct of the consistent samples >= {} %, vram_other_avg >= max({} MiB, {} x vram_total) or ram_available_min < {} MiB.", background::GPU_OVERLAP_MAX_PCT, background::INTERVAL_S, background::CPU_OTHER_AVG_MAX_PCT, background::GPU_CONTENTION_AVG_MAX_PCT, background::VRAM_OTHER_AVG_MAX_MIB, background::VRAM_OTHER_AVG_MAX_SHARE, background::RAM_AVAILABLE_MIN_MIB),
     })
 }
 
@@ -475,6 +531,19 @@ impl RunReport {
         self.streaming = analysis::streaming_info(frames);
     }
 
+    /// Metres of the route covered by the measurement: the route speed
+    /// times the route time (at most the duration), at most the route's
+    /// length, computed from the rounded members of the document so the
+    /// verifier gets the same number.
+    pub fn flown_m(&self) -> f64 {
+        flown_m(
+            round(self.route.speed_kmh, 3),
+            round(self.route_time_s, 4),
+            self.route.duration_s,
+            round(self.route.length_m, 2),
+        )
+    }
+
     pub fn suspected_cold_cache(&self) -> bool {
         analysis::suspected_cold_cache(self.early_compile_spikes, self.warmup.settle_spikes)
     }
@@ -506,22 +575,10 @@ impl RunReport {
                 "of": self.runs_planned,
                 "series_id": self.series_id,
                 "started_utc": self.started_utc,
+                "measurement_start_utc": self.measurement_start_utc,
                 "label": self.label,
             },
-            "route": {
-                "name": self.route.name,
-                "file": self.route.file,
-                "sha256": self.route.sha256,
-                "mode": self.route.mode,
-                "warmup_s": self.route.warmup_s,
-                "duration_s": self.route.duration_s,
-                "speed_kmh": round(self.route.speed_kmh, 3),
-                "length_m": round(self.route.length_m, 2),
-                "waypoints": self.route.waypoints,
-                "time_of_day": self.route.time_of_day.map(|(h, m)| format!("{h:02}:{m:02}")),
-                "weather": self.route.weather,
-                "disable_dof": self.route.disable_dof,
-            },
+            "route": self.route.to_json(),
             "build": {
                 "title_build": self.build.title_build,
                 "verified": self.build.verified,
@@ -582,6 +639,8 @@ impl RunReport {
                 "excluded_from_stats": true,
             },
             "route_time_s": round(self.route_time_s, 4),
+            "flown_m": self.flown_m(),
+            "first_flight_in_process": self.first_flight_in_process,
             "streaming_pauses": self.streaming.pauses,
             "streaming_pause_frames": self.streaming.frames,
             "streaming_pause_ms": round(self.streaming.total_ms, 3),
@@ -666,7 +725,7 @@ impl RunReport {
             self.build.base_source
         );
         t += &format!(
-            "{} | {} | {} GB RAM | {} ({})\n",
+            "{} | {} | {} GiB RAM | {} ({})\n",
             self.system.cpu,
             if self.system.gpus.is_empty() {
                 "GPU ?".to_owned()
@@ -724,7 +783,13 @@ impl RunReport {
                         .collect();
                     t += &format!("Worst spikes: {}\n", list.join(" | "));
                 }
-                t += &format!("Frames {} in {:.2} s", s.frames, s.duration_s);
+                t += &format!(
+                    "Frames {} in {:.2} s | flown {:.1} m of {:.1} m",
+                    s.frames,
+                    s.duration_s,
+                    self.flown_m(),
+                    self.route.length_m
+                );
             }
             None => t += "No measured frames",
         }
@@ -737,7 +802,7 @@ impl RunReport {
         );
         let [vram, shared, ram, commit] = telemetry_peaks(&self.telemetry.rows());
         if ram.is_some() {
-            let mb = |v: Option<f64>| v.map_or("n/a".to_owned(), |v| format!("{v:.0} MB"));
+            let mb = |v: Option<f64>| v.map_or("n/a".to_owned(), |v| format!("{v:.0} MiB"));
             t += &format!(
                 "Memory peaks: VRAM {} (budget {}) | shared VRAM {} | process RAM {} | commit {}\n",
                 mb(vram),
@@ -761,18 +826,28 @@ impl RunReport {
                 let s = b.summary();
                 let n = |v: Option<f64>, unit: &str| v.map_or("n/a".to_owned(), |v| format!("{v:.1}{unit}"));
                 t += &format!(
-                    "Background: {} | {} other processes | CPU others avg {} / peak {} | GPU others avg {} | VRAM others avg {} of {} | RAM available min {}\n",
+                    "Background: {} | other processes avg {} / peak {} | CPU others avg {} / peak {} | VRAM others avg {} of {} | RAM available min {}\n",
                     b.verdict_text(),
+                    n(s.process_count_avg, ""),
                     s.process_count_peak.map_or("n/a".to_owned(), |v| format!("{v:.0}")),
                     n(s.cpu_other_avg_pct, " %"),
                     n(s.cpu_other_peak_pct, " %"),
-                    n(s.gpu_other_avg_pct, " %"),
                     n(s.vram_other_avg_mib, " MiB"),
                     n(b.vram_total_mib, " MiB"),
                     n(s.ram_available_min_mib, " MiB"),
                 );
+                t += &format!(
+                    "Background GPU: title's busiest engine avg {} | others on it avg {} (consistent samples) | others' busiest engine avg {} | attribution {}\n",
+                    n(s.gpu_game_avg_pct, " %"),
+                    n(s.gpu_contention_avg_pct, " %"),
+                    n(s.gpu_other_avg_pct, " %"),
+                    background::gpu_attribution(&s),
+                );
             }
             None => t += "Background: not sampled\n",
+        }
+        if self.first_flight_in_process && !self.is_warmup_run {
+            t += "COLD START: the first flight of this game process - its caches started cold (warmup_runs = 1 flies a prewarm run first)\n";
         }
         if self.suspected_cold_cache() {
             t += &format!(
@@ -785,8 +860,8 @@ impl RunReport {
         for n in &self.notes {
             t += &format!("Note: {n}\n");
         }
-        // The same rule as the JSON: no account name from a quoted path.
-        crate::privacy::redact_user_paths(&t).into_owned()
+        // The same rule as the JSON: no folder of a quoted absolute path.
+        crate::privacy::redact_paths(&t).into_owned()
     }
 }
 
@@ -811,13 +886,18 @@ pub fn csv_meta(doc: &Value) -> Vec<(String, String)> {
             doc.pointer("/settings/status").and_then(Value::as_str).unwrap_or("not recorded")
         ),
     };
-    vec![
-        ("benchflight_csv".to_owned(), CSV_VERSION.to_string()),
-        ("frame_generation".to_owned(), fg),
-        ("system_cleanliness".to_owned(), bg),
-        ("settings_seal".to_owned(), seal),
-        ("settings_fingerprint".to_owned(), label),
+    // One line each: a line break inside a value becomes a space here, so
+    // the writer and the verifier see the same text.
+    [
+        ("benchflight_csv", CSV_VERSION.to_string()),
+        ("frame_generation", fg),
+        ("system_cleanliness", bg),
+        ("settings_seal", seal),
+        ("settings_label", label),
     ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.replace(['\r', '\n'], " ")))
+    .collect()
 }
 
 /// Completes `report` from the measured frames exactly as the `.asi` does:
@@ -826,6 +906,22 @@ pub fn csv_meta(doc: &Value) -> Vec<(String, String)> {
 /// numbers from the file), and the CSV hash covers the exact bytes. Returns
 /// the CSV text and the run document.
 pub fn finish_run(report: &mut RunReport, frames: &[FrameSample], config: &Config) -> Result<(String, Value), String> {
+    // Samples taken after the last measured frame (a run ended by the
+    // watchdog keeps sampling until it fires) are not of the measurement.
+    let end_s = frames.last().map_or(0.0, |f| f.elapsed_ms / 1000.0);
+    let before = report.telemetry.samples.len();
+    report.telemetry.samples.retain(|s| s.t_s <= end_s + TELEMETRY_INTERVAL_S);
+    let late_memory = before - report.telemetry.samples.len();
+    let late_background = report.background.as_mut().map_or(0, |b| {
+        let before = b.samples.len();
+        b.samples.retain(|s| s.t_s <= end_s + background::INTERVAL_S);
+        before - b.samples.len()
+    });
+    if late_memory + late_background > 0 {
+        report.notes.push(format!(
+            "{late_memory} memory and {late_background} background sample(s) after the last measured frame left out"
+        ));
+    }
     let meta = csv_meta(&report.to_json(config));
     let csv = frames_csv(frames, &meta);
     let rows = crate::verify::parse_csv(&csv).map_err(|e| format!("own CSV did not parse back: {e}"))?;
@@ -838,24 +934,31 @@ pub fn finish_run(report: &mut RunReport, frames: &[FrameSample], config: &Confi
     Ok((csv, doc))
 }
 
+/// The `inst_fps` column: `1000 / dt_ms` with two decimals (`0.00` for a
+/// frame time that is not positive). The writer and the verifier call this
+/// same function on the same `dt_ms` (the engine's frame times have the
+/// CSV's 0.0001 ms resolution, so the parsed value is the written one).
+pub fn inst_fps_text(dt_ms: f64) -> String {
+    format!("{:.2}", if dt_ms > 0.0 { 1000.0 / dt_ms } else { 0.0 })
+}
+
 /// `run_NN.csv`: the [`csv_meta`] lines, the column header, then one row
 /// per measured engine frame.
 pub fn frames_csv(frames: &[FrameSample], meta: &[(String, String)]) -> String {
     let mut out = String::with_capacity(64 * (frames.len() + 1) + 256);
     for (k, v) in meta {
-        // One line each: a value never contains a line break.
+        // `csv_meta` values hold no line break; any other caller's neither.
         let v = v.replace(['\r', '\n'], " ");
         out.push_str(&format!("# {k}: {v}\n"));
     }
     out.push_str(CSV_HEADER);
     out.push('\n');
     for (i, f) in frames.iter().enumerate() {
-        let fps = if f.dt_ms > 0.0 { 1000.0 / f.dt_ms } else { 0.0 };
         out.push_str(&format!(
-            "{i},{:.3},{:.4},{:.2},{:.3},{:.3},{:.3},{},{}\n",
+            "{i},{:.3},{:.4},{},{:.3},{:.3},{:.3},{},{}\n",
             f.elapsed_ms,
             f.dt_ms,
-            fps,
+            inst_fps_text(f.dt_ms),
             f.pos.x,
             f.pos.y,
             f.pos.z,
@@ -883,23 +986,36 @@ pub fn series_folder_name(started_utc: &str, route: &str, label: &str) -> String
     } else {
         "unknown".into()
     };
-    let clean = |s: &str| -> String {
-        s.chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '-' | '.') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .take(48)
-            .collect()
-    };
+    let clean = |s: &str| -> String { name_part(s, 48) };
     let mut name = format!("{stamp}_{}", clean(route));
     if !label.is_empty() {
         name = format!("{name}_{}", clean(label));
     }
     name
+}
+
+/// One part of a folder or series name: ASCII letters, digits, `-` and `.`
+/// (anything else becomes `_`), at most `max` characters, and never ending
+/// in a dot (Windows drops trailing dots from folder names, so the folder
+/// would differ from the series ID; `..` would name the parent folder).
+pub fn name_part(s: &str, max: usize) -> String {
+    let mut out: String = s
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '.') { c } else { '_' })
+        .take(max)
+        .collect();
+    let dots = out.len() - out.trim_end_matches('.').len();
+    out.truncate(out.len() - dots);
+    out.extend(std::iter::repeat_n('_', dots));
+    out
+}
+
+/// The series ID of a folder the runner named (its fresh-process mode):
+/// the folder name, reduced to the characters of [`name_part`].
+pub fn series_id_of_folder(folder: &std::path::Path) -> String {
+    let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let id = name_part(&name, 160);
+    if id.is_empty() { "unknown".into() } else { id }
 }
 
 /// ISO 8601 UTC (`2026-12-13T10:15:00Z`) from Unix seconds.
@@ -922,6 +1038,12 @@ pub fn utc_iso8601(unix_s: u64) -> String {
         (rem / 60) % 60,
         rem % 60
     )
+}
+
+/// `utc_iso8601` with milliseconds: `2026-12-13T14:33:25.123Z`.
+pub fn utc_iso8601_ms(unix_ms: u64) -> String {
+    let s = utc_iso8601(unix_ms / 1000);
+    format!("{}.{:03}Z", &s[..s.len() - 1], unix_ms % 1000)
 }
 
 /// Required top-level members of a v1 run document and their JSON types
@@ -965,6 +1087,8 @@ pub const RUN_REQUIRED: &[(&str, &str)] = &[
     ("cold_cache", "o"),
     ("warmup", "o"),
     ("route_time_s", "n"),
+    ("flown_m", "n"),
+    ("first_flight_in_process", "b"),
     ("streaming_pauses", "n"),
     ("streaming_pause_frames", "n"),
     ("streaming_pause_ms", "n"),
@@ -999,6 +1123,20 @@ fn type_ok(v: Option<&Value>, ty: &str) -> bool {
             _ => false,
         },
     }
+}
+
+/// `2026-12-13T14:33:25.123Z`: the form of [`utc_iso8601_ms`].
+fn is_utc_ms(t: &str) -> bool {
+    let b = t.as_bytes();
+    b.len() == 24
+        && b.iter().enumerate().all(|(i, &c)| match i {
+            4 | 7 => c == b'-',
+            10 => c == b'T',
+            13 | 16 => c == b':',
+            19 => c == b'.',
+            23 => c == b'Z',
+            _ => c.is_ascii_digit(),
+        })
 }
 
 /// Checks a document against the v1 run schema (members, types, and the
@@ -1050,6 +1188,11 @@ pub fn validate_run(doc: &Value) -> Result<(), Vec<String>> {
             errs.push(format!("`{path}` must be a number"));
         }
     }
+    match doc.pointer("/run/measurement_start_utc") {
+        Some(Value::Null) => {}
+        Some(Value::String(t)) if is_utc_ms(t) => {}
+        _ => errs.push("`/run/measurement_start_utc` must be null or UTC with milliseconds (2026-12-13T14:33:25.123Z)".into()),
+    }
     if doc.pointer("/cold_cache/suspected") != doc.get("suspected_cold_cache") {
         errs.push("cold_cache.suspected must equal suspected_cold_cache".into());
     }
@@ -1072,6 +1215,9 @@ pub fn validate_run(doc: &Value) -> Result<(), Vec<String>> {
     if doc.get("valid") == Some(&Value::Bool(true)) {
         if doc.get("avg_fps").is_none_or(Value::is_null) {
             errs.push("a valid run needs metrics".into());
+        }
+        if doc.get("frames").and_then(Value::as_u64).unwrap_or(0) == 0 {
+            errs.push("a valid run needs measured frames".into());
         }
         if !doc.get("invalid_reason").is_some_and(Value::is_null) {
             errs.push("a valid run has no invalid_reason".into());
@@ -1134,6 +1280,16 @@ pub(crate) mod tests {
                 }
             })
             .collect()
+    }
+
+    /// `rep` as the engine leaves it after flying `frames`: the route time
+    /// it counted over them ([`analysis::route_time_s`]) and, for a valid
+    /// run, a route that lasted no longer.
+    pub(crate) fn fly(rep: &mut RunReport, frames: &[FrameSample]) {
+        rep.route_time_s = analysis::route_time_s(frames);
+        if rep.valid {
+            rep.route.duration_s = rep.route.duration_s.min((rep.route_time_s * 10.0).floor() / 10.0);
+        }
     }
 
     pub(crate) fn sample_telemetry() -> Telemetry {
@@ -1398,6 +1554,16 @@ pub(crate) mod tests {
         );
     }
 
+    /// The number format the schema documents for the report hash.
+    #[test]
+    fn canonical_numbers_are_written_as_documented() {
+        let v = json!([3u64, 60.0, 16.6667, 0.0001, 1e-7, 1e16, -0.5]);
+        assert_eq!(canonical_json(&v), "[3,60.0,16.6667,0.0001,1e-7,1e+16,-0.5]");
+        let schema: Value = serde_json::from_str(include_str!("../../../docs/schema/run.v1.schema.json")).unwrap();
+        let d = schema.pointer("/properties/integrity/properties/report_sha256/description").and_then(Value::as_str).unwrap();
+        assert!(d.contains("60.0, 16.6667, 0.0001, 1e-7, 1e+16"), "{d}");
+    }
+
     #[test]
     fn canonical_json_sorts_keys_at_every_level() {
         let v: Value = serde_json::from_str(r#"{"b":1,"a":{"z":[{"y":2,"x":"é\""}],"c":null},"A":true}"#).unwrap();
@@ -1501,7 +1667,7 @@ pub(crate) mod tests {
             assert!(t.contains("VALID"));
             assert_eq!(t.contains("INVALID (user_abort)"), !valid);
             assert!(t.contains("driver 552.22 / 31.0.15.5222"));
-            assert!(t.contains("Memory peaks: VRAM 5191 MB (budget 7800 MB)"));
+            assert!(t.contains("Memory peaks: VRAM 5191 MiB (budget 7800 MiB)"));
             assert_eq!(t.contains("Native engine FPS"), valid);
             assert_eq!(t.contains("Worst spikes: #1 40.0 ms @ 0.04 s (-432.0, 737.0, 5.5)"), valid, "{t}");
             assert_eq!(t.contains("Stutter 2.37 % of time (6 frames > 2x local median)"), valid, "{t}");
@@ -1534,7 +1700,7 @@ pub(crate) mod tests {
         assert_eq!(doc["settings"]["compliance"], json!({ "preset": "1440p-high", "rated": true, "reasons": [] }));
         assert_eq!(doc["config"]["preset"], json!("1440p-high"));
         let label = doc["settings"]["label"].as_str().unwrap();
-        assert!(csv.contains(&format!("\n# settings_seal: {seal}\n# settings_fingerprint: {label}\n")), "{}", &csv[..400]);
+        assert!(csv.contains(&format!("\n# settings_seal: {seal}\n# settings_label: {label}\n")), "{}", &csv[..400]);
         let txt = rep.to_txt(&c);
         assert!(txt.contains(&format!("\nSettings: {seal} | {label}\n")), "{txt}");
         // The middle dot of the seal is the only character outside ASCII.
@@ -1551,6 +1717,12 @@ pub(crate) mod tests {
         assert_eq!(utc_iso8601(0), "1970-01-01T00:00:00Z");
         assert_eq!(utc_iso8601(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(utc_iso8601(1_797_154_800), "2026-12-13T09:40:00Z");
+        assert_eq!(utc_iso8601_ms(1_797_154_800_007), "2026-12-13T09:40:00.007Z");
+        assert_eq!(utc_iso8601_ms(999), "1970-01-01T00:00:00.999Z");
+        assert!(is_utc_ms(&utc_iso8601_ms(1_797_154_800_007)) && is_utc_ms(&utc_iso8601_ms(0)));
+        for bad in ["2026-12-13T09:40:00Z", "2026-12-13 09:40:00.007Z", "2026-12-13T09:40:00.07Z", "2026-12-13T09:40:00.007", "x"] {
+            assert!(!is_utc_ms(bad), "{bad}");
+        }
         assert_eq!(run_stem(1), "run_01");
         assert_eq!(run_stem(100), "run_100");
         assert_eq!(
@@ -1558,5 +1730,18 @@ pub(crate) mod tests {
             "20261213-094000Z_city_60s_Legend_FAC_1"
         );
         assert_eq!(series_folder_name("bad", "r", ""), "unknown_r");
+        // Windows drops trailing dots from folder names, and `..` names the
+        // parent: a name part never ends in a dot (found by the audit).
+        let t = "2026-12-13T10:15:00Z";
+        assert_eq!(series_folder_name(t, "city_60s", "v1."), "20261213-101500Z_city_60s_v1_");
+        assert_eq!(series_folder_name(t, "city_60s", ".."), "20261213-101500Z_city_60s___");
+        assert_eq!(series_folder_name(t, "x.", ""), "20261213-101500Z_x_");
+        assert_eq!(series_folder_name(t, "a.b", "v1.2"), "20261213-101500Z_a.b_v1.2");
+        assert_eq!(name_part("..", 48), "__");
+        assert_eq!(
+            series_id_of_folder(std::path::Path::new(r"D:\Runs\20261213-101500Z_city_60s_ab 01.")),
+            "20261213-101500Z_city_60s_ab_01_"
+        );
+        assert_eq!(series_id_of_folder(std::path::Path::new(r"D:\")), "unknown");
     }
 }

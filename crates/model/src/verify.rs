@@ -2,11 +2,16 @@
 //! Offline verification of BenchFlight results (`BenchFlightRunner verify`).
 //!
 //! What it proves: the JSON metrics (statistics, both low definitions,
-//! stutter, hitches, top spikes, cold-cache flag) are exactly what the CSV
-//! rows give, the memory peaks are the maxima of the recorded telemetry, the
-//! CSV is a complete, monotonic recording of the declared route, the run
-//! covered the whole route, the player came back, and no hashed member was
-//! edited afterwards without recomputing the hashes.
+//! stutter, hitches, top spikes, cold-cache flag, route time, flown
+//! distance) are exactly what the CSV rows give, the memory peaks are the
+//! maxima of the recorded telemetry, the CSV is a complete, monotonic
+//! recording of the declared route, the route members are those of the
+//! route file, the run covered the whole route, the player came back, the
+//! INI rules on streaming waits held, the constant members are those of the
+//! BenchFlight version that wrote the document, no string holds an absolute
+//! path, and no hashed member was edited afterwards without recomputing the
+//! hashes. Every run document names its CSV (`csv_sha256`): without the
+//! CSV a run does not pass.
 //!
 //! Not provable from the files: warm-up frames (not in the CSV; their spike
 //! count is taken from the JSON) and the telemetry samples themselves.
@@ -18,10 +23,12 @@
 
 use serde_json::Value;
 
+use serde_json::json;
+
 use crate::analysis;
 use crate::background;
 use crate::framegen::FrameGenCheck;
-use crate::report::{self, CSV_HEADER, FrameSample, canonical_report, sha256_hex, validate_run};
+use crate::report::{self, CSV_HEADER, FrameSample, RouteInfo, canonical_report, sha256_hex, validate_run};
 use crate::route::{ArcSpline, FlightRoute, SHIPPED_ROUTES};
 use crate::series;
 use crate::settings::{PrewarmRef, RunFacts, SettingsRecord};
@@ -89,8 +96,9 @@ impl Verification {
     }
 }
 
-/// Inputs of one run check. Missing optional files are reported, not fatal,
-/// except the CSV for a run that claims frames.
+/// Inputs of one run check. A missing route file or release hash list is
+/// reported, not fatal; a missing CSV fails the run (every document names
+/// its CSV by hash).
 #[derive(Clone, Debug, Default)]
 pub struct RunInputs<'a> {
     pub json: &'a str,
@@ -134,6 +142,9 @@ pub fn parse_csv(text: &str) -> Result<Vec<FrameSample>, String> {
         if f[0].parse::<usize>().ok() != Some(i) {
             return Err(format!("row {i}: frame_idx not consecutive"));
         }
+        // inst_fps: a number here; that it is 1000 / dt_ms as the writer
+        // prints it is a check of its own (`csv_inst_fps`).
+        num(3)?;
         let sys_pause = f[7]
             .parse::<u8>()
             .map_err(|_| format!("row {i}: bad sys_pause"))?;
@@ -170,6 +181,56 @@ pub(crate) fn json_close(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// Frame-statistics members of a run document and their decimals (`0` = a
+/// count). All of them are null when the run has no measured frame.
+const STAT_MEMBERS: [(&str, i32); 20] = [
+    ("duration_s", 4),
+    ("avg_fps", 3),
+    ("native_engine_fps", 3),
+    ("avg_ms", 4),
+    ("best_ms", 4),
+    ("p50_ms", 4),
+    ("p95_ms", 4),
+    ("p99_ms", 4),
+    ("p99_9_ms", 4),
+    ("worst_ms", 4),
+    ("low_1pct_avg_fps", 3),
+    ("low_0_1pct_avg_fps", 3),
+    ("p99_fps", 3),
+    ("p99_9_fps", 3),
+    ("delta_p95_ms", 4),
+    ("stutter_pct", 4),
+    ("stutter_frames", 0),
+    ("hitches_50ms", 0),
+    ("hitches_100ms", 0),
+    ("hitches_250ms", 0),
+];
+
+fn stat_value(s: &stats::FrameStats, key: &str) -> f64 {
+    match key {
+        "duration_s" => s.duration_s,
+        "avg_fps" | "native_engine_fps" => s.avg_fps,
+        "avg_ms" => s.avg_ms,
+        "best_ms" => s.best_ms,
+        "p50_ms" => s.p50_ms,
+        "p95_ms" => s.p95_ms,
+        "p99_ms" => s.p99_ms,
+        "p99_9_ms" => s.p99_9_ms,
+        "worst_ms" => s.worst_ms,
+        "low_1pct_avg_fps" => s.low_1pct_avg_fps,
+        "low_0_1pct_avg_fps" => s.low_0_1pct_avg_fps,
+        "p99_fps" => s.p99_fps,
+        "p99_9_fps" => s.p99_9_fps,
+        "delta_p95_ms" => s.delta_p95_ms,
+        "stutter_pct" => s.stutter_pct,
+        "stutter_frames" => s.stutter_frames as f64,
+        "hitches_50ms" => s.hitches_50ms as f64,
+        "hitches_100ms" => s.hitches_100ms as f64,
+        "hitches_250ms" => s.hitches_250ms as f64,
+        _ => f64::NAN,
+    }
+}
+
 fn metric_eq(doc: &Value, key: &str, digits: i32, recomputed: f64) -> bool {
     let f = 10f64.powi(digits);
     let want = (recomputed * f).round() / f;
@@ -178,14 +239,18 @@ fn metric_eq(doc: &Value, key: &str, digits: i32, recomputed: f64) -> bool {
         .is_some_and(|v| (v - want).abs() <= 1e-9 * want.abs().max(1.0))
 }
 
-/// No string of the document may name a Windows profile path (the writer
-/// redacts them before hashing, so one here was added or edited later).
+/// No string of the document may hold an absolute path (the writer keeps
+/// only the last part of each before hashing, so one here was added or
+/// edited later); a profile path, which names an account, is named as such.
 fn privacy_check(v: &mut Verification, doc: &Value) {
-    let found = crate::privacy::profile_paths_in(doc);
-    if found.is_empty() {
-        v.add("privacy", true, "no profile path in any string");
+    let profile = crate::privacy::profile_paths_in(doc);
+    let absolute = crate::privacy::absolute_paths_in(doc);
+    if !profile.is_empty() {
+        v.add("privacy", false, format!("profile path with an account name at {}", profile.join(", ")));
+    } else if !absolute.is_empty() {
+        v.add("privacy", false, format!("absolute path at {}", absolute.join(", ")));
     } else {
-        v.add("privacy", false, format!("profile path with an account name at {}", found.join(", ")));
+        v.add("privacy", true, "no absolute path in any string");
     }
 }
 
@@ -296,12 +361,31 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
         }
     };
 
+    if let Some(r) = &route
+        && let Ok(sp) = ArcSpline::build(&r.waypoints)
+    {
+        check_route_members(&mut v, &doc, r, sp.total_len());
+    }
+
     check_settings(&mut v, &doc);
+    check_constants(&mut v, &doc);
+    let rt = &doc["route"];
+    let flown = report::flown_m(
+        rt["speed_kmh"].as_f64().unwrap_or(f64::NAN),
+        doc["route_time_s"].as_f64().unwrap_or(f64::NAN),
+        rt["duration_s"].as_f64().unwrap_or(f64::NAN),
+        rt["length_m"].as_f64().unwrap_or(f64::NAN),
+    );
+    v.add(
+        "flown_m",
+        json_close(&doc["flown_m"], &json!(flown)),
+        format!("{} m stored, {flown} m from speed, route time and length", doc["flown_m"]),
+    );
 
     // ---- CSV ----
     let frames_claimed = doc.get("frames").and_then(Value::as_u64).unwrap_or(0);
     let Some(csv) = inp.csv else {
-        v.add("csv", frames_claimed == 0, "run_NN.csv missing");
+        v.add("csv", false, "run_NN.csv missing: the document names it by csv_sha256, and nothing it claims can be recomputed without it");
         return v;
     };
     let h = sha256_hex(csv);
@@ -344,6 +428,23 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
                 .map(|(k, val)| format!("{k}: json says '{val}', csv says '{}'", got.iter().find(|(g, _)| g == k).map_or("(missing)", |(_, x)| x.as_str())))
                 .collect();
             if diff.is_empty() { "extra header lines in the CSV".to_owned() } else { diff.join("; ") }
+        },
+    );
+    let wrong_fps: Vec<usize> = text
+        .lines()
+        .skip_while(|l| l.starts_with('#'))
+        .skip(1)
+        .enumerate()
+        .filter(|(i, l)| l.split(',').nth(3) != Some(report::inst_fps_text(frames[*i].dt_ms).as_str()))
+        .map(|(i, _)| i)
+        .collect();
+    v.add(
+        "csv_inst_fps",
+        wrong_fps.is_empty(),
+        if wrong_fps.is_empty() {
+            "every inst_fps is 1000 / dt_ms".to_owned()
+        } else {
+            format!("{} rows with an inst_fps that is not 1000 / dt_ms (first: row {})", wrong_fps.len(), wrong_fps[0])
         },
     );
     check_frame_generation(&mut v, &doc, frames.len() as u64);
@@ -405,57 +506,40 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
     let dts: Vec<f64> = frames.iter().map(|f| f.dt_ms).collect();
     match stats::compute(&dts) {
         Some(s) => {
-            let checks: [(&str, i32, f64); 17] = [
-                ("duration_s", 4, s.duration_s),
-                ("avg_fps", 3, s.avg_fps),
-                ("native_engine_fps", 3, s.avg_fps),
-                ("avg_ms", 4, s.avg_ms),
-                ("best_ms", 4, s.best_ms),
-                ("p50_ms", 4, s.p50_ms),
-                ("p95_ms", 4, s.p95_ms),
-                ("p99_ms", 4, s.p99_ms),
-                ("p99_9_ms", 4, s.p99_9_ms),
-                ("worst_ms", 4, s.worst_ms),
-                ("low_1pct_avg_fps", 3, s.low_1pct_avg_fps),
-                ("low_0_1pct_avg_fps", 3, s.low_0_1pct_avg_fps),
-                ("p99_fps", 3, s.p99_fps),
-                ("p99_9_fps", 3, s.p99_9_fps),
-                ("delta_p95_ms", 4, s.delta_p95_ms),
-                ("stutter_pct", 4, s.stutter_pct),
-                ("frames", 0, s.frames as f64),
-            ];
-            let counts: [(&str, usize); 4] = [
-                ("stutter_frames", s.stutter_frames),
-                ("hitches_50ms", s.hitches_50ms),
-                ("hitches_100ms", s.hitches_100ms),
-                ("hitches_250ms", s.hitches_250ms),
-            ];
-            let mut bad: Vec<String> = checks
-                .iter()
-                .filter(|(k, d, x)| !metric_eq(&doc, k, *d, *x))
-                .map(|(k, _, x)| format!("{k}: json {} vs csv {x:.4}", doc[*k]))
+            let members = STAT_MEMBERS.iter().map(|&(k, d)| (k, d, stat_value(&s, k)));
+            let bad: Vec<String> = members
+                .chain(std::iter::once(("frames", 0, s.frames as f64)))
+                .filter(|&(k, d, x)| {
+                    if d == 0 {
+                        doc[k].as_u64() != Some(x as u64)
+                    } else {
+                        !metric_eq(&doc, k, d, x)
+                    }
+                })
+                .map(|(k, _, x)| format!("{k}: json {} vs csv {x:.4}", doc[k]))
                 .collect();
-            bad.extend(
-                counts
-                    .iter()
-                    .filter(|(k, n)| doc[*k].as_u64() != Some(*n as u64))
-                    .map(|(k, n)| format!("{k}: json {} vs csv {n}", doc[*k])),
-            );
             v.add(
                 "stats_recomputed",
                 bad.is_empty(),
                 if bad.is_empty() {
-                    format!("all {} metrics match the CSV", checks.len() + counts.len())
+                    format!("all {} metrics match the CSV", STAT_MEMBERS.len() + 1)
                 } else {
                     bad.join("; ")
                 },
             );
         }
-        None => v.add(
-            "stats_recomputed",
-            frames_claimed == 0 && doc["avg_fps"].is_null(),
-            "no frames",
-        ),
+        None => {
+            let set: Vec<&str> = STAT_MEMBERS.iter().map(|&(k, _)| k).filter(|k| !doc[*k].is_null()).collect();
+            v.add(
+                "stats_recomputed",
+                frames_claimed == 0 && set.is_empty(),
+                if set.is_empty() {
+                    "no frames, no metrics".to_owned()
+                } else {
+                    format!("no frames in the CSV, yet {} set", set.join(", "))
+                },
+            );
+        }
     }
     let spikes = report::spikes_json(&analysis::top_spikes(&frames));
     v.add(
@@ -524,9 +608,32 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
             st.pauses, st.frames, st.total_ms, st.longest_ms
         ),
     );
+    check_config_rules(&mut v, &doc, &st);
+
+    // Route time: the engine advanced the flight by every recorded frame
+    // outside a streaming wait (a run ended by a full frame buffer also by
+    // the frame it could not store); a valid run flew the whole duration.
+    let valid = doc["valid"] == Value::Bool(true);
+    let route_time = doc["route_time_s"].as_f64().unwrap_or(f64::NAN);
+    let from_csv = analysis::route_time_s(&frames);
+    let buffer_full = doc["invalid_reason"].as_str() == Some(crate::reasons::FRAME_BUFFER_FULL);
+    let same = metric_eq(&doc, "route_time_s", 4, from_csv) || (buffer_full && route_time + 1e-9 >= report::round(from_csv, 4));
+    let duration = route
+        .as_ref()
+        .map(|r| r.duration_s)
+        .or_else(|| doc.pointer("/route/duration_s").and_then(Value::as_f64))
+        .unwrap_or(f64::INFINITY);
+    let complete = !valid || route_time + 1e-6 >= duration;
+    v.add(
+        "route_time",
+        same && complete,
+        format!(
+            "{route_time} s stored, {from_csv:.4} s from the CSV rows outside streaming waits{}",
+            if valid { format!("; the route lasts {duration} s") } else { String::new() }
+        ),
+    );
 
     // Route coverage: positions on the spline, moving forward, reaching the end.
-    let valid = doc["valid"] == Value::Bool(true);
     if let Some(r) = &route {
         match ArcSpline::build(&r.waypoints) {
             Ok(sp) => {
@@ -567,7 +674,13 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
             frames_claimed > 0 && dur > 0.0,
             format!("{dur:.3} s measured"),
         );
-        if doc.pointer("/route/mode").and_then(Value::as_str) == Some("player_flight") {
+        // The route file decides whether the player flew (a document that
+        // says `camera` for a player flight already failed `route_members`).
+        let player_flight = route.as_ref().map_or_else(
+            || doc.pointer("/route/mode").and_then(Value::as_str) == Some("player_flight"),
+            |r| r.player_flight,
+        );
+        if player_flight {
             let tol = inp.restore_tolerance_m.unwrap_or(RESTORE_TOLERANCE_M);
             let err = doc["restore_error_m"].as_f64();
             let ok = err.is_some_and(|e| e <= tol)
@@ -580,6 +693,132 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
         }
     }
     v
+}
+
+/// The route members of the document against the route file: those that
+/// follow from the file itself, and the environment that the `config`
+/// member and the file give (the weather may be absent: the title did not
+/// take it).
+fn check_route_members(v: &mut Verification, doc: &Value, r: &FlightRoute, length_m: f64) {
+    let want = RouteInfo::of_route(r, length_m).to_json();
+    let route = &doc["route"];
+    let mut bad: Vec<String> = ["name", "mode", "warmup_s", "duration_s", "speed_kmh", "length_m", "waypoints"]
+        .iter()
+        .filter(|k| !json_close(&want[**k], &route[**k]))
+        .map(|k| format!("route.{k} is {} but the route file gives {}", route[*k], want[*k]))
+        .collect();
+    let cfg = &doc["config"];
+    let time = match cfg["time_of_day"].as_str() {
+        Some("route") => Some(r.time_of_day.map_or(Value::Null, |(h, m)| json!(format!("{h:02}:{m:02}")))),
+        Some("keep") => Some(Value::Null),
+        Some(t) if crate::route::parse_hhmm(t).is_some() => Some(json!(t)),
+        _ => None,
+    };
+    let dof = match &cfg["disable_dof"] {
+        Value::String(s) if s == "route" => Some(r.disable_dof),
+        Value::String(s) if s == "keep" => Some(false),
+        Value::Bool(b) => Some(*b),
+        _ => None,
+    };
+    let weather = match cfg["weather"].as_str() {
+        Some("route") => Some(r.weather.clone()),
+        Some("keep") => Some(None),
+        Some(w) => Some(Some(w.to_owned())),
+        None => None,
+    };
+    match (time, dof, weather) {
+        (Some(time), Some(dof), Some(weather)) => {
+            if route["time_of_day"] != time {
+                bad.push(format!("route.time_of_day is {} but config and route file give {time}", route["time_of_day"]));
+            }
+            if route["disable_dof"] != json!(dof) {
+                bad.push(format!("route.disable_dof is {} but config and route file give {dof}", route["disable_dof"]));
+            }
+            if !route["weather"].is_null() && route["weather"] != json!(weather) {
+                bad.push(format!("route.weather is {} but config and route file give {}", route["weather"], json!(weather)));
+            }
+        }
+        _ => bad.push("config.time_of_day, config.disable_dof or config.weather malformed".into()),
+    }
+    v.add(
+        "route_members",
+        bad.is_empty(),
+        if bad.is_empty() {
+            format!("{} ({}, {} waypoints) as in the route file", r.name, want["mode"].as_str().unwrap_or("?"), r.waypoints.len())
+        } else {
+            bad.join("; ")
+        },
+    );
+}
+
+/// Members that are the same in every document of one BenchFlight version
+/// (how frames are measured, the definitions, the thresholds): compared
+/// when the document comes from this version.
+fn check_constants(v: &mut Verification, doc: &Value) {
+    let version = doc.pointer("/mod/version").and_then(Value::as_str).unwrap_or("?");
+    if version != crate::MOD_VERSION {
+        v.info(
+            "constants",
+            format!("written by BenchFlight {version}, this verifier is {}: measurement, definitions and thresholds not compared", crate::MOD_VERSION),
+        );
+        return;
+    }
+    let bad: Vec<&str> = [
+        ("measurement", &doc["measurement"], report::measurement_json()),
+        ("definitions", &doc["definitions"], report::definitions_json()),
+        ("cold_cache.spike_ms", &doc["cold_cache"]["spike_ms"], json!(analysis::COMPILE_SPIKE_MS)),
+        ("cold_cache.early_window_s", &doc["cold_cache"]["early_window_s"], json!(analysis::EARLY_WINDOW_MS / 1000.0)),
+        ("cold_cache.warmup_settle_s", &doc["cold_cache"]["warmup_settle_s"], json!(analysis::WARMUP_SETTLE_MS / 1000.0)),
+        ("telemetry.interval_s", &doc["telemetry"]["interval_s"], json!(report::TELEMETRY_INTERVAL_S)),
+        ("telemetry.columns", &doc["telemetry"]["columns"], json!(report::TELEMETRY_COLUMNS)),
+        ("warmup.excluded_from_stats", &doc["warmup"]["excluded_from_stats"], json!(true)),
+        ("mod.name", &doc["mod"]["name"], json!("BenchFlight")),
+    ]
+    .into_iter()
+    .filter(|(_, stored, want)| !json_close(stored, want))
+    .map(|(name, _, _)| name)
+    .collect();
+    v.add(
+        "constants",
+        bad.is_empty(),
+        if bad.is_empty() {
+            format!("measurement, definitions and thresholds of BenchFlight {version}")
+        } else {
+            format!("{} differ from BenchFlight {version}", bad.join(", "))
+        },
+    );
+}
+
+/// The INI rules on streaming waits held: in strict mode the first
+/// streaming frame ends the run before it is recorded, and with a limit no
+/// recorded wait is longer (the frame that exceeds it is not recorded).
+fn check_config_rules(v: &mut Verification, doc: &Value, st: &report::StreamingInfo) {
+    let strict = doc.pointer("/config/strict_sys_pause").and_then(Value::as_bool);
+    let limit = doc.pointer("/config/max_streaming_pause_ms").and_then(Value::as_f64);
+    let mut bad = Vec::new();
+    match (strict, limit) {
+        (Some(strict), Some(limit)) => {
+            if strict && st.frames > 0 {
+                bad.push(format!("strict_sys_pause is on, yet {} rows are streaming waits", st.frames));
+            }
+            if limit > 0.0 && st.longest_ms > limit {
+                bad.push(format!("a streaming wait of {:.3} ms is recorded, the limit is {limit} ms", st.longest_ms));
+            }
+        }
+        _ => bad.push("config.strict_sys_pause or config.max_streaming_pause_ms malformed".to_owned()),
+    }
+    v.add(
+        "config_rules",
+        bad.is_empty(),
+        if bad.is_empty() {
+            format!(
+                "strict_sys_pause {}, max_streaming_pause_ms {}: no recorded wait breaks them",
+                doc["config"]["strict_sys_pause"], doc["config"]["max_streaming_pause_ms"]
+            )
+        } else {
+            bad.join("; ")
+        },
+    );
 }
 
 /// `frame_generation`: the title frames are the CSV rows, and ratio,
@@ -632,8 +871,11 @@ fn check_settings(v: &mut Verification, doc: &Value) {
     }
 }
 
-/// Recomputes `series_summary.json` from its run documents and checks the
-/// stored aggregates, the per-run report hashes and the summary hash.
+/// Recomputes `series_summary.json` from its run documents and checks every
+/// member against it (aggregates, warnings, comparability, the run list
+/// and every other member; `runs_planned` is what the run documents say in
+/// `run.of`), the per-run report hashes and the summary hash. `mod.version`
+/// is the writer's and is not compared.
 pub fn verify_series(summary_json: &str, runs: &[(String, Value)]) -> Verification {
     let mut v = Verification::default();
     let sum: Value = match serde_json::from_str(summary_json) {
@@ -665,7 +907,25 @@ pub fn verify_series(summary_json: &str, runs: &[(String, Value)]) -> Verificati
         .flatten()
         .filter_map(|n| n.as_str().map(str::to_owned))
         .collect();
-    let planned = sum["runs_planned"].as_u64().unwrap_or(0) as u32;
+    // Every run of a series states the planned measured runs (`run.of`).
+    let stored_planned = sum["runs_planned"].as_u64();
+    let ofs: Vec<Option<u64>> = runs.iter().map(|(_, d)| d.pointer("/run/of").and_then(Value::as_u64)).collect();
+    match ofs.first() {
+        None => v.info("runs_planned", "no run documents"),
+        Some(&first) => {
+            let agree = first.is_some() && ofs.iter().all(|o| *o == first);
+            v.add(
+                "runs_planned",
+                agree && stored_planned == first,
+                if agree {
+                    format!("{} in every run document, {} in the summary", first.unwrap_or(0), sum["runs_planned"])
+                } else {
+                    "the run documents disagree on run.of".to_owned()
+                },
+            );
+        }
+    }
+    let planned = u32::try_from(stored_planned.unwrap_or(0)).unwrap_or(u32::MAX);
     let again = series::series_summary(runs, planned, notes);
     v.add(
         "metrics_recomputed",
@@ -691,6 +951,36 @@ pub fn verify_series(summary_json: &str, runs: &[(String, Value)]) -> Verificati
         "runs_listed",
         json_close(&again["runs"], &sum["runs"]),
         format!("{} run documents", runs.len()),
+    );
+    // Every other member: counts, prewarm, series ID, label, host, route,
+    // notes, the hash list. `runs_planned` has its check above, `mod` is
+    // the writer's (its version may be older than this verifier's).
+    let checked = ["metrics", "warnings", "comparability", "runs", "runs_planned", "mod", "integrity"];
+    let mut keys: Vec<&String> = again.as_object().into_iter().flatten().map(|(k, _)| k).collect();
+    keys.extend(sum.as_object().into_iter().flatten().map(|(k, _)| k));
+    keys.sort();
+    keys.dedup();
+    let mut differ: Vec<String> = keys
+        .into_iter()
+        .filter(|k| !checked.contains(&k.as_str()))
+        .filter(|k| again.get(k.as_str()).is_none() || sum.get(k.as_str()).is_none() || !json_close(&again[k.as_str()], &sum[k.as_str()]))
+        .cloned()
+        .collect();
+    let integrity_keys = sum["integrity"].as_object().map(|o| o.keys().cloned().collect::<Vec<_>>());
+    if integrity_keys != Some(vec!["runs".to_owned(), "summary_sha256".to_owned()]) || !json_close(&again["integrity"]["runs"], &sum["integrity"]["runs"]) {
+        differ.push("integrity.runs".into());
+    }
+    if sum.pointer("/mod/name") != Some(&json!("BenchFlight")) || !sum.pointer("/mod/version").is_some_and(Value::is_string) {
+        differ.push("mod".into());
+    }
+    v.add(
+        "summary_recomputed",
+        differ.is_empty(),
+        if differ.is_empty() {
+            "every other member follows from the run documents".to_owned()
+        } else {
+            format!("{} differ from the values recomputed from the run documents", differ.join(", "))
+        },
     );
     for (file, doc) in runs {
         let ok = doc
@@ -726,15 +1016,28 @@ pub fn verify_series(summary_json: &str, runs: &[(String, Value)]) -> Verificati
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::config::Config;
     use crate::report::tests::sample_report;
     use crate::report::{RunReport, finish_run};
     use crate::route::FlightRoute;
 
+    /// The route member as the `.asi` writes it: the route file's members,
+    /// its hash, and the environment the INI and the route give.
+    pub(crate) fn flown_route(r: &FlightRoute, length_m: f64, text: &str, c: &Config) -> report::RouteInfo {
+        report::RouteInfo {
+            file: format!("{}.flight", r.name),
+            sha256: sha256_hex(text.as_bytes()),
+            time_of_day: c.time_of_day.resolve(r.time_of_day),
+            weather: c.weather.resolve(r.weather.clone()),
+            disable_dof: c.disable_dof.resolve(Some(r.disable_dof)).unwrap_or(false),
+            ..report::RouteInfo::of_route(r, length_m)
+        }
+    }
+
     /// A complete, honest run of a shipped route, as the `.asi` writes it.
-    fn honest_run(route_file: usize) -> (String, Vec<u8>, &'static str) {
+    pub(crate) fn honest_run(route_file: usize) -> (String, Vec<u8>, &'static str) {
         let (_, text) = SHIPPED_ROUTES[route_file];
         let r = FlightRoute::parse(text).unwrap();
         let sp = ArcSpline::build(&r.waypoints).unwrap();
@@ -761,14 +1064,7 @@ mod tests {
         }
         let mut rep: RunReport = sample_report(1, 60.0, true);
         rep.telemetry.samples.truncate(10);
-        rep.route.name = r.name.clone();
-        rep.route.mode = if r.player_flight {
-            "player_flight".into()
-        } else {
-            "camera".into()
-        };
-        rep.route.duration_s = r.duration_s;
-        rep.route.sha256 = sha256_hex(text.as_bytes());
+        rep.route = flown_route(&r, sp.total_len(), text, &Config::default());
         rep.route_time_s = route_t;
         rep.integrity.route_sha256 = rep.route.sha256.clone();
         // Measured like the .asi does: one present per title frame, and a
@@ -793,11 +1089,13 @@ mod tests {
                 ..Default::default()
             });
             assert!(v.passed(), "{file}\n{}", v.to_text());
-            assert!(
-                v.checks
-                    .iter()
-                    .any(|c| c.name == "route_complete" && c.ok == Some(true))
-            );
+            for name in ["route_complete", "route_members", "route_time", "csv_inst_fps", "constants", "config_rules", "flown_m", "privacy"] {
+                assert!(
+                    v.checks.iter().any(|c| c.name == name && c.ok == Some(true)),
+                    "{file}: {name}\n{}",
+                    v.to_text()
+                );
+            }
             // The shipped route is found by hash even without the file.
             let v = verify_run(&RunInputs {
                 json: &json,
@@ -930,7 +1228,7 @@ mod tests {
         assert_eq!(meta[3], ("settings_seal".to_owned(), "CUSTOM / UNRANKED".to_owned()));
         let label = base.pointer("/settings/label").and_then(Value::as_str).unwrap();
         assert!(label.starts_with("1440p | Render 1706x960 | Base:X | "), "{label}");
-        assert_eq!(meta[4], ("settings_fingerprint".to_owned(), label.to_owned()));
+        assert_eq!(meta[4], ("settings_label".to_owned(), label.to_owned()));
     }
 
     #[test]
@@ -1092,7 +1390,7 @@ mod tests {
         assert_eq!(failed, vec!["comparability_recomputed"], "{}", v.to_text());
         // Notes are redacted by the writer; a path added later is rejected.
         let sum = series::series_summary(&runs, 3, vec![r"cannot read D:\Users\Bob\x".into()]);
-        assert_eq!(sum["notes"][0], serde_json::json!(r"cannot read D:\Users\<user>\x"));
+        assert_eq!(sum["notes"][0], serde_json::json!(r"cannot read <path>\x"));
         assert!(verify_series(&sum.to_string(), &runs).passed());
         let mut edited = sum.clone();
         edited["label"] = serde_json::json!(r"C:\Users\Bob\Desktop");
@@ -1100,7 +1398,7 @@ mod tests {
         let v = verify_series(&edited.to_string(), &runs);
         assert_eq!(
             v.failures().iter().map(|c| c.name).collect::<Vec<_>>(),
-            vec!["privacy"],
+            vec!["privacy", "summary_recomputed"],
             "{}",
             v.to_text()
         );
@@ -1114,12 +1412,13 @@ mod tests {
         let doc = rep.to_json(&Config::default());
         assert_eq!(
             doc["notes"].as_array().unwrap().last().unwrap(),
-            r"route file C:\Users\<user>\mods\routes\x.flight not found"
+            r"route file <path>\x.flight not found"
         );
-        assert_eq!(doc["invalid_reason"], serde_json::json!("cannot open c:/users/<user>/out"));
+        assert_eq!(doc["invalid_reason"], serde_json::json!("cannot open <path>/out"));
         assert!(crate::privacy::profile_paths_in(&doc).is_empty());
+        assert!(crate::privacy::absolute_paths_in(&doc).is_empty());
         let txt = rep.to_txt(&Config::default());
-        assert!(txt.contains(r"C:\Users\<user>\mods") && !txt.contains("Alice") && !txt.contains("alice"), "{txt}");
+        assert!(txt.contains(r"route file <path>\x.flight") && !txt.contains("Alice") && !txt.contains("alice"), "{txt}");
         // Added after writing: rejected even with a recomputed report hash.
         let (json, csv, route) = honest_run(0);
         let mut doc: Value = serde_json::from_str(&json).unwrap();

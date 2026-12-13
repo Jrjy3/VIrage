@@ -11,13 +11,16 @@
 //! the bigger `spread_pct` of the two series. When A's mean is zero (e.g. no
 //! hitches at all), the relative delta is undefined (`null`) and the
 //! difference counts as beyond noise only if the min..max ranges of A and B
-//! do not overlap.
+//! do not overlap. A side with fewer than [`MIN_RUNS_FOR_VERDICT`] valid
+//! runs has no measured noise (one run spreads 0 %): then `beyond_noise` is
+//! `null` and the comparison gives the numbers without a verdict.
 //!
 //! `warnings` are generated from the run documents (mixed routes, hosts,
-//! labels or builds, suspected cold caches, frame generation that differs
-//! between runs, runs with elevated background load, game settings that
-//! differ between runs) and recomputed by the verifier, like
-//! `comparability`; `notes` are free-form text from the caller.
+//! labels or builds, runs that were the first flight of their game process,
+//! suspected cold caches, frame generation that differs between runs, runs
+//! with elevated background load, game settings that differ between runs)
+//! and recomputed by the verifier, like `comparability`; `notes` are
+//! free-form text from the caller.
 //!
 //! `comparability` and its warnings (frame generation, background load,
 //! game settings) speak about the runs behind the aggregates, the valid
@@ -27,6 +30,8 @@
 use serde_json::{Value, json};
 
 pub const SERIES_SCHEMA: &str = "benchflight.series";
+/// Valid runs each side needs for an A/B verdict.
+pub const MIN_RUNS_FOR_VERDICT: u64 = 2;
 pub const COMPARE_SCHEMA: &str = "benchflight.compare";
 
 /// Aggregated metrics and whether a higher value is better.
@@ -160,6 +165,11 @@ fn comparability(runs: &[&(String, Value)]) -> Value {
         .map(|(_, d)| d.pointer("/run/index").and_then(Value::as_u64).unwrap_or(0))
         .collect();
     let sampled = runs.iter().filter(|(_, d)| cleanliness(d).is_some()).count();
+    let cold_start: Vec<u64> = runs
+        .iter()
+        .filter(|(_, d)| d.get("first_flight_in_process") == Some(&Value::Bool(true)))
+        .map(|(_, d)| d.pointer("/run/index").and_then(Value::as_u64).unwrap_or(0))
+        .collect();
     let clean = if !elevated.is_empty() {
         crate::background::ELEVATED
     } else if sampled == 0 {
@@ -179,6 +189,7 @@ fn comparability(runs: &[&(String, Value)]) -> Value {
         "system_cleanliness": clean,
         "background_sampled_runs": sampled,
         "elevated_runs": elevated,
+        "cold_start_runs": cold_start,
         "settings": settings["verdict"],
         "settings_differences": settings["differences"]
             .as_array()
@@ -290,6 +301,14 @@ pub fn series_summary(runs: &[(String, Value)], runs_planned: u32, notes: Vec<St
             warnings.push(format!("game settings unknown, runs not compared: {}", limited(&unknown, 3, "; ")));
         }
         _ => {}
+    }
+    for (_, d) in &sorted {
+        if d.get("first_flight_in_process") == Some(&Value::Bool(true)) {
+            warnings.push(format!(
+                "run {}: first flight of its game process; the title's shader, pipeline and streaming caches started cold (a prewarm run, warmup_runs = 1, avoids it)",
+                d.pointer("/run/index").and_then(Value::as_u64).unwrap_or(0),
+            ));
+        }
     }
     for (_, d) in &sorted {
         if d.get("suspected_cold_cache") == Some(&Value::Bool(true)) {
@@ -416,21 +435,20 @@ pub fn series_txt(sum: &Value) -> String {
     }
     let c = &sum["comparability"];
     if c.is_object() {
+        let runs_of = |key: &str| match c[key].as_array().map(Vec::as_slice) {
+            Some([]) | None => None,
+            Some(runs) => Some(runs.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(", ")),
+        };
         t += &format!(
-            "Comparability: frame generation {} | background {}{} | {}\n",
+            "Comparability: frame generation {} | background {}{} | {}{}\n",
             c["frame_generation"].as_str().unwrap_or("?"),
             c["system_cleanliness"].as_str().unwrap_or("?"),
-            match c["elevated_runs"].as_array().map(Vec::as_slice) {
-                Some([]) | None => String::new(),
-                Some(runs) => format!(
-                    " (runs {})",
-                    runs.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(", ")
-                ),
-            },
+            runs_of("elevated_runs").map_or(String::new(), |r| format!(" (runs {r})")),
             c["settings"].as_str().unwrap_or("settings ?"),
+            runs_of("cold_start_runs").map_or(String::new(), |r| format!(" | COLD START runs {r}")),
         );
     }
-    t += "\nRun  Valid  Avg FPS  1%avg  P99fps  P99 ms  Stut%  >250  VRAM MB  Cold  Stream  FG     Background  Note\n";
+    t += "\nRun  Valid  Avg FPS  1%avg  P99fps  P99 ms  Stut%  >250  VRAM MiB Cold  Stream  FG     Background  Invalid reason\n";
     for row in sum["runs"].as_array().into_iter().flatten() {
         t += &format!(
             "{:>3}  {:<5}  {:>7}  {:>5}  {:>6}  {:>6}  {:>5}  {:>4}  {:>7}  {:<4}  {:>6}  {:<6} {:<11} {}\n",
@@ -497,12 +515,15 @@ pub fn series_txt(sum: &Value) -> String {
             t += &format!("{name:<19}  -\n");
             continue;
         }
+        // Counts (hitches) are whole numbers at min and max.
+        let d = if name.starts_with("hitches_") { 0 } else { 2 };
+        let v = |k: &str| format!("{:.*}", d, m[k].as_f64().unwrap_or(0.0));
         t += &format!(
-            "{name:<19}  {:<8.2}  {:<8.2}  {:<8.2}  {:<8.2}  {:<6.2}  {:.2}\n",
+            "{name:<19}  {:<8.2}  {:<8.2}  {:<8}  {:<8}  {:<6.2}  {:.2}\n",
             m["mean"].as_f64().unwrap_or(0.0),
             m["median"].as_f64().unwrap_or(0.0),
-            m["min"].as_f64().unwrap_or(0.0),
-            m["max"].as_f64().unwrap_or(0.0),
+            v("min"),
+            v("max"),
             m["cv_pct"].as_f64().unwrap_or(0.0),
             m["spread_pct"].as_f64().unwrap_or(0.0),
         );
@@ -524,6 +545,8 @@ pub fn compare(a: &Value, b: &Value) -> Value {
 /// [`compare`] with the names of the two sides in its `notes` (the report
 /// compares sides C, D, ... against A).
 pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
+    let enough = |x: &Value| x["runs_valid"].as_u64().unwrap_or(0) >= MIN_RUNS_FOR_VERDICT;
+    let judged = enough(a) && enough(b);
     let mut metrics = serde_json::Map::new();
     for (name, higher_better) in METRICS {
         let (ma, mb) = (&a["metrics"][*name], &b["metrics"][*name]);
@@ -554,7 +577,7 @@ pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
                 "delta_pct": delta_pct,
                 "b_better": if *higher_better { bm > am } else { bm < am },
                 "noise_pct": r(noise, 3),
-                "beyond_noise": beyond,
+                "beyond_noise": if judged { json!(beyond) } else { Value::Null },
             }),
         );
     }
@@ -567,6 +590,12 @@ pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
         })
     };
     let mut notes = Vec::new();
+    if !judged {
+        notes.push(format!(
+            "no verdict: {} has {} and {} has {} valid run(s); the noise between runs needs at least {MIN_RUNS_FOR_VERDICT} per side",
+            names.0, a["runs_valid"], names.1, b["runs_valid"]
+        ));
+    }
     if a.pointer("/route/sha256") != b.pointer("/route/sha256") {
         notes.push(format!(
             "{} and {} used different route files: results are not comparable",
@@ -621,17 +650,18 @@ pub fn compare_txt(c: &Value) -> String {
             continue;
         }
         let verdict = match (m["beyond_noise"].as_bool(), m["b_better"].as_bool()) {
+            (None, _) => "no verdict (too few runs)",
             (Some(false), _) => "within noise",
             (Some(true), Some(true)) => "B better",
             _ => "B worse",
         };
         t += &format!(
-            "{metric:<19}  {:<9.2}  {:<9.2}  {:>8}   {verdict}\n",
+            "{metric:<19}  {:<9.3}  {:<9.3}  {:>8}   {verdict}\n",
             m["a_mean"].as_f64().unwrap_or(0.0),
             m["b_mean"].as_f64().unwrap_or(0.0),
             m["delta_pct"]
                 .as_f64()
-                .map_or("n/a".to_owned(), |d| format!("{d:+.2}")),
+                .map_or("n/a".to_owned(), |d| format!("{d:+.3}")),
         );
     }
     for n in c["notes"].as_array().into_iter().flatten() {
@@ -674,6 +704,7 @@ mod tests {
                 "system_cleanliness": "CLEAN",
                 "background_sampled_runs": 3,
                 "elevated_runs": [],
+                "cold_start_runs": [],
                 "settings": crate::settings::FAIR_MATCH,
                 "settings_differences": [],
             })
@@ -747,6 +778,7 @@ mod tests {
                 "system_cleanliness": "CLEAN",
                 "background_sampled_runs": 2,
                 "elevated_runs": [],
+                "cold_start_runs": [],
                 "settings": FAIR_MATCH,
                 "settings_differences": [],
             })

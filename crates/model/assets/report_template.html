@@ -224,9 +224,28 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
   function ticks(a, b, count) {
     if (!(b > a)) return [a];
     const step = niceStep(b - a, count);
+    const first = Math.ceil(a / step - 1e-9);
     const out = [];
-    for (let v = Math.ceil(a / step - 1e-9) * step; v <= b + step * 1e-9; v += step) out.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+    // By index and at most 1000: a step below the resolution of the numbers
+    // can never make this loop run forever.
+    for (let k = 0; k < 1000; k++) {
+      const v = (first + k) * step;
+      if (v > b + step * 1e-9) break;
+      out.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+    }
     return out;
+  }
+  // Zoom stops at a 50 ms window (a few frames) and stays inside the recording.
+  const MIN_SPAN_S = 0.05;
+  function clampDom(d, tmax) {
+    const hi = Math.max(tmax, MIN_SPAN_S);
+    let a = Math.max(0, Math.min(d[0], d[1])), b = Math.min(hi, Math.max(d[0], d[1]));
+    if (!(b - a >= MIN_SPAN_S)) {
+      const c = Math.min(Math.max((a + b) / 2, MIN_SPAN_S / 2), hi - MIN_SPAN_S / 2);
+      a = c - MIN_SPAN_S / 2;
+      b = c + MIN_SPAN_S / 2;
+    }
+    return [a, b];
   }
   function niceCeil(v) {
     if (!(v > 0)) return 1;
@@ -508,6 +527,8 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
   // ---------- data preparation ----------
   const GROUPS = DATA.groups;
   const RUNS = DATA.runs;
+  // Hitch thresholds of the statistics (ms): a frame above the first is a hitch.
+  const HITCH_MS = DATA.hitch_ms || [50, 100, 250];
   for (const r of RUNS) {
     r.sorted = r.dt.slice().sort(function (a, b) { return a - b; });
     r.dur = r.t.length ? r.t[r.t.length - 1] : 0;
@@ -596,13 +617,14 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
     ['hitches_50ms', 'Hitches > 50 ms', 1, false],
     ['hitches_100ms', 'Hitches > 100 ms', 1, false],
     ['hitches_250ms', 'Hitches > 250 ms', 1, false],
-    ['vram_peak_mb', 'VRAM peak (MB)', 0, false],
-    ['shared_vram_peak_mb', 'Shared VRAM peak (MB)', 0, false],
-    ['process_ram_peak_mb', 'Process RAM peak (MB)', 0, false],
-    ['commit_peak_mb', 'Commit peak (MB)', 0, false]
+    ['vram_peak_mb', 'VRAM peak (MiB)', 0, false],
+    ['shared_vram_peak_mb', 'Shared VRAM peak (MiB)', 0, false],
+    ['process_ram_peak_mb', 'Process RAM peak (MiB)', 0, false],
+    ['commit_peak_mb', 'Commit peak (MiB)', 0, false]
   ];
   function verdictCell(c) {
     if (!c) return el('td', { class: 'muted', text: 'n/a' });
+    if (c.beyond_noise === null) return el('td', { class: 'muted', title: 'fewer than 2 valid runs on a side: no noise measured', text: 'no verdict (too few runs)' });
     if (!c.beyond_noise) return el('td', { class: 'muted', text: '≈ within noise' });
     const pct = c.delta_pct === null ? '' : (c.delta_pct > 0 ? '+' : '') + c.delta_pct.toFixed(1) + ' % ';
     return c.b_better
@@ -729,7 +751,7 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
     const common = {
       xDom: dom, yDom: [0, ytop], refs: FPS_REFS, thin: true,
       xFmt: function (v) { return v.toFixed(decimals(niceStep(dom[1] - dom[0], 8))) + ' s'; },
-      onZoom: function (d) { STATE.xDom = [Math.max(0, d[0]), Math.min(tmax, d[1])]; renderFrameTimes(); },
+      onZoom: function (d) { STATE.xDom = clampDom(d, tmax); renderFrameTimes(); },
       onReset: function () { STATE.xDom = null; renderFrameTimes(); }
     };
     if (STATE.mode === 'overlay' || list.length === 1) {
@@ -845,7 +867,7 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
         body.append(el('tr', { class: 'click', tabindex: 0, onclick: zoom, onkeydown: function (e) { if (e.key === 'Enter') zoom(); } },
           el('td', { text: sideName(q.g) }), el('td', { text: s.rank }), el('td', { text: s.t_s.toFixed(3) }), el('td', { text: s.dt_ms.toFixed(2) }),
           el('td', { text: s.local_median_ms.toFixed(2) }), el('td', { text: s.x.toFixed(1) }), el('td', { text: s.y.toFixed(1) }), el('td', { text: s.z.toFixed(1) }),
-          el('td', { class: 'l', text: s.streaming ? 'streaming wait' : (s.dt_ms > 250 ? 'compile-scale spike' : 'hitch') })));
+          el('td', { class: 'l', text: s.streaming ? 'streaming wait' : (s.dt_ms > HITCH_MS[2] ? 'compile-scale spike' : s.dt_ms > HITCH_MS[0] ? 'hitch' : 'spike') })));
       }
     }
     t.append(body);

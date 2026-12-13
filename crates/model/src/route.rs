@@ -66,16 +66,16 @@ impl FlightRoute {
                 s.parse::<f32>()
                     .ok()
                     .filter(|v| v.is_finite())
-                    .ok_or_else(|| format!("line {n}: invalid number `{s}`"))
+                    .ok_or_else(|| format!("line {n}: invalid number `{}`", shown(s)))
             };
             let f64v = |s: &str| -> Result<f64, String> {
                 s.parse::<f64>()
                     .ok()
                     .filter(|v| v.is_finite())
-                    .ok_or_else(|| format!("line {n}: invalid number `{s}`"))
+                    .ok_or_else(|| format!("line {n}: invalid number `{}`", shown(s)))
             };
             let boolv =
-                |s: &str| parse_bool(s).ok_or_else(|| format!("line {n}: invalid bool `{s}`"));
+                |s: &str| parse_bool(s).ok_or_else(|| format!("line {n}: invalid bool `{}`", shown(s)));
             match parts.as_slice() {
                 ["name", v] => {
                     if !valid_ident(v) {
@@ -87,7 +87,8 @@ impl FlightRoute {
                 ["mode", "camera"] => route.player_flight = false,
                 ["mode", other] => {
                     return Err(format!(
-                        "line {n}: mode `{other}` is not supported by BenchFlight.asi (use player_flight or camera)"
+                        "line {n}: mode `{}` is not supported by BenchFlight.asi (use player_flight or camera)",
+                        shown(other)
                     ));
                 }
                 ["warmup_s", v] => {
@@ -164,7 +165,14 @@ impl FlightRoute {
                 ]
                 | [key @ "capture_window_s", _, _] => route.ignored.push((*key).to_owned()),
                 ["hover", ..] => return Err(format!("line {n}: hover spots are not supported")),
-                _ => return Err(format!("line {n}: unrecognized directive `{line}`")),
+                // Only the first word: a file that is not a route never has
+                // a whole line of its echoed into the log.
+                _ => {
+                    return Err(format!(
+                        "line {n}: unrecognized directive `{}`",
+                        shown(parts.first().copied().unwrap_or_default())
+                    ));
+                }
             }
             if route.waypoints.len() > MAX_WAYPOINTS {
                 return Err(format!("more than {MAX_WAYPOINTS} waypoints"));
@@ -206,6 +214,20 @@ pub fn parse_hhmm(v: &str) -> Option<(u8, u8)> {
 
 pub fn valid_weather(v: &str) -> bool {
     (1..=63).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// A word of the route file as error messages show it: at most 24
+/// characters of `[A-Za-z0-9_.:+-]`, anything else as `?`.
+fn shown(s: &str) -> String {
+    let mut out: String = s
+        .chars()
+        .take(24)
+        .map(|c| if c.is_ascii_alphanumeric() || "_.:+-".contains(c) { c } else { '?' })
+        .collect();
+    if s.chars().count() > 24 {
+        out.push_str("...");
+    }
+    out
 }
 
 fn valid_ident(v: &str) -> bool {
@@ -490,6 +512,14 @@ mod tests {
         assert!(
             FlightRoute::parse("mode player_flight\nwarmup_s 0.5\nwp 0 0 0\nwp 9 9 9").is_err()
         );
+        // A file that is not a route: the error names the line and its
+        // first word (cut to 24 characters), never the rest of the line.
+        let foreign = FlightRoute::parse("password = hunter2 secret\n").unwrap_err();
+        assert_eq!(foreign, "line 1: unrecognized directive `password`");
+        let long = FlightRoute::parse("C:\\Users\\someone\\very\\long\\path 1\n").unwrap_err();
+        assert_eq!(long, "line 1: unrecognized directive `C:?Users?someone?very?lo...`");
+        let num = FlightRoute::parse(&format!("{base}fov token=abc/def\n")).unwrap_err();
+        assert_eq!(num, "line 3: invalid number `token?abc?def`");
         // BOM, CRLF and trailing comments are fine.
         let ok = FlightRoute::parse("\u{FEFF}wp 0 0 5 # a\r\nwp 100 0 5\r\nweather AM_CLEAR\r\n")
             .unwrap();

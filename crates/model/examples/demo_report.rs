@@ -109,6 +109,7 @@ fn run(side: &str, index: u32, prewarm: bool, p: &Profile, seed: u64) -> ReportR
     let route = FlightRoute::parse(route_text).expect("shipped route");
     let spline = ArcSpline::build(&route.waypoints).expect("route spline");
     let (samples, route_time_s) = frames(seed, p, &route, &spline);
+    let c = Config::default();
     let mut r = RunReport {
         run_index: index,
         is_warmup_run: prewarm,
@@ -116,19 +117,15 @@ fn run(side: &str, index: u32, prewarm: bool, p: &Profile, seed: u64) -> ReportR
         series_id: format!("20261213-120000Z_city_60s_{side}"),
         started_utc: "2026-12-13T12:00:00Z".into(),
         label: "synthetic-demo".into(),
+        // As the .asi writes it: the route file's members and the
+        // environment the INI and the route give.
         route: RouteInfo {
-            name: "city_60s".into(),
             file: "city_60s.flight".into(),
             sha256: sha256_hex(route_text.as_bytes()),
-            mode: "player_flight".into(),
-            warmup_s: 10.0,
-            duration_s: 60.0,
-            speed_kmh: 100.0,
-            length_m: spline.total_len(),
-            waypoints: 17,
-            time_of_day: Some((15, 0)),
-            weather: Some("am_clear".into()),
-            disable_dof: true,
+            time_of_day: c.time_of_day.resolve(route.time_of_day),
+            weather: c.weather.resolve(route.weather.clone()),
+            disable_dof: c.disable_dof.resolve(Some(route.disable_dof)).unwrap_or(false),
+            ..RouteInfo::of_route(&route, spline.total_len())
         },
         build: BuildInfo {
             title_build: "synthetic".into(),
@@ -155,6 +152,8 @@ fn run(side: &str, index: u32, prewarm: bool, p: &Profile, seed: u64) -> ReportR
             host_exe: format!("{side}.exe"),
         },
         valid: true,
+        // The prewarm run is the first flight of its process.
+        first_flight_in_process: prewarm,
         route_time_s,
         restore_error_m: Some(0.004),
         player_restored: Some(true),
@@ -166,7 +165,7 @@ fn run(side: &str, index: u32, prewarm: bool, p: &Profile, seed: u64) -> ReportR
         r.warmup.push(16.7, 0);
     }
     r.integrity.route_sha256 = r.route.sha256.clone();
-    let (csv, doc) = finish_run(&mut r, &samples, &Config::default()).expect("own CSV parses");
+    let (csv, doc) = finish_run(&mut r, &samples, &c).expect("own CSV parses");
     let rows = verify::parse_csv(&csv).expect("own CSV parses");
     let text = doc.to_string();
     let check = verify::verify_run(&RunInputs {

@@ -4,8 +4,9 @@
 //! writes the queue to `BenchFlight\BenchFlight.log`. No file I/O ever runs
 //! on a title thread, so logging cannot cause a measured hitch.
 //!
-//! Privacy: every line passes [`redact_user`], so a Windows profile path
-//! (`C:\Users\<name>\...`) never puts an account name into the log.
+//! Privacy: every line passes [`redact_user`], so an absolute path keeps
+//! only its last part: no folder of the machine and no account name of a
+//! profile path (`C:\Users\<name>\...`) gets into the log.
 
 use std::borrow::Cow;
 use std::fs::File;
@@ -15,15 +16,19 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 const MAX_QUEUED: usize = 20_000;
+/// A log larger than this when a session opens it is moved to
+/// `BenchFlight.log.1` (replacing the older one): the log keeps the last
+/// sessions without growing without end.
+pub const ROTATE_BYTES: u64 = 4 * 1024 * 1024;
 
 static QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static FILE: Mutex<Option<File>> = Mutex::new(None);
 static START: OnceLock<Instant> = OnceLock::new();
 
-/// Replaces the account folder of Windows profile paths with `<user>`
-/// (the same rule as the documents: [`benchflight_model::privacy`]).
+/// Replaces the folders of absolute paths with `<path>` (the same rule as
+/// the documents: [`benchflight_model::privacy::redact_paths`]).
 pub fn redact_user(s: &str) -> Cow<'_, str> {
-    benchflight_model::privacy::redact_user_paths(s)
+    benchflight_model::privacy::redact_paths(s)
 }
 
 fn line(level: &str, msg: &str) -> String {
@@ -74,13 +79,25 @@ pub fn install_panic_hook() {
 }
 
 /// Opens (appends to) the log file; queued lines are written on `flush`.
+/// A file over [`ROTATE_BYTES`] is moved aside first ([`rotate`]).
 pub fn open(path: &Path) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    rotate(path, ROTATE_BYTES);
     let f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
     *FILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
     Ok(())
+}
+
+/// Moves `path` to `<path>.1`, replacing an older one, when it is larger
+/// than `limit` bytes. Best effort: if the move fails, the log grows on.
+fn rotate(path: &Path, limit: u64) {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > limit) {
+        let mut older = path.as_os_str().to_owned();
+        older.push(".1");
+        let _ = std::fs::rename(path, older);
+    }
 }
 
 /// Worker thread only.
@@ -143,7 +160,7 @@ mod tests {
     #[test]
     fn log_lines_lose_the_account_name() {
         let l = super::line("INFO", r"loaded C:\Users\Alice\Games\GTA6\mods\BenchFlight.asi");
-        assert!(l.ends_with(r"INFO  loaded C:\Users\<user>\Games\GTA6\mods\BenchFlight.asi"), "{l}");
+        assert!(l.ends_with(r"INFO  loaded <path>\BenchFlight.asi"), "{l}");
         assert!(matches!(redact_user("plain line"), std::borrow::Cow::Borrowed(_)));
     }
 
@@ -156,7 +173,7 @@ mod tests {
         let _ = std::panic::take_hook();
         let q = super::QUEUE.lock().unwrap();
         let line = q.iter().rev().find(|l| l.contains("boom")).expect("panic logged");
-        assert!(line.contains("PANIC") && line.contains("boom C:\\Users\\<user>\\x 42"), "{line}");
+        assert!(line.contains("PANIC") && line.contains("boom <path>\\x 42"), "{line}");
         assert!(line.contains(" at log.rs:"), "{line}");
         assert!(!line.contains("crates") && !line.contains("Mallory"), "{line}");
     }
@@ -173,5 +190,28 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("before open 1") && text.contains("WARN  after open"), "{text}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_large_log_is_moved_aside_and_only_one_older_file_is_kept() {
+        let dir = std::env::temp_dir().join(format!("bf-log-rotate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("BenchFlight.log");
+        let older = dir.join("BenchFlight.log.1");
+        std::fs::write(&path, "0123456789").unwrap();
+        super::rotate(&path, 10);
+        assert!(path.exists() && !older.exists(), "at the limit the log stays");
+        std::fs::write(&path, "first session, 11+ bytes").unwrap();
+        super::rotate(&path, 10);
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_to_string(&older).unwrap(), "first session, 11+ bytes");
+        std::fs::write(&path, "second session, 11+ bytes").unwrap();
+        super::rotate(&path, 10);
+        assert_eq!(std::fs::read_to_string(&older).unwrap(), "second session, 11+ bytes");
+        super::rotate(&dir.join("missing.log"), 10);
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["BenchFlight.log.1"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(super::ROTATE_BYTES, 4 * 1024 * 1024, "README: larger than 4 MiB");
     }
 }

@@ -12,16 +12,21 @@
 pub mod analysis;
 pub mod background;
 pub mod config;
+pub mod folder;
 pub mod framegen;
 pub mod html;
 pub mod math;
 pub mod privacy;
+pub mod reasons;
 pub mod report;
 pub mod route;
 pub mod series;
 pub mod settings;
 pub mod stats;
 pub mod verify;
+
+#[cfg(test)]
+mod regression_tests;
 
 /// Mod version written into every result file.
 pub const MOD_VERSION: &str = env!("CARGO_PKG_VERSION");

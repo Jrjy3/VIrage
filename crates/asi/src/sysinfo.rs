@@ -1,25 +1,53 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! System information for the run document: OS and build, CPU, cores, RAM,
 //! every hardware GPU with its exact driver version. DXGI is loaded at run
-//! time (`dxgi.dll`, already loaded by any D3D12 title) and used through its
-//! documented COM vtables; nothing is hooked, no device is created.
+//! time from the Windows system folder (`dxgi.dll`, already loaded by any
+//! D3D12 title) and used through its documented COM vtables; nothing is
+//! hooked, no device is created.
 
 use std::ffi::c_void;
 
 use benchflight_model::report::{GpuInfo, SystemInfo};
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{
-    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleHandleExW, GetProcAddress, LoadLibraryW,
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleHandleExW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    LoadLibraryExW,
 };
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW,
     RegOpenKeyExW,
 };
-use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows_sys::Win32::System::SystemInformation::{GetSystemDirectoryW, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::GetActiveProcessorCount;
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// The full path of a DLL in the Windows system folder.
+pub fn system_dll_path(name: &str) -> Option<Vec<u16>> {
+    let mut buf = vec![0u16; 520];
+    // SAFETY: a buffer of the length passed.
+    let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 || n >= buf.len() {
+        return None;
+    }
+    buf.truncate(n);
+    buf.extend(format!("\\{name}").encode_utf16());
+    buf.push(0);
+    Some(buf)
+}
+
+/// Loads a DLL of Windows from the system folder by its full path (its own
+/// imports from there too). A file of the same name beside the title or on
+/// the search path is never loaded by BenchFlight; a copy of that name the
+/// title loaded from elsewhere is not used either. NULL if not loaded.
+pub fn system_library(name: &str) -> HMODULE {
+    let Some(path) = system_dll_path(name) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: a NUL-terminated absolute path; called on a worker thread.
+    unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) }
 }
 
 fn from_wide(buf: &[u16]) -> String {
@@ -213,7 +241,7 @@ impl DxgiModule {
 
 impl Drop for DxgiModule {
     fn drop(&mut self) {
-        // SAFETY: a reference taken by LoadLibraryW or GetModuleHandleExW.
+        // SAFETY: a reference taken by LoadLibraryExW or GetModuleHandleExW.
         unsafe { FreeLibrary(self.0) };
     }
 }
@@ -261,9 +289,7 @@ pub struct Dxgi {
 
 impl Dxgi {
     pub fn open() -> Option<Self> {
-        let name = wide("dxgi.dll");
-        // SAFETY: loading a system DLL from a worker thread (not DllMain).
-        let lib = unsafe { LoadLibraryW(name.as_ptr()) };
+        let lib = system_library("dxgi.dll");
         if lib.is_null() {
             return None;
         }

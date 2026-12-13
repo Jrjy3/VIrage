@@ -968,12 +968,17 @@ pub fn seal_of(doc: &Value) -> Option<&str> {
 pub const FAIR_MATCH: &str = "FAIR MATCH (Identical Settings)";
 pub const MISMATCH: &str = "SETTINGS MISMATCH";
 pub const UNKNOWN: &str = "SETTINGS UNKNOWN";
+/// One run, read at both edges of its measurement and unchanged: there is
+/// nothing to compare it with.
+pub const SINGLE: &str = "SINGLE RUN (nothing to compare)";
 
-/// What [`compare`] puts side by side for one run: `(key, value,
-/// compared)`; `compared = false` for [`NOT_FINGERPRINTED`] members.
-fn compare_items(doc: &Value) -> Result<Vec<(String, Value, bool)>, String> {
-    let st = doc.pointer("/settings/status").and_then(Value::as_str).unwrap_or("not recorded");
-    let snap = match doc.pointer("/settings/start") {
+/// What [`compare`] puts side by side for one edge (`start` or `end`) of
+/// one run's measurement: `(key, value, compared)`; `compared = false` for
+/// [`NOT_FINGERPRINTED`] members.
+fn compare_items(doc: &Value, edge: &str) -> Result<Vec<(String, Value, bool)>, String> {
+    let status = if edge == "start" { "status" } else { "end_status" };
+    let st = doc.pointer(&format!("/settings/{status}")).and_then(Value::as_str).unwrap_or("not recorded");
+    let snap = match doc.pointer(&format!("/settings/{edge}")) {
         Some(s) if st == "ok" && !s.is_null() => Snapshot::from_json(s)?,
         _ => return Err(st.to_owned()),
     };
@@ -1000,18 +1005,36 @@ fn compare_items(doc: &Value) -> Result<Vec<(String, Value, bool)>, String> {
 
 /// Compares the settings of run documents `(file, document)`: every
 /// fingerprinted member, the base profile, the applied output, render size
-/// and scaling mode, and the frame-generation state. `FAIR MATCH
-/// (Identical Settings)` when all are equal, `SETTINGS MISMATCH` with every
-/// differing item otherwise, `SETTINGS UNKNOWN` when a run has no settings
-/// (or there is no run). Differences of [`NOT_FINGERPRINTED`] members are
-/// listed under `not_compared`.
+/// and scaling mode, and the frame-generation state, each at the start and
+/// at the end of every measurement (a change during a run is a difference
+/// like one between runs; its end state is listed as `<file> (end)` in
+/// `compared`). `FAIR MATCH (Identical Settings)` when all are equal,
+/// `SETTINGS MISMATCH` with every differing item otherwise, `SETTINGS
+/// UNKNOWN` when a run's settings were not read at both edges (or there is
+/// no run), `SINGLE RUN` for one unchanged run. Differences of
+/// [`NOT_FINGERPRINTED`] members are listed under `not_compared`.
 pub fn compare(runs: &[(&str, &Value)]) -> Value {
     let mut unknown = Vec::new();
     let mut table: Vec<Vec<(String, Value, bool)>> = Vec::new();
+    let mut compared: Vec<String> = Vec::new();
     for (file, doc) in runs {
-        match compare_items(doc) {
-            Ok(items) => table.push(items),
-            Err(why) => unknown.push(format!("{file}: {why}")),
+        let start = match compare_items(doc, "start") {
+            Ok(items) => items,
+            Err(why) => {
+                unknown.push(format!("{file}: {why}"));
+                continue;
+            }
+        };
+        match compare_items(doc, "end") {
+            Ok(end) if end != start => {
+                table.extend([start, end]);
+                compared.extend([(*file).to_owned(), format!("{file} (end)")]);
+            }
+            Ok(_) => {
+                table.push(start);
+                compared.push((*file).to_owned());
+            }
+            Err(why) => unknown.push(format!("{file}: end of the measurement: {why}")),
         }
     }
     let mut differences = Vec::new();
@@ -1033,10 +1056,12 @@ pub fn compare(runs: &[(&str, &Value)]) -> Value {
     }
     let verdict = if !unknown.is_empty() || runs.is_empty() {
         UNKNOWN
-    } else if differences.is_empty() {
-        FAIR_MATCH
-    } else {
+    } else if !differences.is_empty() {
         MISMATCH
+    } else if table.len() == 1 {
+        SINGLE
+    } else {
+        FAIR_MATCH
     };
     let fingerprints: Vec<Value> = runs
         .iter()
@@ -1045,6 +1070,7 @@ pub fn compare(runs: &[(&str, &Value)]) -> Value {
     json!({
         "verdict": verdict,
         "runs": fingerprints,
+        "compared": compared,
         "differences": differences,
         "not_compared": not_compared,
         "unknown": unknown,
@@ -1442,8 +1468,9 @@ pub(crate) mod tests {
         assert_eq!(same["differences"], json!([]));
         assert!(compare_text(&same).starts_with("FAIR MATCH (Identical Settings) (2 runs)"));
 
+        // Another run with these settings from start to end.
         let mut other = compliant_record();
-        if let Ok(s) = other.start.as_mut() {
+        for s in [other.start.as_mut(), other.end.as_mut()].into_iter().flatten() {
             s.values[field_index("graphics.hairQuality").unwrap()] = json!("Low");
             s.values[field_index("graphics.gamma").unwrap()] = json!(60);
             s.render = [1280, 720];
@@ -1461,7 +1488,7 @@ pub(crate) mod tests {
 
         // Calibration alone does not break a fair match.
         let mut gamma = compliant_record();
-        if let Ok(s) = gamma.start.as_mut() {
+        for s in [gamma.start.as_mut(), gamma.end.as_mut()].into_iter().flatten() {
             s.values[field_index("graphics.gamma").unwrap()] = json!(60);
         }
         let g = compare(&pairs(&[&a, &run_doc("g.json", &gamma, off.clone())]));
@@ -1473,7 +1500,26 @@ pub(crate) mod tests {
         assert_eq!(u["verdict"], json!(UNKNOWN));
         assert_eq!(u["unknown"], json!(["u.json: unavailable: build check failed"]));
         assert_eq!(compare(&[])["verdict"], json!(UNKNOWN));
-        assert_eq!(compare(&pairs(&[&b]))["verdict"], json!(FAIR_MATCH), "one run matches itself");
+        assert_eq!(compare(&pairs(&[&b]))["verdict"], json!(SINGLE), "one run: nothing to compare");
+
+        // A change during a measurement is a difference (start against end),
+        // also for a single run; an end that was not read leaves it unknown.
+        let mut changed = compliant_record();
+        if let Ok(e) = changed.end.as_mut() {
+            e.values[field_index("graphics.hairQuality").unwrap()] = json!("Ultra");
+        }
+        let ch = run_doc("ch.json", &changed, FrameGenCheck::measured(3600, 1, 3600));
+        let mid = compare(&pairs(&[&a, &ch]));
+        assert_eq!(mid["verdict"], json!(MISMATCH));
+        assert_eq!(mid["compared"], json!(["a.json", "ch.json", "ch.json (end)"]));
+        assert_eq!(mid["differences"][0]["values"], json!(["High", "High", "Ultra"]));
+        assert_eq!(compare(&pairs(&[&ch]))["verdict"], json!(MISMATCH));
+        let mut no_end = compliant_record();
+        no_end.end = Err("unavailable: the end of the measurement was not seen".into());
+        let ne = run_doc("ne.json", &no_end, FrameGenCheck::measured(3600, 1, 3600));
+        let ne = compare(&pairs(&[&a, &ne]));
+        assert_eq!(ne["verdict"], json!(UNKNOWN));
+        assert_eq!(ne["unknown"], json!(["ne.json: end of the measurement: unavailable: the end of the measurement was not seen"]));
     }
 
     #[test]

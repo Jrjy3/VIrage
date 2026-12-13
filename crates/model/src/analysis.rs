@@ -94,6 +94,18 @@ pub fn early_compile_spikes(frames: &[FrameSample]) -> usize {
         .count()
 }
 
+/// The route time the engine counted over the measured frames: every frame
+/// outside a streaming wait advances the flight by its frame time. The
+/// same additions in the same order as the engine, so the sum is identical
+/// to the bit when the frame times come from the CSV (written to 0.0001 ms,
+/// the engine's own resolution).
+pub fn route_time_s(frames: &[FrameSample]) -> f64 {
+    frames
+        .iter()
+        .filter(|f| f.sys_pause & STREAMING_BIT == 0)
+        .fold(0.0, |t, f| t + f.dt_ms / 1000.0)
+}
+
 /// Streaming-pause episodes of the measured frames: runs of consecutive
 /// frames with the streaming bit, their frame count, summed frame time and
 /// the longest episode.

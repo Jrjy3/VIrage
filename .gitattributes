@@ -8,3 +8,8 @@
 # from every checkout (the INI keeps Windows line ends for Notepad).
 BenchFlight.ini text eol=crlf
 crates/model/assets/** text eol=lf
+
+# Copied into the release folder byte for byte (SHA256SUMS.txt): the same
+# bytes from every checkout.
+LICENSE text eol=lf
+*.md text eol=lf

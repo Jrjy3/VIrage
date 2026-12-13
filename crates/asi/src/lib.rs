@@ -118,7 +118,7 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _reserved:
         DLL_PROCESS_ATTACH => {
             // SAFETY: our own module handle.
             unsafe { DisableThreadLibraryCalls(module) };
-            PINNED.store(pin_module(), Ordering::SeqCst);
+            record_pin(&PINNED, pin_module());
             start_worker();
         }
         DLL_PROCESS_DETACH => {
@@ -134,8 +134,15 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _reserved:
 /// Entry point called by ASI loaders that support it (Ultimate ASI Loader).
 #[unsafe(no_mangle)]
 pub extern "C" fn InitializeASI() {
-    pin_module();
+    // A loader that calls only this entry point pins the module here.
+    record_pin(&PINNED, pin_module());
     start_worker();
+}
+
+/// Records a pin: once either entry point pinned the module it stays
+/// recorded (a later refusal does not unpin it).
+fn record_pin(flag: &AtomicBool, pinned: bool) {
+    flag.fetch_or(pinned, Ordering::SeqCst);
 }
 
 #[cfg(test)]
@@ -159,5 +166,19 @@ mod tests {
         assert!(!start_once(&flag, || false));
         assert!(!flag.load(Ordering::SeqCst));
         assert!(start_once(&flag, || true));
+    }
+
+    #[test]
+    fn a_pin_by_either_entry_point_is_recorded() {
+        let flag = AtomicBool::new(false);
+        record_pin(&flag, false);
+        assert!(!flag.load(Ordering::SeqCst));
+        // InitializeASI pinned it (DllMain's attempt failed, or never ran).
+        record_pin(&flag, true);
+        record_pin(&flag, false);
+        assert!(flag.load(Ordering::SeqCst));
+        // The real call pins the module holding this code (here the test
+        // executable, which stays loaded anyway).
+        assert!(pin_module());
     }
 }

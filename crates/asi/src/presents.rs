@@ -17,9 +17,17 @@
 //! (`EVENT_FILTER_TYPE_PID`), the callback drops any other process, and
 //! nothing but a time stamp and a swap-chain key is kept.
 //!
-//! Rights: starting an ETW session needs an administrator or a member of
-//! the "Performance Log Users" group (SID S-1-5-32-559). Without that the
+//! Rights: starting an ETW session needs a member of the "Performance Log
+//! Users" group (SID S-1-5-32-559; the advised way) or an administrator. Without that the
 //! check reports `unavailable` and a run cannot earn the validated seal.
+//!
+//! Session names: real-time session names are machine-wide, and a session
+//! is not tied to the process that started it (it outlives a crash). Each
+//! process therefore names its session `BenchFlight Present Counter <pid>`,
+//! so two game instances never stop each other's session, and before it
+//! starts one it stops only the BenchFlight sessions whose process no longer
+//! runs. The names of other software's sessions are compared with that
+//! prefix and dropped; none is kept or logged.
 //!
 //! Rejected alternative, measured on this machine (Windows 10 22H2, RTX
 //! 4080 + UHD 770): the kernel's per-process present statistics
@@ -36,7 +44,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CANCELLED, ERROR_SUCCESS, WIN32_ERROR,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CANCELLED, ERROR_INVALID_PARAMETER, ERROR_SUCCESS,
+    GetLastError, STILL_ACTIVE, WIN32_ERROR,
 };
 use windows_sys::Win32::System::Diagnostics::Etw::{
     CONTROLTRACE_HANDLE, CloseTrace, ControlTraceW, ENABLE_TRACE_PARAMETERS, ENABLE_TRACE_PARAMETERS_VERSION_2,
@@ -44,19 +53,25 @@ use windows_sys::Win32::System::Diagnostics::Etw::{
     EVENT_TRACE_CONTROL_FLUSH, EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_LOGFILEW,
     EVENT_TRACE_PROPERTIES,
     EVENT_TRACE_REAL_TIME_MODE, EnableTraceEx2, OpenTraceW, PROCESS_TRACE_MODE_EVENT_RECORD,
-    PROCESS_TRACE_MODE_RAW_TIMESTAMP, PROCESS_TRACE_MODE_REAL_TIME, PROCESSTRACE_HANDLE, ProcessTrace, StartTraceW,
-    WNODE_FLAG_TRACED_GUID,
+    PROCESS_TRACE_MODE_RAW_TIMESTAMP, PROCESS_TRACE_MODE_REAL_TIME, PROCESSTRACE_HANDLE, ProcessTrace, QueryAllTracesW,
+    StartTraceW, WNODE_FLAG_TRACED_GUID,
 };
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcessId, GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows_sys::core::GUID;
 
 /// `Microsoft-Windows-DXGI`.
 pub const DXGI_PROVIDER: GUID = GUID::from_u128(0xCA11C036_0102_4A2D_A6AD_F03CFED5D3C9);
 /// `Present_Start` and `PresentMultiplaneOverlay_Start`.
 pub const PRESENT_START_IDS: [u16; 2] = [42, 55];
-/// The session's name (one at a time on a machine; a leftover of a crashed
-/// process is stopped and replaced).
-pub const SESSION_NAME: &str = "BenchFlight Present Counter";
+/// Prefix of the session's name; the process ID follows after a space
+/// (`BenchFlight Present Counter 1234`).
+pub const SESSION_PREFIX: &str = "BenchFlight Present Counter";
+/// Sessions `QueryAllTracesW` reports at most (the system's logger limit).
+const MAX_SESSIONS: usize = 64;
+/// Room for a session or log file name in a query buffer (characters).
+const QUERY_NAME_CHARS: usize = 1024;
 /// Present events kept at most (about 25 min at 240 presents a second).
 const MAX_EVENTS: usize = 400_000;
 /// `INVALID_PROCESSTRACE_HANDLE`.
@@ -98,7 +113,7 @@ impl TraceError {
     pub fn status(&self) -> String {
         match self {
             TraceError::AccessDenied => {
-                "unavailable: access denied (an administrator or a member of Performance Log Users may start ETW sessions)"
+                "unavailable: access denied (add the account to the group Performance Log Users and sign in again, or run as administrator)"
                     .into()
             }
             TraceError::Failed(s) => format!("unavailable: {s}"),
@@ -131,6 +146,8 @@ impl WindowCount {
 
 /// A running ETW session counting this process's presents.
 pub struct PresentTrace {
+    /// The session's name ([`session_name`] of this process).
+    name: String,
     session: CONTROLTRACE_HANDLE,
     trace: PROCESSTRACE_HANDLE,
     collected: Arc<Collected>,
@@ -138,8 +155,6 @@ pub struct PresentTrace {
     /// `drop` after the consumer thread ended.
     context: *const Collected,
     thread: Option<JoinHandle<()>>,
-    /// Whether the provider honoured the PID filter (else the callback filters).
-    pub pid_filter: bool,
 }
 
 // SAFETY: the handles are process-wide ETW handles; `context` is only
@@ -182,7 +197,102 @@ impl Properties {
     }
 }
 
-/// Stops a session of that name (a leftover).
+/// The session name of the process `pid`.
+pub fn session_name(pid: u32) -> String {
+    format!("{SESSION_PREFIX} {pid}")
+}
+
+/// The process ID in a BenchFlight session name, `None` for any other name.
+pub fn session_pid(name: &str) -> Option<u32> {
+    let digits = name.strip_prefix(SESSION_PREFIX)?.strip_prefix(' ')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// Whether the process `pid` still runs. Only a definite "no such process"
+/// (or an exit code) counts as gone: a process this one may not open
+/// (another user's, protected) is taken as running.
+fn process_running(pid: u32) -> bool {
+    // SAFETY: plain call; the handle is closed below.
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if h.is_null() {
+        // SAFETY: plain call right after the failed one.
+        return unsafe { GetLastError() } != ERROR_INVALID_PARAMETER;
+    }
+    let mut code = 0u32;
+    // SAFETY: our handle and an out pointer.
+    let ok = unsafe { GetExitCodeProcess(h, &mut code) } != 0;
+    // SAFETY: our handle, closed once.
+    unsafe { CloseHandle(h) };
+    !ok || code == STILL_ACTIVE as u32
+}
+
+/// Names of the running ETW sessions (read, compared, dropped).
+fn session_names() -> Vec<String> {
+    let head = std::mem::size_of::<EVENT_TRACE_PROPERTIES>();
+    let bytes = head + 2 * QUERY_NAME_CHARS * 2;
+    let mut bufs: Vec<Vec<u64>> = (0..MAX_SESSIONS).map(|_| vec![0u64; bytes.div_ceil(8)]).collect();
+    let mut ptrs: Vec<*mut EVENT_TRACE_PROPERTIES> = bufs
+        .iter_mut()
+        .map(|b| {
+            let p = b.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>();
+            // SAFETY: each buffer holds `bytes` zeroed, 8-aligned bytes: the
+            // header and room for both names after it.
+            unsafe {
+                (*p).Wnode.BufferSize = bytes as u32;
+                (*p).LoggerNameOffset = head as u32;
+                (*p).LogFileNameOffset = (head + QUERY_NAME_CHARS * 2) as u32;
+            }
+            p
+        })
+        .collect();
+    let mut count = 0u32;
+    // SAFETY: MAX_SESSIONS valid property buffers with their sizes set.
+    let rc = unsafe { QueryAllTracesW(ptrs.as_mut_ptr(), MAX_SESSIONS as u32, &mut count) };
+    if rc != ERROR_SUCCESS && rc != windows_sys::Win32::Foundation::ERROR_MORE_DATA {
+        return Vec::new();
+    }
+    ptrs.iter()
+        .take((count as usize).min(MAX_SESSIONS))
+        .filter_map(|&p| {
+            // SAFETY: ETW filled the buffer; the name is NUL-terminated
+            // inside it (at most QUERY_NAME_CHARS characters).
+            unsafe {
+                let off = (*p).LoggerNameOffset as usize;
+                if off == 0 || off + 2 > bytes {
+                    return None;
+                }
+                let name = p.cast::<u8>().add(off).cast::<u16>();
+                let max = (bytes - off) / 2;
+                let len = (0..max).find(|&i| *name.add(i) == 0)?;
+                Some(String::from_utf16_lossy(std::slice::from_raw_parts(name, len)))
+            }
+        })
+        .collect()
+}
+
+/// Stops the BenchFlight sessions of processes that no longer run (a game
+/// that crashed or was killed during a run leaves its session behind; it
+/// would hold one of the system's loggers until a reboot). Sessions of
+/// running BenchFlight processes and every other session stay untouched.
+/// Returns how many were stopped.
+fn stop_stale_sessions(own_pid: u32) -> usize {
+    let mut stopped = 0;
+    for name in session_names() {
+        if let Some(pid) = session_pid(&name)
+            && pid != own_pid
+            && !process_running(pid)
+            && stop_by_name(&name) == ERROR_SUCCESS
+        {
+            stopped += 1;
+        }
+    }
+    stopped
+}
+
+/// Stops a session of that name.
 fn stop_by_name(name: &str) -> WIN32_ERROR {
     let mut props = Properties::new(name);
     let wname = wide(name);
@@ -191,8 +301,8 @@ fn stop_by_name(name: &str) -> WIN32_ERROR {
 }
 
 /// Stops our own session by its handle.
-fn stop_session(session: CONTROLTRACE_HANDLE) {
-    let mut props = Properties::new(SESSION_NAME);
+fn stop_session(session: CONTROLTRACE_HANDLE, name: &str) {
+    let mut props = Properties::new(name);
     // SAFETY: our session handle and a valid properties buffer.
     unsafe { ControlTraceW(session, std::ptr::null(), props.ptr(), EVENT_TRACE_CONTROL_STOP) };
 }
@@ -236,14 +346,22 @@ impl PresentTrace {
     pub fn start() -> Result<Self, TraceError> {
         // SAFETY: plain call.
         let pid = unsafe { GetCurrentProcessId() };
-        let wname = wide(SESSION_NAME);
-        let mut props = Properties::new(SESSION_NAME);
+        let stale = stop_stale_sessions(pid);
+        if stale > 0 {
+            crate::info!("etw: stopped {stale} session(s) left behind by ended BenchFlight processes");
+        }
+        let name = session_name(pid);
+        let wname = wide(&name);
+        let mut props = Properties::new(&name);
         let mut session = CONTROLTRACE_HANDLE { Value: 0 };
         // SAFETY: valid out pointer, name and properties.
         let mut rc = unsafe { StartTraceW(&mut session, wname.as_ptr(), props.ptr()) };
         if rc == ERROR_ALREADY_EXISTS {
-            stop_by_name(SESSION_NAME);
-            props = Properties::new(SESSION_NAME);
+            // This process's own name: a session an earlier run of this
+            // process did not stop, or one of an ended process whose ID
+            // was given to this one.
+            stop_by_name(&name);
+            props = Properties::new(&name);
             // SAFETY: as above.
             rc = unsafe { StartTraceW(&mut session, wname.as_ptr(), props.ptr()) };
         }
@@ -273,15 +391,14 @@ impl PresentTrace {
                 EnableTraceEx2(session, &DXGI_PROVIDER, EVENT_CONTROL_CODE_ENABLE_PROVIDER, 5, u64::MAX, 0, 0, params)
             }
         };
-        let mut pid_filter = true;
-        let mut rc = enable(&params);
+        // Never without the filter: an unfiltered session would trace the
+        // DXGI calls of every process on the machine.
+        let rc = enable(&params);
         if rc != ERROR_SUCCESS {
-            pid_filter = false;
-            rc = enable(std::ptr::null());
-        }
-        if rc != ERROR_SUCCESS {
-            stop_session(session);
-            return Err(TraceError::Failed(format!("EnableTraceEx2 error {rc}")));
+            stop_session(session, &name);
+            return Err(TraceError::Failed(format!(
+                "the DXGI provider refused the process filter (EnableTraceEx2 error {rc}); not traced"
+            )));
         }
 
         let collected = Arc::new(Collected {
@@ -292,7 +409,7 @@ impl PresentTrace {
             foreign: AtomicU64::new(0),
         });
         let context = Arc::into_raw(Arc::clone(&collected));
-        let mut logger = wide(SESSION_NAME);
+        let mut logger = wide(&name);
         // SAFETY: an all-zero EVENT_TRACE_LOGFILEW is valid.
         let mut log: EVENT_TRACE_LOGFILEW = unsafe { std::mem::zeroed() };
         log.LoggerName = logger.as_mut_ptr();
@@ -303,7 +420,7 @@ impl PresentTrace {
         // SAFETY: a valid log description; the name outlives the call.
         let trace = unsafe { OpenTraceW(&mut log) };
         if trace.Value == INVALID_TRACE {
-            stop_session(session);
+            stop_session(session, &name);
             // SAFETY: the context was never handed out.
             drop(unsafe { Arc::from_raw(context) });
             return Err(TraceError::Failed("OpenTraceW failed".into()));
@@ -320,13 +437,13 @@ impl PresentTrace {
             }
         });
         match thread {
-            Ok(t) => Ok(Self { session, trace, collected, context, thread: Some(t), pid_filter }),
+            Ok(t) => Ok(Self { name, session, trace, collected, context, thread: Some(t) }),
             Err(e) => {
                 // SAFETY: our handles; the consumer never ran, so the
                 // context was never used.
                 unsafe {
                     CloseTrace(trace);
-                    stop_session(session);
+                    stop_session(session, &name);
                     drop(Arc::from_raw(context));
                 }
                 Err(TraceError::Failed(format!("consumer thread: {e}")))
@@ -336,7 +453,7 @@ impl PresentTrace {
 
     /// Asks the session to hand over its buffers now.
     fn flush(&self) {
-        let mut props = Properties::new(SESSION_NAME);
+        let mut props = Properties::new(&self.name);
         // SAFETY: our session handle.
         unsafe { ControlTraceW(self.session, std::ptr::null(), props.ptr(), EVENT_TRACE_CONTROL_FLUSH) };
     }
@@ -344,7 +461,7 @@ impl PresentTrace {
     /// Events plus real-time buffers the session lost so far (`None` if the
     /// query failed, which is treated as a loss by the caller).
     fn lost(&self) -> Option<u64> {
-        let mut props = Properties::new(SESSION_NAME);
+        let mut props = Properties::new(&self.name);
         // SAFETY: our session handle and a properties buffer with room for
         // the name the query writes back.
         let rc = unsafe { ControlTraceW(self.session, std::ptr::null(), props.ptr(), EVENT_TRACE_CONTROL_QUERY) };
@@ -370,8 +487,9 @@ impl PresentTrace {
         }
     }
 
-    /// Events of other processes that reached the callback (0 with the PID
-    /// filter in place).
+    /// Events of other processes that reached the callback despite the
+    /// process filter (dropped at once; 0 expected). Logged after a run as
+    /// the proof that only this process was traced.
     pub fn foreign_events(&self) -> u64 {
         self.collected.foreign.load(Ordering::Relaxed)
     }
@@ -402,7 +520,7 @@ impl Drop for PresentTrace {
     fn drop(&mut self) {
         // Stopping the session ends ProcessTrace; the consumer thread is
         // joined before the context it uses is freed.
-        stop_session(self.session);
+        stop_session(self.session, &self.name);
         // SAFETY: our trace handle, closed once.
         unsafe { CloseTrace(self.trace) };
         if let Some(t) = self.thread.take() {
@@ -437,18 +555,62 @@ mod tests {
 
     #[test]
     fn session_properties_carry_the_name_after_the_header() {
-        let mut p = Properties::new(SESSION_NAME);
+        let own = session_name(4242);
+        let mut p = Properties::new(&own);
         let head = std::mem::size_of::<EVENT_TRACE_PROPERTIES>();
         // SAFETY: reading back the buffer just built.
         unsafe {
             let props = &*p.ptr();
             assert_eq!(props.LoggerNameOffset as usize, head);
-            assert_eq!(props.Wnode.BufferSize as usize, head + (SESSION_NAME.len() + 1) * 2);
+            assert_eq!(props.Wnode.BufferSize as usize, head + (own.len() + 1) * 2);
             assert_eq!(props.Wnode.ClientContext, 1, "QPC time stamps");
-            let name = std::slice::from_raw_parts(p.ptr().cast::<u8>().add(head).cast::<u16>(), SESSION_NAME.len());
-            assert_eq!(String::from_utf16(name).unwrap(), SESSION_NAME);
+            let name = std::slice::from_raw_parts(p.ptr().cast::<u8>().add(head).cast::<u16>(), own.len());
+            assert_eq!(String::from_utf16(name).unwrap(), own);
         }
         assert_eq!(p.buf.as_ptr() as usize % 8, 0);
+    }
+
+    #[test]
+    fn session_names_carry_the_process_id() {
+        assert_eq!(session_name(4242), "BenchFlight Present Counter 4242");
+        assert_eq!(session_pid("BenchFlight Present Counter 4242"), Some(4242));
+        // The name of the builds before per-process names, other software's
+        // sessions and look-alikes are never taken for a BenchFlight session.
+        for other in [
+            "BenchFlight Present Counter",
+            "BenchFlight Present Counter ",
+            "BenchFlight Present Counter 12a",
+            "BenchFlight Present Counter  12",
+            "BenchFlight Present Counter 99999999999",
+            "NT Kernel Logger",
+            "Circular Kernel Context Logger",
+        ] {
+            assert_eq!(session_pid(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn running_processes_are_told_from_ended_ones() {
+        // SAFETY: plain call.
+        let own = unsafe { GetCurrentProcessId() };
+        assert!(process_running(own));
+        // The System process exists on every machine (and refuses to be
+        // opened with these rights: a refusal counts as running).
+        assert!(process_running(4));
+        // Process IDs are multiples of 4: an odd one never exists.
+        assert!(!process_running(4_000_001));
+    }
+
+    #[test]
+    fn the_session_query_lists_running_sessions_without_keeping_any() {
+        // Every Windows machine runs some ETW sessions (e.g. the event log's);
+        // a refused query (no rights) gives an empty list, never an error.
+        let names = session_names();
+        println!("{} sessions visible", names.len());
+        assert!(names.iter().all(|n| !n.contains('\0')));
+        // Our own process has no session yet, so nothing of ours is stopped.
+        // SAFETY: plain call.
+        assert_eq!(stop_stale_sessions(unsafe { GetCurrentProcessId() }), 0);
     }
 
     fn qpc() -> i64 {
@@ -499,16 +661,16 @@ mod tests {
             let c = trace.count(start, end, Duration::from_secs(5));
             let est = benchflight_model::framegen::estimate(c.presented, frames).unwrap();
             println!(
-                "{label}: swap chain presented {presented_by_chain}, ETW counted {} ({} chains, all {}), ratio {:.3}, detected {} x{}; pid filter {}, foreign events {}",
+                "{label}: swap chain presented {presented_by_chain}, ETW counted {} ({} chains, all {}), ratio {:.3}, detected {} x{}; foreign events {}",
                 c.presented,
                 c.swap_chains,
                 c.all_swap_chains,
                 est.ratio,
                 est.detected,
                 est.multiplier,
-                trace.pid_filter,
                 trace.foreign_events()
             );
+            assert_eq!(trace.foreign_events(), 0, "only this process is traced");
             assert_eq!(c.presented, presented_by_chain, "{label}");
             assert_eq!(c.swap_chains, 1);
             assert_eq!((c.dropped, c.lost), (0, 0), "{label}");

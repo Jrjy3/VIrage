@@ -187,6 +187,7 @@ fn letter(g: usize) -> char {
 
 /// Display class of a settings verdict.
 fn verdict_class(verdict: &str) -> &'static str {
+    // SINGLE RUN and SETTINGS UNKNOWN are neither good nor bad.
     match verdict {
         settings::FAIR_MATCH => "good",
         settings::MISMATCH => "bad",
@@ -195,12 +196,13 @@ fn verdict_class(verdict: &str) -> &'static str {
 }
 
 /// The runs behind the aggregates of side `g` (the valid measured runs, as
-/// [`series::series_summary`] takes them), file names prefixed with the
-/// side letter.
+/// [`series::series_summary`] takes them, that did not fail the verifier),
+/// file names prefixed with the side letter.
 fn behind_aggregates<'a>(runs: &'a [ReportRun], group: &str, g: usize) -> Vec<(String, &'a Value)> {
     runs.iter()
         .filter(|r| {
             r.group == group
+                && r.verified != Some(false)
                 && r.doc.get("valid") == Some(&Value::Bool(true))
                 && r.doc.get("is_warmup_run") != Some(&Value::Bool(true))
         })
@@ -259,12 +261,19 @@ fn settings_vs_a(runs: &[ReportRun], groups: &[&str], b: usize) -> Value {
         }
         seen.join(" / ")
     };
+    // `values` follow the compared states (a run's start, and its end when
+    // it changed during the measurement): side A's first.
+    let states_a = cmp["compared"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c.as_str().is_some_and(|c| c.starts_with("A/")))
+        .count();
     let mut rows = Vec::new();
     for (key, compared) in [("differences", true), ("not_compared", false)] {
         for d in cmp[key].as_array().into_iter().flatten() {
-            // `values` follows the compared runs: side A first.
             let values = d["values"].as_array().map(Vec::as_slice).unwrap_or_default();
-            let (a, bv) = values.split_at(side_a.len().min(values.len()));
+            let (a, bv) = values.split_at(states_a.min(values.len()));
             rows.push(json!({ "setting": d["setting"], "a": distinct(a), "b": distinct(bv), "compared": compared }));
         }
     }
@@ -313,19 +322,31 @@ pub fn render(runs: &[ReportRun], generated_utc: &str) -> Result<String, String>
             groups.len()
         ));
     }
+    // A run that fails the verifier stays in the run table (marked FAIL) but
+    // is left out of every aggregate and comparison of its side.
     let summaries: Vec<Value> = groups
         .iter()
         .map(|g| {
-            let docs: Vec<(String, Value)> = runs
+            let side: Vec<&ReportRun> = runs.iter().filter(|r| r.group == *g).collect();
+            let measured = side
                 .iter()
-                .filter(|r| r.group == *g)
+                .filter(|r| r.doc.get("is_warmup_run") != Some(&Value::Bool(true)))
+                .count();
+            let docs: Vec<(String, Value)> = side
+                .iter()
+                .filter(|r| r.verified != Some(false))
                 .map(|r| (r.file.clone(), r.doc.clone()))
                 .collect();
-            let measured = docs
+            let mut sum = series::series_summary(&docs, u32::try_from(measured).unwrap_or(u32::MAX), Vec::new());
+            let failed: Vec<Value> = side
                 .iter()
-                .filter(|(_, d)| d.get("is_warmup_run") != Some(&Value::Bool(true)))
-                .count();
-            series::series_summary(&docs, u32::try_from(measured).unwrap_or(u32::MAX), Vec::new())
+                .filter(|r| r.verified == Some(false))
+                .map(|r| json!(format!("{} failed the verifier: left out of every aggregate and comparison", r.file)))
+                .collect();
+            if let Some(w) = sum["warnings"].as_array_mut() {
+                w.extend(failed);
+            }
+            sum
         })
         .collect();
     let groups_json: Vec<Value> = groups
@@ -358,6 +379,7 @@ pub fn render(runs: &[ReportRun], generated_utc: &str) -> Result<String, String>
     let data = json!({
         "version": crate::MOD_VERSION,
         "generated": generated_utc,
+        "hitch_ms": crate::stats::HITCH_THRESHOLDS_MS,
         "groups": groups_json,
         "runs": runs_json,
         "definitions": definitions,
@@ -624,6 +646,7 @@ mod tests {
         let rep = sample_report(1, 60.0, true);
         let frames = sample_frames(60.0, false);
         let mut rep2 = rep.clone();
+        crate::report::tests::fly(&mut rep2, &frames);
         let (csv, doc) = crate::report::finish_run(&mut rep2, &frames, &c).unwrap();
         let json = serde_json::to_string_pretty(&doc).unwrap();
         // The sample route hash names no file: the path check is skipped.

@@ -22,6 +22,7 @@
 use benchflight_model::analysis::{STREAMING_BIT, WarmupSummary};
 use benchflight_model::config::RunKind;
 use benchflight_model::math::Vec3;
+use benchflight_model::reasons;
 use benchflight_model::report::FrameSample;
 use benchflight_model::route::{ArcSpline, FlightRoute};
 
@@ -60,6 +61,11 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// An empty frame buffer with room for every frame the run may record.
+    pub fn frame_buffer(&self) -> Vec<FrameSample> {
+        Vec::with_capacity(self.max_frames)
+    }
+
     pub fn speed_mps(&self) -> f64 {
         self.route.speed_mps(self.spline.total_len())
     }
@@ -267,16 +273,19 @@ impl Engine {
         self.phase.unwrap_or(Phase::Idle)
     }
 
-    /// Starts a run (worker thread; allocates the frame buffer here, never
-    /// in the frame hook).
-    pub fn start(&mut self, plan: Plan) -> Result<Started, &'static str> {
+    /// Starts a run (worker thread, under the engine lock). The frame
+    /// buffer comes from [`Plan::frame_buffer`], allocated by the caller
+    /// before it took the lock, so neither the frame hook nor this call
+    /// allocates while the render thread may wait for the lock. The run
+    /// never records more frames than the buffer holds.
+    pub fn start_with_buffer(&mut self, mut plan: Plan, frames: Vec<FrameSample>) -> Result<Started, &'static str> {
         if self.phase().active() {
-            return Err("a run is already active");
+            return Err(reasons::RUN_ALREADY_ACTIVE);
         }
         if self.restore_pending.is_some() {
-            return Err("the previous run has not been restored yet");
+            return Err(reasons::PREVIOUS_RUN_NOT_RESTORED);
         }
-        let capacity = plan.max_frames;
+        plan.max_frames = plan.max_frames.min(frames.capacity());
         let run_id = self.run_id + 1;
         let previous_plan = self.plan.take();
         // `last_qpc` starts empty: the first warm-up frame is only the time
@@ -286,11 +295,18 @@ impl Engine {
             phase: Some(Phase::Warmup),
             run_id,
             cut_left: CUT_FRAMES,
-            frames: Vec::with_capacity(capacity),
+            frames,
             plan: Some(plan),
             ..Self::default()
         };
         Ok(Started { run_id, previous_plan })
+    }
+
+    /// [`Engine::start_with_buffer`] with a buffer allocated here (tests).
+    #[cfg(test)]
+    pub fn start(&mut self, plan: Plan) -> Result<Started, &'static str> {
+        let frames = plan.frame_buffer();
+        self.start_with_buffer(plan, frames)
     }
 
     /// Ends an active warm-up or measurement as invalid (player and
@@ -301,14 +317,19 @@ impl Engine {
         }
     }
 
+    /// Invalidates the warm-up or measurement in flight and starts the
+    /// restore. Once the measurement is complete (restore, release) nothing
+    /// that happens can touch a measured frame any more: the caller's note
+    /// records it, and the run keeps its result (as with `force_finish`).
     fn fail(&mut self, reason: &str) {
+        if !matches!(self.phase(), Phase::Warmup | Phase::Measuring) {
+            return;
+        }
         if self.invalid.is_none() {
             self.invalid = Some(reason.to_owned());
         }
-        if matches!(self.phase(), Phase::Warmup | Phase::Measuring) {
-            self.phase = Some(Phase::Restoring);
-            self.restore_wait_ms = 0.0;
-        }
+        self.phase = Some(Phase::Restoring);
+        self.restore_wait_ms = 0.0;
     }
 
     fn note(&mut self, n: String) {
@@ -352,7 +373,7 @@ impl Engine {
             Some(_) => {
                 self.last_qpc = Some(f.qpc);
                 self.note("engine frame clock went backwards".into());
-                self.fail("clock_anomaly");
+                self.fail(reasons::CLOCK_ANOMALY);
                 return self.last_out;
             }
             None => 0.0,
@@ -410,8 +431,15 @@ impl Engine {
         self.set_pose(pose);
         self.warmup.push(dt_ms, f.sys_pause);
         self.warm_total_ms += dt_ms;
-        if f.paused || f.sys_pause & SYS_PAUSE_HARD != 0 {
-            // Only unpaused time counts.
+        let stalled = dt_ms > MAX_FRAME_MS;
+        if stalled {
+            // Not a failure here (the warm-up exists to absorb the first
+            // loads), but no warm-up time either: one stalled frame must
+            // not stand in for `warmup_s` of rendered frames.
+            self.note(format!("engine stalled in the warm-up: one frame took {dt_ms:.0} ms; the warm-up started over"));
+        }
+        if f.paused || f.sys_pause & SYS_PAUSE_HARD != 0 || stalled {
+            // Only unpaused time of running frames counts.
             self.warm_t_ms = 0.0;
             self.warm_quiet_ms = 0.0;
         } else {
@@ -427,7 +455,7 @@ impl Engine {
                 "world did not settle: warm-up ran {:.1} s (paused, streaming or player not in place)",
                 self.warm_total_ms / 1000.0
             ));
-            self.fail("world_not_settled");
+            self.fail(reasons::WORLD_NOT_SETTLED);
             return self.hold();
         }
         let cut = self.cut_left > 0;
@@ -464,7 +492,7 @@ impl Engine {
         };
         if dt_ms > MAX_FRAME_MS {
             self.note(format!("engine stalled: one frame took {dt_ms:.0} ms"));
-            self.fail("engine_stall");
+            self.fail(reasons::ENGINE_STALL);
             return self.hold();
         }
         if f.paused || f.sys_pause & SYS_PAUSE_HARD != 0 {
@@ -473,14 +501,14 @@ impl Engine {
                 self.elapsed_ms / 1000.0,
                 f.sys_pause
             ));
-            self.fail("paused");
+            self.fail(reasons::PAUSED);
             return self.hold();
         }
         let streaming = f.sys_pause & STREAMING_BIT != 0;
         if streaming {
             if strict {
                 self.note(format!("streaming wait at {:.2} s (strict_sys_pause)", self.elapsed_ms / 1000.0));
-                self.fail("streaming_pause_strict");
+                self.fail(reasons::STREAMING_PAUSE_STRICT);
                 return self.hold();
             }
             if !self.in_stream {
@@ -493,7 +521,7 @@ impl Engine {
                     "streaming wait longer than {max_stream:.0} ms at {:.2} s",
                     self.elapsed_ms / 1000.0
                 ));
-                self.fail("streaming_pause_too_long");
+                self.fail(reasons::STREAMING_PAUSE_TOO_LONG);
                 return self.hold();
             }
         } else {
@@ -502,7 +530,7 @@ impl Engine {
         }
         if self.frames.len() >= max_frames {
             self.note(format!("frame buffer full ({max_frames} frames)"));
-            self.fail("frame_buffer_full");
+            self.fail(reasons::FRAME_BUFFER_FULL);
             return self.hold();
         }
         self.elapsed_ms += dt_ms;
@@ -559,7 +587,7 @@ impl Engine {
                 "player stopped following the camera ({} frames; expected {BEHIND_M} m behind, max {FOLLOW_MAX_DISTANCE_M} m)",
                 self.follow_bad
             ));
-            self.fail("player_follow_lost");
+            self.fail(reasons::PLAYER_FOLLOW_LOST);
         }
     }
 
@@ -607,12 +635,12 @@ impl Engine {
             None => {
                 self.restore_pending = Some(self.run_id);
                 if self.invalid.is_none() {
-                    self.invalid = Some("restore_not_confirmed".into());
+                    self.invalid = Some(reasons::RESTORE_NOT_CONFIRMED.into());
                 }
             }
             Some(r) => {
                 if flight && r.player != Some(true) && self.invalid.is_none() {
-                    self.invalid = Some("restore_failed".into());
+                    self.invalid = Some(reasons::RESTORE_FAILED.into());
                 }
                 if r.environment == Some(false) {
                     self.note("environment (time/weather/DoF) did not read back the saved values".into());
@@ -699,7 +727,18 @@ impl Engine {
             && matches!(self.phase(), Phase::Warmup | Phase::Measuring)
         {
             self.note(format!("player flight failed: {e}"));
-            self.fail("player_follow_failed");
+            self.fail(reasons::PLAYER_FOLLOW_FAILED);
+        }
+        // The environment is in place or failed for good: a weather the
+        // title does not know ends the run here, in the warm-up, instead of
+        // a measurement in the title's changing weather (the script side
+        // sent the note with the name).
+        if a.env_applied
+            && !a.weather_applied
+            && self.plan.as_ref().is_some_and(|p| p.env.weather.is_some())
+            && matches!(self.phase(), Phase::Warmup | Phase::Measuring)
+        {
+            self.fail(reasons::WEATHER_NOT_APPLIED);
         }
         self.ack = a;
     }
@@ -792,6 +831,29 @@ pub(crate) mod tests {
             }
             panic!("run did not finish; phase {:?}", self.engine.phase());
         }
+    }
+
+    #[test]
+    fn an_unknown_weather_ends_the_run_in_the_warm_up() {
+        let mut sim = Sim::new();
+        sim.frame(16.0, 0, false, 1);
+        let mut p = plan(SHIPPED_ROUTES[0].1);
+        p.env.weather = Some("clera".into());
+        sim.engine.start(p).unwrap();
+        let r = sim.run_to_end(1000.0 / 60.0, 2_000);
+        assert_eq!(r.invalid_reason.as_deref(), Some(reasons::WEATHER_NOT_APPLIED), "{:?}", r.notes);
+        assert!(r.frames.is_empty(), "never measured");
+        assert!(r.notes.iter().any(|n| n.contains("weather 'clera'") && n.contains("NOT locked")), "{:?}", r.notes);
+        // The environment and the player are restored as after any run.
+        assert_eq!(r.restore.map(|x| x.environment), Some(Some(true)), "{:?}", r.restore);
+        // A known weather still flies.
+        let mut sim = Sim::new();
+        sim.frame(16.0, 0, false, 1);
+        let mut p = plan(SHIPPED_ROUTES[0].1);
+        p.env.weather = Some("am_clear".into());
+        sim.engine.start(p).unwrap();
+        let r = sim.run_to_end(1000.0 / 60.0, 10_000);
+        assert!(r.valid() && r.weather_applied, "{:?} {:?}", r.invalid_reason, r.notes);
     }
 
     #[test]
@@ -981,6 +1043,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_stalled_frame_in_the_warm_up_starts_it_over() {
+        let mut sim = Sim::new();
+        let p = plan(SHIPPED_ROUTES[0].1);
+        sim.engine.start(p.clone()).unwrap();
+        for _ in 0..300 {
+            sim.frame(20.0, 0, false, 1);
+        }
+        assert!(sim.engine.status().warmup_t_s > 5.0);
+        // Twelve seconds in one frame: longer than the route's whole
+        // warm-up, yet it ends nothing and counts for nothing.
+        sim.frame(MAX_FRAME_MS + 2000.0, 0, false, 1);
+        assert_eq!(sim.engine.phase(), Phase::Warmup);
+        assert_eq!(sim.engine.status().warmup_t_s, 0.0);
+        let r = sim.run_to_end(20.0, 20_000);
+        assert!(r.valid(), "{:?} {:?}", r.invalid_reason, r.notes);
+        assert!(r.notes.iter().any(|n| n.starts_with("engine stalled in the warm-up: one frame took 12000 ms")), "{:?}", r.notes);
+        // 6 s (the first frame is only the time origin), the stall, then
+        // the whole warm-up again; had the stall counted, the measurement
+        // would have started right after it (17.98 s).
+        assert!(r.warmup.duration_ms >= 5980.0 + 12_000.0 + p.route.warmup_s * 1000.0, "{:?}", r.warmup);
+        // The same stall in the measurement ends the run.
+        let mut sim = Sim::new();
+        sim.engine.start(p).unwrap();
+        while sim.engine.phase() != Phase::Measuring {
+            sim.frame(20.0, 0, false, 1);
+        }
+        sim.frame(MAX_FRAME_MS + 2000.0, 0, false, 1);
+        let r = sim.run_to_end(20.0, 1_000);
+        assert_eq!(r.invalid_reason.as_deref(), Some(reasons::ENGINE_STALL));
+    }
+
+    #[test]
     fn watchdog_finish_keeps_the_restore_ordered_until_the_script_returns() {
         let mut sim = Sim::new();
         let p = plan(SHIPPED_ROUTES[0].1);
@@ -1057,6 +1151,29 @@ pub(crate) mod tests {
         let restore = r.restore.unwrap();
         assert_eq!(restore.player, None);
         assert_eq!(restore.error_m, Some(0.0), "player drift is still measured");
+    }
+
+    /// A frame stamp that steps back once the measurement is complete
+    /// (camera release after the restore) touches no measured frame: the run
+    /// keeps its result and only carries the note (found by the audit).
+    #[test]
+    fn a_clock_step_back_after_a_complete_measurement_keeps_the_run_valid() {
+        let mut sim = Sim::new();
+        sim.engine.start(plan(SHIPPED_ROUTES[0].1)).unwrap();
+        while sim.engine.phase() != Phase::Releasing {
+            sim.frame(1000.0 / 60.0, 0, false, 1);
+        }
+        let back = FrameInput {
+            qpc: sim.qpc - 1,
+            qpc_freq: FREQ,
+            sys_pause: 0,
+            paused: false,
+        };
+        sim.engine.on_frame(&back, &|| None);
+        let r = sim.run_to_end(1000.0 / 60.0, 100);
+        assert_eq!(r.frames.len(), 3600, "the measurement itself is complete");
+        assert!(r.valid(), "{:?} {:?}", r.invalid_reason, r.notes);
+        assert!(r.notes.iter().any(|n| n == "engine frame clock went backwards"), "{:?}", r.notes);
     }
 
     #[test]

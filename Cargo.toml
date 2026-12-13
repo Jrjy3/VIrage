@@ -13,7 +13,6 @@ publish = false
 
 [workspace.dependencies]
 benchflight-model = { path = "crates/model" }
-serde = { version = "1.0.219", features = ["derive"] }
 serde_json = { version = "1.0.140", features = ["float_roundtrip"] }
 sha2 = "0.10.9"
 windows-sys = "0.59"

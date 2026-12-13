@@ -12,20 +12,28 @@
 //! `series_summary.json/.txt` and `report.html` (every run read back from
 //! disk and checked by the verifier first). Files are written atomically
 //! (temp + rename).
+//!
+//! The log is `BenchFlight\BenchFlight.log` next to the `.asi`, one block
+//! per game session under a UTC header. It names files by their name or by
+//! their path below the mod folder, never by an absolute path, and names
+//! the host executable only after the build check passed. If that folder is
+//! not writable the session is not logged at all: BenchFlight writes nothing
+//! outside its own folder (the runner's series folder aside).
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use benchflight_model::background::BackgroundLoad;
 use benchflight_model::config::{Config, RunKind, SHIPPED_INI};
 use benchflight_model::framegen::FrameGenCheck;
+use benchflight_model::reasons;
 use benchflight_model::report::{
-    BuildInfo, Integrity, RouteInfo, RunReport, SystemInfo, Telemetry, finish_run, series_folder_name, sha256_hex,
-    utc_iso8601, validate_run,
+    BuildInfo, Integrity, RouteInfo, RunReport, SystemInfo, Telemetry, finish_run, series_folder_name,
+    series_id_of_folder, sha256_hex, utc_iso8601, utc_iso8601_ms, validate_run,
 };
 use benchflight_model::route::{ArcSpline, FlightRoute, MAX_ROUTE_BYTES, SHIPPED_ROUTES};
 use benchflight_model::settings::{PrewarmRef, Preset, SettingsRecord, Snapshot, snapshot_problems};
@@ -34,7 +42,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::background as bg;
-use crate::engine::{Engine, Phase, Plan, RunResult};
+use crate::engine::{Engine, Phase, Plan, RestoreAck, RunResult};
 use crate::envlock::EnvTarget;
 use crate::image::{self, BuildCheck, Process};
 use crate::presents::{PresentTrace, TraceError};
@@ -47,6 +55,9 @@ use crate::{error, info, log, warn};
 
 /// Set when the module is unloaded; every wait loop checks it.
 pub static STOP: AtomicBool = AtomicBool::new(false);
+/// Runs started in this game process (prewarm runs included): the first
+/// one meets the title's caches cold (`first_flight_in_process`).
+static FLIGHTS: AtomicU32 = AtomicU32::new(0);
 
 /// Exit codes of the harness (`exit_after_run`).
 pub const EXIT_OK: u32 = 0;
@@ -134,6 +145,20 @@ impl Paths {
     }
 }
 
+/// The file name of a path, for logs and messages (never the whole path).
+pub fn file_name_of(p: &Path) -> String {
+    p.file_name().map_or_else(|| "?".to_owned(), |n| n.to_string_lossy().into_owned())
+}
+
+/// A folder as the log names it: its path below the mod folder, or only
+/// its own name when it lies elsewhere (the runner's series folder).
+pub fn shown_dir(dir: &Path, root: &Path) -> String {
+    match dir.strip_prefix(root) {
+        Ok(rel) => rel.display().to_string(),
+        Err(_) => format!("...\\{}", file_name_of(dir)),
+    }
+}
+
 /// `BenchFlight.ini` (missing file: shipped defaults + a warning).
 pub fn load_config(ini: &Path, warnings: &mut Vec<String>) -> Config {
     match std::fs::read(ini) {
@@ -142,7 +167,8 @@ pub fn load_config(ini: &Path, warnings: &mut Vec<String>) -> Config {
             Config::parse(&text, warnings)
         }
         Err(_) => {
-            warnings.push(format!("{} not found: using the built-in defaults", ini.display()));
+            // The file name only: no absolute path in a log or a report.
+            warnings.push(format!("{} not found next to the .asi: using the built-in defaults", file_name_of(ini)));
             Config::parse(SHIPPED_INI, warnings)
         }
     }
@@ -161,16 +187,19 @@ pub struct LoadedRoute {
 
 pub fn load_route(root: &Path, config: &Config) -> Result<LoadedRoute, String> {
     let path = config.resolve(root, &config.route);
+    // Messages name the route as configured (a path below the mod folder),
+    // never the absolute path.
+    let shown = config.route.display();
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .ok_or_else(|| format!("route path has no file name: {}", path.display()))?;
+        .ok_or_else(|| format!("route path has no file name: {shown}"))?;
     let (bytes, note) = match std::fs::metadata(&path) {
         Ok(m) if m.len() > MAX_ROUTE_BYTES => {
-            return Err(format!("route file {} is larger than {MAX_ROUTE_BYTES} bytes", path.display()));
+            return Err(format!("route file {shown} is larger than {MAX_ROUTE_BYTES} bytes"));
         }
         Ok(_) => (
-            std::fs::read(&path).map_err(|e| format!("cannot read route {}: {e}", path.display()))?,
+            std::fs::read(&path).map_err(|e| format!("cannot read route {shown}: {e}"))?,
             None,
         ),
         Err(_) => match SHIPPED_ROUTES.iter().find(|(n, _)| n.eq_ignore_ascii_case(&file_name)) {
@@ -180,7 +209,7 @@ pub fn load_route(root: &Path, config: &Config) -> Result<LoadedRoute, String> {
                 text.as_bytes().to_vec(),
                 Some(format!("route file {file_name} not found on disk: flew the identical built-in copy")),
             ),
-            None => return Err(format!("route file not found: {}", path.display())),
+            None => return Err(format!("route file not found: {shown}")),
         },
     };
     let text = std::str::from_utf8(&bytes).map_err(|_| format!("route {file_name} is not UTF-8"))?;
@@ -242,6 +271,56 @@ pub fn now_utc() -> String {
     utc_iso8601(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()))
 }
 
+/// Milliseconds since the Unix epoch (0 if the clock is before it).
+pub fn unix_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The current UTC time with milliseconds.
+pub fn now_utc_ms() -> String {
+    utc_iso8601_ms(unix_ms())
+}
+
+/// UTC wall time (with milliseconds) of the QPC stamp `start`, from a QPC /
+/// system-time pair taken now (`now_qpc`, `now_ms`): the wall time `start`
+/// lies in the past by the QPC difference (whole milliseconds, rounded
+/// down).
+pub fn utc_of_qpc(start: u64, now_qpc: u64, freq: u64, now_ms: u64) -> Option<String> {
+    if freq == 0 || start > now_qpc {
+        return None;
+    }
+    let ago_ms = u64::try_from(u128::from(now_qpc - start) * 1000 / u128::from(freq)).ok()?;
+    Some(utc_iso8601_ms(now_ms.checked_sub(ago_ms)?))
+}
+
+/// A new series folder below `out`: `<id>`, or `<id>-2`, `<id>-3`, ... when
+/// a series of the same second already took the name, so two series never
+/// share a folder. Returns the folder's name (the series ID) and path.
+pub fn new_series_folder(out: &Path, id: &str) -> std::io::Result<(String, PathBuf)> {
+    std::fs::create_dir_all(out)?;
+    for n in 1..=99u32 {
+        let name = if n == 1 { id.to_owned() } else { format!("{id}-{n}") };
+        let dir = out.join(&name);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok((name, dir)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "99 series folders of the same second exist already",
+    ))
+}
+
+/// The run documents of a series folder, `prewarm.json` first and then
+/// `run_NN.json` by number, and a note for every run file that is not
+/// readable JSON (left out). The runner's fresh-process mode builds the
+/// series summary from them: the runs of every process of the series.
+pub fn folder_docs(dir: &Path) -> (Vec<(String, Value)>, Vec<String>) {
+    benchflight_model::folder::run_documents(dir)
+}
+
 /// Immutable per-session data.
 pub struct Context {
     pub config: Config,
@@ -269,6 +348,10 @@ pub struct Extras {
     /// The title's settings at the start and the end of the measurement,
     /// and the prewarm run this run follows.
     pub settings: SettingsRecord,
+    /// No run was started in this game process before this one.
+    pub first_flight_in_process: bool,
+    /// UTC wall time of the measurement's time origin.
+    pub measurement_start_utc: Option<String>,
 }
 
 impl Context {
@@ -286,21 +369,13 @@ impl Context {
     }
 
     fn route_info(&self, weather_applied: bool) -> RouteInfo {
-        let r = &self.route.route;
-        let len = self.route.spline.total_len();
         RouteInfo {
-            name: r.name.clone(),
             file: self.route.file_name.clone(),
             sha256: self.route.sha256.clone(),
-            mode: if r.player_flight { "player_flight" } else { "camera" }.to_owned(),
-            warmup_s: r.warmup_s,
-            duration_s: r.duration_s,
-            speed_kmh: r.speed_mps(len) * 3.6,
-            length_m: len,
-            waypoints: r.waypoints.len(),
             time_of_day: self.env.time,
             weather: self.env.weather.clone().filter(|_| weather_applied),
             disable_dof: self.env.disable_dof,
+            ..RouteInfo::of_route(&self.route.route, self.route.spline.total_len())
         }
     }
 
@@ -313,7 +388,9 @@ impl Context {
         RunReport {
             run_index: result.kind.index(),
             is_warmup_run: result.kind == RunKind::Prewarm,
-            runs_planned: self.config.measured_runs,
+            // The whole series' measured runs, also when the runner flies
+            // them in several processes.
+            runs_planned: self.config.series_runs.unwrap_or(self.config.measured_runs),
             series_id: series_id.to_owned(),
             started_utc: started_utc.to_owned(),
             label: self.config.label.clone(),
@@ -332,6 +409,8 @@ impl Context {
             frame_generation: extras.frame_generation,
             background: extras.background,
             settings: extras.settings,
+            first_flight_in_process: extras.first_flight_in_process,
+            measurement_start_utc: extras.measurement_start_utc,
             notes,
             integrity: Integrity {
                 mod_sha256: self.mod_sha256.clone(),
@@ -356,7 +435,7 @@ impl Context {
         let stem = result.kind.stem();
         let mut report = self.report(result, extras, series_id, started_utc);
         let (csv, mut doc) = finish_run(&mut report, &result.frames, &self.config)?;
-        let io = |e: std::io::Error| format!("cannot write {stem} files in {}: {e}", dir.display());
+        let io = |e: std::io::Error| format!("cannot write the {stem} files: {e}");
         write_atomic(&dir.join(format!("{stem}.csv")), csv.as_bytes()).map_err(io)?;
         if let Err(problems) = validate_run(&doc) {
             // Notes are outside the report hash: the document stays verifiable.
@@ -472,22 +551,16 @@ fn exit_process(code: u32) -> ! {
 pub fn run() {
     log::install_panic_hook();
     let paths = Paths::detect();
-    let log_ok = log::open(&paths.log).is_ok();
-    info!(
-        "BenchFlight {MOD_VERSION} (GPL-3.0-or-later) loaded from {} into {}",
-        paths.module.display(),
-        paths.host_exe.display()
-    );
+    // No fallback elsewhere: with its folder not writable the session is
+    // not logged (BenchFlight writes nothing outside its own folder).
+    let _ = log::open(&paths.log);
+    info!("==================== session {} ====================", now_utc_ms());
+    info!("BenchFlight {MOD_VERSION} (GPL-3.0-or-later) loaded as {}", file_name_of(&paths.module));
     let mut warnings = Vec::new();
     let mut config = load_config(&paths.ini, &mut warnings);
     config.apply_env(|k| std::env::var(k).ok(), &mut warnings);
     for w in &warnings {
         warn!("{w}");
-    }
-    if !log_ok {
-        // Nothing else can report this: try the system temp folder.
-        let _ = log::open(&std::env::temp_dir().join("BenchFlight.log"));
-        warn!("cannot write {}: logging to the temp folder", paths.log.display());
     }
     log::flush();
     // Only a harness run ends the process: an interactive session with a
@@ -519,16 +592,16 @@ fn setup(paths: Paths, config: Config, warnings: Vec<String>) -> Result<(Context
     }
     let env = effective_env(&config, &route.route);
     info!(
-        "route {} ({}, {:.0} m, {:.1} km/h, {} s, warm-up {} s), time {:?}, weather {:?}, dof off {}",
+        "route {} ({}, {:.0} m, {:.1} km/h, {} s, warm-up {} s), time {}, weather {}, depth of field {}",
         route.route.name,
-        route.file_name,
+        config.route.display(),
         route.spline.total_len(),
         route.route.speed_mps(route.spline.total_len()) * 3.6,
         route.route.duration_s,
         route.route.warmup_s,
-        env.time,
-        env.weather,
-        env.disable_dof
+        env.time.map_or_else(|| "as the title has it".to_owned(), |(h, m)| format!("{h:02}:{m:02}")),
+        env.weather.as_deref().unwrap_or("as the title has it"),
+        if env.disable_dof { "off" } else { "as the title has it" }
     );
     let dxgi = Dxgi::open();
     let host_name = paths
@@ -538,7 +611,7 @@ fn setup(paths: Paths, config: Config, warnings: Vec<String>) -> Result<(Context
         .unwrap_or_default();
     let system = sysinfo::collect(dxgi.as_ref(), &host_name);
     info!(
-        "system: {} {} | {} ({} threads) | {} MB | {}",
+        "system: {} {} | {} ({} threads) | {} MiB | {}",
         system.os,
         system.os_build,
         system.cpu,
@@ -553,7 +626,7 @@ fn setup(paths: Paths, config: Config, warnings: Vec<String>) -> Result<(Context
     );
     let mod_sha256 = file_sha256(&paths.module).unwrap_or_default();
     let port_sha256 = file_sha256(&paths.host_exe).unwrap_or_default();
-    info!("sha256: mod {mod_sha256}, host {port_sha256}");
+    info!("sha256 of {}: {mod_sha256}", file_name_of(&paths.module));
     log::flush();
 
     let module_handle = || {
@@ -585,6 +658,8 @@ fn setup(paths: Paths, config: Config, warnings: Vec<String>) -> Result<(Context
     if !check.verified() {
         return Err(format!("build check failed: {}", check.problems().join("; ")));
     }
+    // Named only now: a process that is not the title is never named.
+    info!("host {host_name}, sha256 {port_sha256}");
     let settings = Reader::new(&check);
     match &settings {
         Ok(_) => info!("settings reader on: all {} settings sites match", title::settings::SITES.len()),
@@ -652,10 +727,18 @@ fn main_loop(ctx: &Context, rt: &'static Runtime) {
             "harness mode: waiting for a live world, then {} s settle time",
             c.auto_start_delay_s
         );
+        // No limit of its own: the outer harness's timeout ends a session
+        // whose world never comes up; the log says how long it waited.
         let mut live_since: Option<Instant> = None;
+        let waiting = Instant::now();
+        let mut next_note = 60u64;
         loop {
             if STOP.load(Ordering::Relaxed) {
                 return;
+            }
+            if waiting.elapsed().as_secs() >= next_note {
+                info!("harness mode: still waiting for a live world ({next_note} s)");
+                next_note += 60;
             }
             log::flush();
             if rt.title.live().world_live() {
@@ -708,7 +791,7 @@ pub(crate) fn runtime_fault(rt: &Runtime) -> Option<&'static str> {
 }
 
 /// Skip reasons after which the rest of a series cannot succeed.
-const FATAL_SKIPS: [&str; 2] = ["internal_error", "previous_run_not_restored"];
+const FATAL_SKIPS: [&str; 2] = [reasons::INTERNAL_ERROR, reasons::PREVIOUS_RUN_NOT_RESTORED];
 
 /// A finished run with everything measured beside it.
 struct Flight {
@@ -723,27 +806,43 @@ enum Flown {
     Skipped(String),
 }
 
-/// Flies the run plan; `true` if every measured run is valid.
+/// Flies the run plan; `true` if every measured run is valid and every file
+/// of the series was written (a process that flies only the prewarm run of
+/// the runner's fresh-process mode: if that run is valid).
 fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut Hotkey) -> bool {
     let c = &ctx.config;
     let started = now_utc();
-    let series_id = series_folder_name(&started, &ctx.route.route.name, &c.label);
-    let dir = c.series_dir.clone().unwrap_or_else(|| {
-        c.resolve(&ctx.paths.root, &c.output_dir).join(&series_id)
-    });
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        error!("cannot create {}: {e}", dir.display());
-        beep(c.beep, BEEP_FAIL);
-        return false;
+    let folder = match &c.series_dir {
+        // The runner's fresh-process mode: the processes of one series share
+        // the folder the runner named.
+        Some(d) => std::fs::create_dir_all(d).map(|()| (series_id_of_folder(d), d.clone())),
+        None => new_series_folder(
+            &c.resolve(&ctx.paths.root, &c.output_dir),
+            &series_folder_name(&started, &ctx.route.route.name, &c.label),
+        ),
+    };
+    let (series_id, dir) = match folder {
+        Ok(f) => f,
+        Err(e) => {
+            error!("cannot create the series folder: {e}");
+            beep(c.beep, BEEP_FAIL);
+            return false;
+        }
+    };
+    // Every file of the series must be written for the series to pass.
+    let mut files_ok = true;
+    if let Err(e) = write_atomic(&dir.join(&ctx.route.file_name), &ctx.route.bytes) {
+        error!("cannot copy the route file into the series folder: {e}");
+        files_ok = false;
     }
-    let _ = write_atomic(&dir.join(&ctx.route.file_name), &ctx.route.bytes);
     let plan = c.run_plan();
+    let measures = plan.iter().any(|k| *k != RunKind::Prewarm);
     info!(
         "series {series_id}: {} run(s) ({} prewarm + {} measured) into {}",
         plan.len(),
         c.warmup_runs_effective(),
         c.measured_runs,
-        dir.display()
+        shown_dir(&dir, &ctx.paths.root)
     );
     // The prewarm run the measured runs follow: this session's, or in the
     // runner's fresh-process mode the prewarm.json already in the folder.
@@ -778,9 +877,9 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut Hotkey) -> bool 
         };
         let result = &flight.result;
         let reason = result.invalid_reason.clone();
-        let user_abort = reason.as_deref() == Some("user_abort");
+        let user_abort = reason.as_deref() == Some(reasons::USER_ABORT);
         let fatal = reason.as_deref().is_some_and(|r| FATAL_SKIPS.contains(&r));
-        if kind != RunKind::Prewarm {
+        if decides_outcome(kind, measures) {
             all_valid &= result.valid();
         }
         let mut extras = flight.extras;
@@ -808,8 +907,14 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut Hotkey) -> bool 
             }
             Err(e) => {
                 error!("{e}");
-                all_valid = false;
+                files_ok = false;
             }
+        }
+        if let Some(r) = &result.restore {
+            info!("{}: {}", kind.stem(), restore_text(r));
+        }
+        for n in &result.notes {
+            info!("{}: note: {n}", kind.stem());
         }
         log::flush();
         // A press while the files were written counts too.
@@ -824,24 +929,79 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut Hotkey) -> bool 
             break;
         }
     }
-    if c.series_dir.is_none() && !docs.is_empty() {
-        let mut notes = Vec::new();
-        if cancelled {
-            notes.push("series cancelled before all planned runs were flown".to_owned());
-        }
-        match write_series(&dir, &docs, c.measured_runs, notes) {
-            Ok(sum) => info!("series summary written: {}", series::series_txt(&sum).lines().next().unwrap_or("")),
-            Err(e) => error!("{e}"),
-        }
-        let group = if c.label.is_empty() { series_id.as_str() } else { c.label.as_str() };
-        match write_report(&dir, &docs, group, &ctx.route.file_name) {
-            Ok(n) => info!("report.html written: {n} of {} run(s) pass the verifier", docs.len()),
-            Err(e) => error!("report.html not written: {e}"),
-        }
+    files_ok &= write_series_files(ctx, &dir, &series_id, docs, cancelled);
+    let ok = all_valid && files_ok && !cancelled;
+    if !files_ok {
+        error!("a file of the series was not written: the series does not pass");
     }
-    let ok = all_valid && !cancelled;
     beep(c.beep, if ok { BEEP_OK } else { BEEP_FAIL });
     log::flush();
+    ok
+}
+
+/// Whether a run's validity decides the series' outcome (and the exit
+/// code): every measured run, and the prewarm run of a process that flies
+/// nothing else (the runner's fresh-process mode).
+fn decides_outcome(kind: RunKind, plan_measures: bool) -> bool {
+    kind != RunKind::Prewarm || !plan_measures
+}
+
+/// `player back (0.00 m from where it stood), environment restored`, ...
+fn restore_text(r: &RestoreAck) -> String {
+    let player = match (r.player, r.error_m) {
+        (None, _) => "player not moved".to_owned(),
+        (Some(true), Some(e)) => format!("player back ({e:.2} m from where it stood)"),
+        (Some(true), None) => "player back".to_owned(),
+        (Some(false), _) => "player NOT restored".to_owned(),
+    };
+    let env = match r.environment {
+        None => "environment not changed",
+        Some(true) => "environment restored",
+        Some(false) => "environment did NOT read back the saved values",
+    };
+    format!("{player}, {env}")
+}
+
+/// `series_summary.json/.txt` and `report.html` of a series folder: over
+/// this session's runs, or in the runner's fresh-process mode over every
+/// run file in the folder (the runs of the earlier processes included, so
+/// the last process leaves the summary of the whole series). `false` if a
+/// file could not be written.
+fn write_series_files(ctx: &Context, dir: &Path, series_id: &str, own: Vec<(String, Value)>, cancelled: bool) -> bool {
+    let c = &ctx.config;
+    let mut notes = Vec::new();
+    let docs = if c.series_dir.is_some() {
+        let (docs, problems) = folder_docs(dir);
+        for p in &problems {
+            warn!("{p}");
+        }
+        notes.extend(problems);
+        docs
+    } else {
+        own
+    };
+    if docs.is_empty() {
+        return true;
+    }
+    if cancelled {
+        notes.push("series cancelled before all planned runs were flown".to_owned());
+    }
+    let mut ok = true;
+    match write_series(dir, &docs, c.series_runs.unwrap_or(c.measured_runs), notes) {
+        Ok(sum) => info!("series summary written: {}", series::series_txt(&sum).lines().next().unwrap_or("")),
+        Err(e) => {
+            error!("{e}");
+            ok = false;
+        }
+    }
+    let group = if c.label.is_empty() { series_id } else { c.label.as_str() };
+    match write_report(dir, &docs, group, &ctx.route.file_name) {
+        Ok(n) => info!("report.html written: {n} of {} run(s) pass the verifier", docs.len()),
+        Err(e) => {
+            error!("report.html not written: {e}");
+            ok = false;
+        }
+    }
     ok
 }
 
@@ -1000,6 +1160,10 @@ fn frame_generation_check(trace: &Result<PresentTrace, TraceError>, result: &Run
         return FrameGenCheck::unavailable("no measured window");
     };
     let c = trace.count(start as i64, end as i64, PRESENT_COUNT_WAIT);
+    let foreign = trace.foreign_events();
+    if foreign > 0 {
+        warn!("frame-generation check: {foreign} events of other processes passed the process filter (dropped unread)");
+    }
     if c.lost == u64::MAX {
         return FrameGenCheck::unavailable("the ETW session could not be queried for lost events");
     }
@@ -1020,32 +1184,42 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, hotkey: &mut Hotkey, 
     let c = &ctx.config;
     if let Some(why) = runtime_fault(rt) {
         error!("{}: not flown: {why}", kind.stem());
-        return Flown::Skipped("internal_error".into());
+        return Flown::Skipped(reasons::INTERNAL_ERROR.into());
     }
     // A restore left over from a watchdog-ended run must happen first.
     let t0 = Instant::now();
+    let late = rt.status().restore_pending;
+    if late {
+        info!("{}: waiting for the restore of the previous run", kind.stem());
+    }
     while rt.status().restore_pending {
         if STOP.load(Ordering::Relaxed) {
-            return Flown::Skipped("unloaded".into());
+            return Flown::Skipped(reasons::UNLOADED.into());
         }
         if t0.elapsed().as_secs_f64() > WORLD_WAIT_S {
-            return Flown::Skipped("previous_run_not_restored".into());
+            return Flown::Skipped(reasons::PREVIOUS_RUN_NOT_RESTORED.into());
         }
         if hotkey.pressed() {
             *cancel = true;
-            return Flown::Skipped("user_abort".into());
+            return Flown::Skipped(reasons::USER_ABORT.into());
         }
         log::flush();
         sleep(Duration::from_millis(100));
     }
+    if late {
+        match rt.with_engine(|e| e.late_restore()) {
+            Some(r) => info!("restore of the previous run, done late: {}", restore_text(&r)),
+            None => warn!("the late restore of the previous run gave no result"),
+        }
+    }
     let t0 = Instant::now();
     while !rt.title.live().world_live() {
         if t0.elapsed().as_secs_f64() > WORLD_WAIT_S || STOP.load(Ordering::Relaxed) {
-            return Flown::Skipped("world_not_live".into());
+            return Flown::Skipped(reasons::WORLD_NOT_LIVE.into());
         }
         if hotkey.pressed() {
             *cancel = true;
-            return Flown::Skipped("user_abort".into());
+            return Flown::Skipped(reasons::USER_ABORT.into());
         }
         log::flush();
         sleep(Duration::from_millis(100));
@@ -1063,14 +1237,21 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, hotkey: &mut Hotkey, 
     background.prime();
     if !pause_between(BASELINE.as_secs_f64(), hotkey) {
         if STOP.load(Ordering::Relaxed) {
-            return Flown::Skipped("unloaded".into());
+            return Flown::Skipped(reasons::UNLOADED.into());
         }
         *cancel = true;
-        return Flown::Skipped("user_abort".into());
+        return Flown::Skipped(reasons::USER_ABORT.into());
     }
     background.set_baseline();
     let before = background.baseline_verdict();
-    info!("background before {}: {before}", kind.stem());
+    if before == benchflight_model::background::CLEAN {
+        info!("background before {}: {before}", kind.stem());
+    } else {
+        warn!(
+            "background before {}: {before} (the run is flown anyway; its report gives the load)",
+            kind.stem()
+        );
+    }
     match read_settings(&ctx.settings, &Process) {
         Ok(s) => {
             info!("settings before {}: {}", kind.stem(), s.label("FG:?"));
@@ -1084,7 +1265,9 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, hotkey: &mut Hotkey, 
         Err(e) => warn!("settings before {}: not read ({e})", kind.stem()),
     }
 
-    let started = rt.with_engine(|e| e.start(plan));
+    // The frame buffer is allocated here, before the engine lock is taken.
+    let frames = plan.frame_buffer();
+    let started = rt.with_engine(|e| e.start_with_buffer(plan, frames));
     let run_id = match started {
         Ok(s) => {
             // Freed here, outside the engine lock.
@@ -1093,6 +1276,13 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, hotkey: &mut Hotkey, 
         }
         Err(e) => return Flown::Skipped(e.into()),
     };
+    let first_flight = FLIGHTS.fetch_add(1, Ordering::Relaxed) == 0;
+    if first_flight && kind != RunKind::Prewarm {
+        warn!(
+            "{}: first flight of this game process: the title's shader, pipeline and streaming caches start cold (warmup_runs = 1 flies a prewarm run first)",
+            kind.stem()
+        );
+    }
     beep(c.beep, BEEP_START);
     info!(
         "{} started{} (hook calls so far: {} camera commits, {} script ticks)",
@@ -1116,14 +1306,14 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, hotkey: &mut Hotkey, 
             // the series after this run.
             *cancel = true;
             info!("cancel requested");
-            rt.with_engine(|e| e.cancel("user_abort"));
+            rt.with_engine(|e| e.cancel(reasons::USER_ABORT));
         }
         if STOP.load(Ordering::Relaxed) {
-            rt.with_engine(|e| e.cancel("unloaded"));
+            rt.with_engine(|e| e.cancel(reasons::UNLOADED));
         }
         let st = rt.status();
         if st.run_id != run_id {
-            return Flown::Skipped("run replaced".into());
+            return Flown::Skipped(reasons::RUN_REPLACED.into());
         }
         settings.poll(st.phase == Phase::Measuring, || read_settings(&ctx.settings, &Process));
         if st.frames_seen != last_frames {
@@ -1131,7 +1321,7 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, hotkey: &mut Hotkey, 
             last_progress = Instant::now();
         } else if st.phase.active() && last_progress.elapsed().as_secs_f64() > STALL_S {
             warn!("no engine frames for {STALL_S} s: ending the run");
-            rt.with_engine(|e| e.force_finish("engine_stall"));
+            rt.with_engine(|e| e.force_finish(reasons::ENGINE_STALL));
             last_progress = Instant::now();
         }
         if st.phase == Phase::Measuring && st.route_t_s >= next_report {
@@ -1144,6 +1334,14 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, hotkey: &mut Hotkey, 
         let Some(result) = rt.with_engine(Engine::take_result) else {
             continue;
         };
+        // A QPC / wall-clock pair taken now dates the measurement's origin.
+        let (now_qpc, now_ms) = (runtime::qpc_now(), unix_ms());
+        let measurement_start_utc = result
+            .measure_start_qpc
+            .and_then(|q0| utc_of_qpc(q0, now_qpc, rt.qpc_freq, now_ms));
+        if let Some(t) = &measurement_start_utc {
+            info!("{}: measurement started at {t} (UTC)", kind.stem());
+        }
         let (telemetry, background) = samplers.map_or_else(|| (Telemetry::default(), None), Samplers::finish);
         let frame_generation = frame_generation_check(&trace, &result);
         drop(trace);
@@ -1160,6 +1358,8 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, hotkey: &mut Hotkey, 
                 background,
                 frame_generation,
                 settings,
+                first_flight_in_process: first_flight,
+                measurement_start_utc,
             },
         }));
     }
@@ -1242,7 +1442,7 @@ mod tests {
         let mut w = Vec::new();
         let c = load_config(&dir.join("BenchFlight.ini"), &mut w);
         assert_eq!(c, Config::default());
-        assert!(w[0].contains("not found"), "{w:?}");
+        assert_eq!(w[0], "BenchFlight.ini not found next to the .asi: using the built-in defaults");
         // routes\city_60s.flight is not on disk: the built-in copy is flown.
         let r = load_route(&dir, &c).unwrap();
         assert_eq!(r.route.name, "city_60s");
@@ -1251,13 +1451,15 @@ mod tests {
         // A custom route that is missing is an error, never silently replaced.
         let mut custom = c.clone();
         custom.route = PathBuf::from(r"routes\my_route.flight");
-        assert!(load_route(&dir, &custom).unwrap_err().contains("not found"));
+        // Named as configured, never by the absolute path.
+        assert_eq!(load_route(&dir, &custom).unwrap_err(), r"route file not found: routes\my_route.flight");
         // Broken and oversized files are refused with the reason.
         std::fs::create_dir_all(dir.join("routes")).unwrap();
         std::fs::write(dir.join(r"routes\my_route.flight"), "name x\nwp 0 0 0\n").unwrap();
         assert!(load_route(&dir, &custom).unwrap_err().contains("my_route.flight"));
         std::fs::write(dir.join(r"routes\my_route.flight"), vec![b'#'; (MAX_ROUTE_BYTES + 1) as usize]).unwrap();
-        assert!(load_route(&dir, &custom).unwrap_err().contains("larger than"));
+        let big = load_route(&dir, &custom).unwrap_err();
+        assert!(big.contains("larger than") && !big.contains(&dir.display().to_string()), "{big}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1341,6 +1543,8 @@ mod tests {
                 background: Some(background),
                 frame_generation: FrameGenCheck::measured(frames, 1, frames),
                 settings: reads.record(),
+                first_flight_in_process: kind == RunKind::Prewarm,
+                measurement_start_utc: utc_of_qpc(1_000, 61_000, 1_000, 1_797_154_860_000),
             };
             if kind != RunKind::Prewarm {
                 extras.settings.prewarm = prewarm.clone();
@@ -1364,6 +1568,8 @@ mod tests {
             assert_eq!(doc["settings"]["changed_during_run"], serde_json::json!([]));
             assert_eq!(file, format!("{}.json", kind.stem()));
             assert_eq!(doc["is_warmup_run"], Value::Bool(kind == RunKind::Prewarm), "run {i}");
+            assert_eq!(doc["first_flight_in_process"], Value::Bool(kind == RunKind::Prewarm), "run {i}");
+            assert_eq!(doc["run"]["measurement_start_utc"], Value::String("2026-12-13T09:40:00.000Z".into()));
             validate_run(&doc).unwrap();
             // Re-read from disk and verify independently.
             let json = std::fs::read_to_string(dir.join(&file)).unwrap();
@@ -1411,7 +1617,11 @@ mod tests {
         let edited = std::fs::read_to_string(dir.join("prewarm.json")).unwrap().replacen("\"avg_fps\": ", "\"avg_fps\": 1", 1);
         std::fs::write(elsewhere.join("prewarm.json"), edited).unwrap();
         assert_eq!(folder_prewarm(&later, &elsewhere), None);
-        assert_eq!(folder_prewarm(&later, &temp_dir("series-empty")), None);
+        let empty = temp_dir("series-empty");
+        assert_eq!(folder_prewarm(&later, &empty), None);
+        for d in [elsewhere, empty] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
         // report.html: all three runs, read back from disk and verified.
         assert_eq!(write_report(&dir, &docs, "legend-1.2", &ctx.route.file_name), Ok(3));
         let page = std::fs::read_to_string(dir.join("report.html")).unwrap();
@@ -1563,6 +1773,117 @@ mod tests {
         assert_eq!(doc["invalid_reason"], Value::String("world_not_live".into()));
         assert!(dir.join("run_01.csv").is_file() && dir.join("run_01.txt").is_file());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn series_folders_of_the_same_second_get_their_own_names() {
+        let out = temp_dir("collide").join("results");
+        let id = "20261213-101500Z_city_60s_legend";
+        let (a, da) = new_series_folder(&out, id).unwrap();
+        let (b, db) = new_series_folder(&out, id).unwrap();
+        let (c, _) = new_series_folder(&out, id).unwrap();
+        assert_eq!((a.as_str(), b.as_str(), c.as_str()), (id, &*format!("{id}-2"), &*format!("{id}-3")));
+        assert!(da.is_dir() && db.is_dir() && da != db);
+        // The series ID read back from the folder is the folder's name.
+        assert_eq!(series_id_of_folder(&db), b);
+        // The log shows folders below the mod folder relative to it, others
+        // by their name only.
+        let root = out.parent().unwrap();
+        assert_eq!(shown_dir(&db, root), format!(r"results\{b}"));
+        assert_eq!(shown_dir(Path::new(r"E:\Runs\s1"), root), r"...\s1");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn folder_runs_are_read_in_run_order_and_broken_files_are_named() {
+        let dir = temp_dir("folder-docs");
+        for (name, text) in [
+            ("run_10.json", r#"{"n":10}"#),
+            ("run_02.json", r#"{"n":2}"#),
+            ("prewarm.json", r#"{"n":0}"#),
+            ("run_100.json", r#"{"n":100}"#),
+            ("run_03.json", "{ not json"),
+            ("run_+4.json", r#"{"n":4}"#),
+            ("series_summary.json", "{}"),
+            ("run_02.csv", ""),
+        ] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let (docs, notes) = folder_docs(&dir);
+        let names: Vec<&str> = docs.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["prewarm.json", "run_02.json", "run_10.json", "run_100.json"]);
+        assert_eq!(notes, ["run_03.json in the series folder is not readable JSON: left out"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The runner's fresh-process mode: each process flies one run into the
+    /// shared folder and leaves the summary of every run found there, with
+    /// the series' planned run count and the folder's name as series ID.
+    #[test]
+    fn fresh_process_mode_summarizes_every_run_of_the_folder() {
+        let root = temp_dir("fresh");
+        let folder = root.join("20261213-101500Z_city_60s_legend");
+        std::fs::create_dir_all(&folder).unwrap();
+        for index in [1u32, 2] {
+            let mut c = Config::default();
+            (c.series_dir, c.warmup_runs, c.measured_runs, c.first_run_index, c.series_runs) =
+                (Some(folder.clone()), Some(0), 1, index, Some(3));
+            let ctx = context(&root, c);
+            let id = series_id_of_folder(&folder);
+            let r = skipped_result(RunKind::Measured(index), reasons::WORLD_NOT_LIVE);
+            let (file, doc) = ctx.write_run(&folder, &r, Extras::default(), &id, "2026-12-13T10:15:00Z").unwrap();
+            assert_eq!(doc["run"]["of"], Value::from(3), "run.of is the whole series'");
+            assert_eq!(doc["run"]["series_id"], Value::from("20261213-101500Z_city_60s_legend"));
+            assert!(write_series_files(&ctx, &folder, &id, vec![(file, doc)], false));
+            let sum: Value =
+                serde_json::from_str(&std::fs::read_to_string(folder.join("series_summary.json")).unwrap()).unwrap();
+            assert_eq!(sum["runs_planned"], Value::from(3));
+            assert_eq!(sum["runs_completed"], Value::from(index), "every run of the folder");
+            assert!(folder.join("report.html").is_file());
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_measurement_start_is_dated_from_a_qpc_and_clock_pair() {
+        // Started 60 s (QPC at 1 kHz) before the pair 2026-12-13T09:41:00.250Z.
+        assert_eq!(utc_of_qpc(1_000, 61_000, 1_000, 1_797_154_860_250).as_deref(), Some("2026-12-13T09:40:00.250Z"));
+        // 10 MHz QPC, 1.5 ms ago: whole milliseconds, the difference rounded down.
+        assert_eq!(utc_of_qpc(0, 15_000, 10_000_000, 1_797_154_860_250).as_deref(), Some("2026-12-13T09:41:00.249Z"));
+        assert_eq!(utc_of_qpc(5, 4, 1_000, 1_000), None, "start after now");
+        assert_eq!(utc_of_qpc(0, 4, 0, 1_000), None, "no frequency");
+        assert_eq!(utc_of_qpc(0, 10_000, 1_000, 5), None, "before the epoch");
+        assert!(unix_ms() > 1_700_000_000_000);
+    }
+
+    #[test]
+    fn the_outcome_counts_measured_runs_and_a_lone_prewarm_run() {
+        assert!(decides_outcome(RunKind::Measured(1), true));
+        assert!(!decides_outcome(RunKind::Prewarm, true), "a prewarm run before measured runs");
+        assert!(decides_outcome(RunKind::Prewarm, false), "the prewarm-only process of the runner");
+    }
+
+    #[test]
+    fn a_series_file_that_cannot_be_written_fails_the_series() {
+        let root = temp_dir("unwritable");
+        let ctx = context(&root, Config::default());
+        let docs = vec![("run_01.json".to_owned(), serde_json::json!({ "run": { "index": 1 } }))];
+        // The folder vanished (a removed drive, a cleaned-up temp folder):
+        // neither the summary nor report.html can be written, and the
+        // series (so the exit code) does not pass.
+        assert!(!write_series_files(&ctx, &root.join("gone"), "s1", docs.clone(), false));
+        // Nothing to summarize is not a failure.
+        assert!(write_series_files(&ctx, &root.join("gone"), "s1", Vec::new(), false));
+        // A run document whose files are not in the folder: the summary is
+        // written, report.html (which reads every run back) is not, and
+        // that alone fails the series. (A complete series folder passes:
+        // `simulated_series_writes_files_that_pass_the_verifier`.)
+        let dir = root.join("series");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!write_series_files(&ctx, &dir, "s1", docs, false));
+        assert!(dir.join("series_summary.json").is_file());
+        assert!(!dir.join("report.html").exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The privacy guarantee as a test: no source file of this crate calls an
+//! The privacy guarantee as a test: no source file of BenchFlight calls an
 //! API that hands out another process's name or path, a window's title or
-//! class, or the user's name. Process IDs, counts and sums are all the
-//! background-load code needs (see `background.rs`).
+//! class, the user's or the computer's name, or the user's profile folders.
+//! Process IDs, counts and sums are all the background-load code needs (see
+//! `background.rs`).
 //!
-//! The list is matched against every `.rs` file under `src/` at test time,
-//! so a new file cannot slip past it. The forbidden names are assembled from
-//! two halves so that this file can be scanned like every other.
+//! The list is matched against every `.rs` file under `src/` and
+//! `examples/` of every crate of the workspace at test time, so a new file
+//! cannot slip past it. The forbidden names are assembled from two halves
+//! so that this file can be scanned like every other.
 
 #[cfg(test)]
 mod tests {
@@ -32,12 +34,38 @@ mod tests {
         ("NetUser", "GetInfo", "user names"),
         ("\"USER", "NAME\"", "the user's name (environment)"),
         ("\"USER", "PROFILE\"", "the user's profile path (environment)"),
+        ("MODULE", "ENTRY32", "module names and paths (Toolhelp module entries)"),
+        ("Module32", "First", "module names and paths (Toolhelp)"),
+        ("Module32", "Next", "module names and paths (Toolhelp)"),
+        ("szExe", "Path", "module paths (Toolhelp module entries)"),
+        ("NtQueryInformation", "Process", "another process's image path"),
+        ("WTSQuerySession", "Information", "the session's user name"),
+        ("Token", "User", "the account behind a process"),
+        ("GetWindowModule", "FileName", "the module path behind a window"),
+        ("RealGetWindow", "Class", "window class names"),
+        ("EnumWin", "dows", "every window of the desktop"),
+        ("GetComputer", "Name", "the computer's name"),
+        ("GetUserProfile", "Directory", "the user's profile path"),
+        ("SHGetKnownFolder", "Path", "the user's folders"),
+        ("SHGetFolder", "Path", "the user's folders"),
+        ("home", "_dir", "the user's profile path"),
+        ("\"COMPUTER", "NAME\"", "the computer's name (environment)"),
+        ("\"USER", "DOMAIN\"", "the user's domain (environment)"),
+        ("\"HOME", "PATH\"", "the user's profile path (environment)"),
+        ("\"APP", "DATA\"", "the user's profile path (environment)"),
+        ("\"LOCALAPP", "DATA\"", "the user's profile path (environment)"),
     ];
 
+    /// Every `.rs` file under `src/` and `examples/` of every crate in
+    /// `crates/`.
     fn sources() -> Vec<(String, String)> {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut stack = Vec::new();
+        for c in std::fs::read_dir(&crates).expect("crates folder readable") {
+            let c = c.expect("entry").path();
+            stack.extend(["src", "examples"].map(|d| c.join(d)).into_iter().filter(|d| d.is_dir()));
+        }
         let mut out = Vec::new();
-        let mut stack = vec![dir];
         while let Some(d) = stack.pop() {
             for e in std::fs::read_dir(&d).expect("src readable") {
                 let p = e.expect("entry").path();
@@ -55,8 +83,21 @@ mod tests {
     #[test]
     fn no_source_reads_foreign_process_window_or_user_names() {
         let files = sources();
-        assert!(files.len() >= 15, "scanned only {} files", files.len());
-        assert!(files.iter().any(|(p, _)| p.ends_with("background.rs")));
+        assert!(files.len() >= 30, "scanned only {} files", files.len());
+        // Files of every crate, its examples included.
+        let has = |tail: [&str; 3]| {
+            files.iter().any(|(p, _)| {
+                let parts: Vec<String> = std::path::Path::new(p)
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                parts.len() >= 3 && parts[parts.len() - 3..] == tail
+            })
+        };
+        assert!(has(["asi", "src", "background.rs"]));
+        assert!(has(["model", "src", "verify.rs"]));
+        assert!(has(["gui", "src", "main.rs"]));
+        assert!(has(["model", "examples", "demo_report.rs"]));
         let mut hits = Vec::new();
         for (path, text) in &files {
             for (a, b, why) in FORBIDDEN {

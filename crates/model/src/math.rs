@@ -121,13 +121,6 @@ pub fn apply_pitch_deg(dir: Vec3, pitch_deg: f32) -> Vec3 {
     Vec3::new(horiz.x * cp, horiz.y * cp, pitch.sin())
 }
 
-/// Heading (`0 = +Y`, `+90 = -X`) and pitch in degrees, for log lines.
-pub fn yaw_pitch_deg(fwd: Vec3) -> (f32, f32) {
-    let yaw = (-fwd.x).atan2(fwd.y).to_degrees();
-    let pitch = fwd.z.clamp(-1.0, 1.0).asin().to_degrees();
-    (yaw, pitch)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,6 +155,14 @@ mod tests {
         // Clamped far outside the map instead of wrapping around.
         let far = unpack_world_pos(pack_world_pos(Vec3::new(1.0e9, -1.0e9, 0.0)));
         assert!(far.x > 0.0 && far.y < 0.0);
+    }
+
+    /// Heading (`0 = +Y`, `+90 = -X`) and pitch in degrees: the inverse of
+    /// the direction the tests build.
+    fn yaw_pitch_deg(fwd: Vec3) -> (f32, f32) {
+        let yaw = (-fwd.x).atan2(fwd.y).to_degrees();
+        let pitch = fwd.z.clamp(-1.0, 1.0).asin().to_degrees();
+        (yaw, pitch)
     }
 
     #[test]

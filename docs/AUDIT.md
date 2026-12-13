@@ -1,9 +1,11 @@
 # BenchFlight self-audit
 
-Scope: the whole workspace (`crates/model`, `crates/asi`; `crates/gui` is not
-implemented yet) as of 2026-12-13: the base build and the local commits
-after it. The game was not started for any of this; every result below
-comes from offline tests, the release build and read-only Ghidra work.
+Scope: the whole workspace (`crates/model`, `crates/asi`, `crates/gui`) as
+of 2026-12-13: the base build, the local commits after it, and the fixes
+after five independent audits. Findings #1–#31 come from offline tests,
+the release build and read-only Ghidra work; the game was not started for
+them. Findings #32–#91 come from the audits after the first live run in
+Legend v0.3.0.
 
 ## Method
 
@@ -37,6 +39,9 @@ comes from offline tests, the release build and read-only Ghidra work.
    - the "Game settings" row with its verdicts;
    - the notes named with the right side letter;
    - the tables of differing settings.
+
+7. **Five independent audits after the first live run** (#32–#91): see
+   that section.
 
 Severity:
 
@@ -79,6 +84,66 @@ Severity:
 | 29 | minor | report | with three or more sides, notes named side B for every side | fixed |
 | 30 | minor | docs | the Series S base profile was described by an API name, not by the verified registry path | fixed |
 | 31 | minor | process | two agent findings were wrong and were corrected before use | fixed |
+| 32 | major | integrity | a run document without its CSV, or a valid run without frames, passed the verifier | fixed |
+| 33 | major | integrity | most members of the series summary were never checked | fixed |
+| 34 | major | report | an A/B side with one run gave a verdict without any noise estimate | fixed |
+| 35 | major | seal | `FAIR MATCH` ignored a settings change during the run and an unread end | fixed |
+| 36 | minor | verifier | runs that ended in an engine stall failed the verifier | fixed |
+| 37 | minor | schema | the schema's background columns differed from the writer, and no test validated whole documents | fixed |
+| 38 | minor | schema | `run.of` had a minimum of 1, but a prewarm-only process writes 0 | fixed |
+| 39 | major | integrity | route members came from the document, not the route file, and editing the mode skipped the restore check | fixed |
+| 40 | major | integrity | an aborted run edited to valid passed when the route file was missing | fixed |
+| 41 | minor | verifier | the CSV's `inst_fps` column was never read | fixed |
+| 42 | minor | verifier | a line break in a CSV meta value made an honest file fail | fixed |
+| 43 | minor | verifier | fixed constants and the run's INI rules were never checked | fixed |
+| 44 | major | report | `report.html` aggregates included runs that failed the verifier | fixed |
+| 45 | minor | report | the zoom of `report.html` never stopped, and the axis ticks could loop forever | fixed |
+| 46 | minor | report | ordinary frames were labelled "hitch" | fixed |
+| 47 | minor | docs | the canonical number format of the documents was not written down | fixed |
+| 48 | major | harness | the exit code ignored a series summary, `report.html` or route copy that was not written | fixed |
+| 49 | major | frame generation | the ETW session name was machine-wide: two game instances stopped each other's session, and a crash left a session behind | fixed |
+| 50 | minor | engine | a clock step back after a complete measurement invalidated the run | fixed |
+| 51 | minor | series | in the one-process-per-run mode every process wrote its own series with one planned run | fixed |
+| 52 | minor | harness | an invalid prewarm-only process exited with 0 | fixed |
+| 53 | minor | files | a label ending in a dot lost it in the folder name; two series in the same second shared a folder | fixed |
+| 54 | minor | engine | one stalled frame could stand in for the whole warm-up | fixed |
+| 55 | minor | docs | the harness wait for a live world has no limit of its own | documented |
+| 56 | major | background | other processes' GPU load read 82 to 99 % while the title rendered at an unchanged frame rate, so every run was `ELEVATED_BACKGROUND_LOAD` | fixed |
+| 57 | minor | settings | an upscaler chosen in the port's launcher is not in the settings record | documented |
+| 58 | major | series | a run that was the first flight of its game process (cold caches) was not flagged | fixed |
+| 59 | minor | definitions | dP95, the percentile rounding, the stutter window and the 1 % low wording were ambiguous | fixed |
+| 60 | minor | records | no wall-clock time of the measurement | fixed |
+| 61 | minor | records | `restore_error_m` is 0 by construction | documented |
+| 62 | minor | log | no date header or session separator, no warning for an elevated baseline, Rust debug formatting in lines | fixed |
+| 63 | major | hotkey | the default hotkey F8 is a hotkey of Legend | fixed |
+| 64 | major | privacy | absolute paths reached the log, and the redaction only knew `X:\Users\` | fixed |
+| 65 | minor | units | MB and MiB were mixed | fixed |
+| 66 | minor | presentation | `FAIR MATCH` for a single run, a label under a fingerprint key, unclear table columns | fixed |
+| 67 | minor | records | the flown distance and `auto_start_delay_s` were not in the documents | fixed |
+| 68 | minor | docs | the others' RAM also holds the title's memory outside its working set | documented |
+| 69 | major | runner | `BenchFlightRunner verify` was a stub; the runner crate was an empty window with unused dependencies | fixed |
+| 70 | minor | schema | the schema's invalid reasons differed from the code | fixed |
+| 71 | minor | config | `disable_dof = keep` was refused | fixed |
+| 72 | major | privacy | the absolute path of a missing INI went into the run notes | fixed |
+| 73 | minor | docs | "writes only into its own folder" did not mention the runner's series folder | fixed |
+| 74 | minor | docs | the seal's reach was overstated: it pins neither single quality values nor the render scale | documented |
+| 75 | minor | docs | stale statements: no live test yet, image probe interval, FG label, warm-up limit, roadmap numbers, environment variables | fixed |
+| 76 | minor | docs | `vram_budget_mb` is the last sample's budget, not the first | fixed |
+| 77 | major | weather | an unknown weather name gave a VALID run in unpinned, changing weather | fixed |
+| 78 | minor | code | dead code | fixed |
+| 79 | minor | loading | `InitializeASI` dropped the result of its module pin | fixed |
+| 80 | minor | locks | the frame buffer was allocated under the engine lock | fixed |
+| 81 | major | security | absolute and network paths were accepted for the route and the output (an SMB path makes Windows send credentials); a broken route echoed a line of the file | fixed |
+| 82 | minor | privacy | the source scan covered one crate and missed several APIs | fixed |
+| 83 | minor | privacy | the release scan missed non-ASCII account names | fixed |
+| 84 | minor | docs | "matching an official build" suggested more than a self-reported hash proves | fixed |
+| 85 | minor | legal | the legal notice did not name the game's code bytes in `title.rs` | fixed |
+| 86 | minor | background | `BENCHFLIGHT_RUNNER_PID` could hide any process from the background load | fixed |
+| 87 | major | security | `dxgi.dll` was loaded by its bare name and `pdh.dll` was a static import: a file of that name beside the game would have been loaded | fixed |
+| 88 | minor | frame generation | the rights advice put the administrator first | fixed |
+| 89 | minor | privacy | the host executable's path was logged before the build check | fixed |
+| 90 | minor | legal | no copyright line; no license header in the runner and the INI; no source offer in the release | fixed |
+| 91 | minor | hygiene | tests left temp folders, the log grew without end, LICENSE and README line ends depended on the checkout, a local path in the roadmap | fixed |
 
 ### 1. Player restore was tried once (major)
 
@@ -519,6 +584,95 @@ Two findings of earlier analysis agents did not hold when re-read in Ghidra:
 Neither value reached the code. Every address in `title.rs` is taken from
 the Ghidra database itself, never from a report.
 
+### 32–91. Five independent audits after the first live run
+
+After the first live run in Legend v0.3.0, five reviewers with fresh
+contexts audited the workspace, each in its own read-only copy, and were
+asked for findings with evidence:
+
+- **A**, the runtime: worker, engine, harness, ETW;
+- **B**, the model and the verifier, with tests as evidence: 14 tests that
+  describe the wanted behaviour failed on the code of that time;
+- **C**, the documentation against the code;
+- **D**, privacy, security and the legal side;
+- **E**, the files of the live run: log, run and series documents.
+
+Every finding was checked against the code, or against the live files,
+before it was accepted. Audit B's tests were adapted into
+`crates/model/src/regression_tests.rs` and pass. The table lists the source
+of each finding (audit letter and its number), the fix and the test or
+place that shows it.
+
+| # | From | Fix | Evidence |
+|---|---|---|---|
+| 32 | B01 | a missing CSV is a failure; a valid run needs frames | `regression_tests::b01_a_run_without_its_csv_fails_and_a_valid_run_needs_frames` |
+| 33 | B02 | every member is recomputed from the run documents (`summary_recomputed`); `runs_planned` must equal every run's `run.of` | `regression_tests::b02_every_member_of_the_series_summary_is_recomputed` |
+| 34 | B03 | no verdict below two valid runs per side | `regression_tests::b03_single_run_sides_give_no_verdict` |
+| 35 | B04 | both ends are compared; an unread end makes the settings unknown | `regression_tests::b04_a_settings_change_during_the_measurement_is_a_mismatch`, `regression_tests::b04_the_report_page_calls_a_mid_run_settings_change_no_fair_match` |
+| 36 | B05 | telemetry after the last measured frame is left out by the writer and the verifier alike | `regression_tests::b05_a_genuine_engine_stall_run_verifies` |
+| 37 | B06 | schema corrected; a test validator checks five kinds of real documents against the schema and catches edits | `regression_tests::b06_schema_background_columns_are_what_the_writer_emits`, `regression_tests::b06_the_schema_validates_every_kind_of_document` |
+| 38 | B07 | minimum 0 | `regression_tests::b07_a_prewarm_only_process_meets_the_schema_minimum_of_run_of` |
+| 39 | B08 | members recomputed from the route file; the restore check follows the route file's mode | `regression_tests::b08_route_members_come_from_the_route_file` |
+| 40 | B09 | `route_time_s` is recomputed from the CSV; a valid run must have flown the whole route | `regression_tests::b09_an_aborted_run_marked_valid_fails_on_its_route_time` |
+| 41 | B10 | every row's text is compared with the value the writer gives its `dt_ms` | `regression_tests::b10_the_inst_fps_column_is_parsed_and_checked` |
+| 42 | B11 | meta values are kept on one line by the writer and the verifier alike | `regression_tests::b11_a_line_break_in_a_meta_value_stays_verifiable` |
+| 43 | B12 | constants of this mod version and the strict and streaming-limit rules are checked | `regression_tests::b12_constants_and_ini_rules_are_checked` |
+| 44 | B13 | only runs that pass enter the aggregates | `regression_tests::b13_report_aggregates_leave_out_runs_that_failed_the_verifier` |
+| 45 | B14 | zoom clamped to the data; tick step bounded | the template's `ticks` and `clampDom` run in Node with the audit's inputs (see below) |
+| 46 | B15/E-L9 | "hitch" only above 50 ms | `report_template.html` |
+| 47 | B16 | documented and tested | `report::canonical_numbers_are_written_as_documented` |
+| 48 | A1 | every file of the series decides the outcome | `worker::a_series_file_that_cannot_be_written_fails_the_series` |
+| 49 | A2 | one session per process ID; sessions of ended BenchFlight processes are stopped first | `presents::session_names_carry_the_process_id`, `presents::running_processes_are_told_from_ended_ones`, `presents::the_session_query_lists_running_sessions_without_keeping_any` |
+| 50 | A3 | only the warm-up and the measurement can fail on the clock | `engine::a_clock_step_back_after_a_complete_measurement_keeps_the_run_valid` |
+| 51 | A4 | `BENCHFLIGHT_SERIES_RUNS`; every process summarizes all run files of the shared folder | `worker::fresh_process_mode_summarizes_every_run_of_the_folder` |
+| 52 | A | the prewarm run decides the outcome of a process that flies nothing else | `worker::the_outcome_counts_measured_runs_and_a_lone_prewarm_run` |
+| 53 | A | a label never starts or ends with a dot; folders of the same second get `-2`, `-3`, ... | `config::a_label_never_starts_or_ends_with_a_dot`, `worker::series_folders_of_the_same_second_get_their_own_names` |
+| 54 | A | a frame over 10 s starts the warm-up clock over (noted, not failed) | `engine::a_stalled_frame_in_the_warm_up_starts_it_over` |
+| 55 | A | kept by design (the outer harness's timeout ends such a session); the log notes every minute | `docs/ARCHITECTURE.md`, section 8 |
+| 56 | E-H1 | the verdict uses the others' share of the title's busiest engine, and only in samples whose shares add up to at most 105 % | `background::gpu_contention_counts_only_consistent_samples_of_the_title_engine`, `background::totals_leave_out_the_excluded_processes_and_other_adapters` |
+| 57 | E-M1 | README: name it in `label`; detection registered as roadmap F9 | `README.md`, `docs/ROADMAP.md` F9 |
+| 58 | E-M2 | `first_flight_in_process` per run; `cold_start_runs` and a warning in the series | `regression_tests::first_flights_are_flagged_in_the_series`, `worker::simulated_series_writes_files_that_pass_the_verifier` |
+| 59 | E-L1/E-L8 | the `definitions` texts say exactly what is computed | `report::new_metrics_appear_with_their_values` |
+| 60 | E-L2 | `measurement_start_utc` (ms) and a UTC session line in the log | `worker::the_measurement_start_is_dated_from_a_qpc_and_clock_pair`, `regression_tests::edited_flown_distance_utc_or_paths_are_caught` |
+| 61 | E-L3 | its definition says what it shows (the title took the position in that tick); later drift is a known limit | `definitions.restore_error_m` |
+| 62 | E-L4 | UTC session line, `WARN` for a load before the run, `HH:MM` times | `worker.rs` log lines |
+| 63 | E-L5 | default F6; the INI names the keys Legend uses | `config::hotkeys_and_override_resolution` |
+| 64 | E-L6/D02 | every absolute path keeps only its last part, in documents and in the log; the verifier fails any absolute path | `privacy::absolute_paths_are_found_anywhere_and_ordinary_text_is_not`, `privacy::absolute_paths_keep_only_their_last_part`, `log::log_lines_lose_the_account_name`, `regression_tests::edited_flown_distance_utc_or_paths_are_caught` |
+| 65 | E-L7 | every `*_mb` value is MiB, and the texts say so | `definitions.telemetry`, log |
+| 66 | E-L9 | `SINGLE RUN (nothing to compare)` verdict, `settings_label` key, clearer columns | `settings::compare_finds_fair_matches_mismatches_and_unknown_settings`, `report::validated_seal_in_txt_json_and_csv_header` |
+| 67 | E-L10/C19 | `flown_m` (checked by the verifier); the config block holds every INI key except `route`, `label` and `output_dir` | `regression_tests::honest_documents_pass_every_new_check` |
+| 68 | E-L11 | said in the definitions and the architecture | `definitions.background`, `docs/ARCHITECTURE.md` section 9 |
+| 69 | C01/C02/C21 | a real command-line runner: `verify`, `report` over several folders, `check-ini`; the GUI dependencies are gone | `gui::tests::*` (4 tests) |
+| 70 | C03/C15 | one list of identifiers (`reasons.rs`); schema and README table are tested against it | `reasons::the_schema_lists_exactly_these_reasons`, `reasons::the_readme_table_lists_exactly_these_reasons` |
+| 71 | C04 | accepted | `config::values_sections_comments_and_overrides` |
+| 72 | C05 | the note names the file only; every note is redacted | `worker::missing_ini_and_missing_shipped_route_fall_back_with_notes` |
+| 73 | C06 | `output_dir` must stay below the mod folder; the README names the one exception | `config::paths_stay_below_the_mod_folder_and_warnings_never_echo_values` |
+| 74 | C08 | README says what a seal pins; compare by `cfg#` | `README.md` |
+| 75 | C09/C12-C14/C16/C17 | corrected | `README.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `BenchFlight.ini` |
+| 76 | C18 | definition corrected | `definitions.telemetry` |
+| 77 | C20 | the run ends in the warm-up as `weather_not_applied` | `engine::an_unknown_weather_ends_the_run_in_the_warm_up` |
+| 78 | C22 | removed or moved into tests | build without warnings |
+| 79 | C23 | the pin of either entry point is recorded | `lib::a_pin_by_either_entry_point_is_recorded` |
+| 80 | C24 | allocated before the lock (`start_with_buffer`) | `worker.rs` (`fly`) |
+| 81 | D03 | relative paths below the mod folder only (the runner's series folder: a local absolute folder); a route error names its line and at most 24 cleaned characters of the word, never a whole line | `config::paths_stay_below_the_mod_folder_and_warnings_never_echo_values`, `config::the_series_folder_of_the_runner_must_be_local_and_absolute` |
+| 82 | D04 | every crate, examples included; module, computer-name, token and folder APIs added | `privacy::no_source_reads_foreign_process_window_or_user_names` |
+| 83 | D05 | byte search of UTF-8 and UTF-16LE forms, lower and upper case, and any `:\Users\` path | `tools/package.ps1` self-check |
+| 84 | D06 | README says what a matching `mod_sha256` shows | `README.md` |
+| 85 | D07 | the notice names 22 sequences, 1026 bytes, and why; a test keeps the numbers exact | `title::the_legal_notice_names_every_embedded_game_byte` |
+| 86 | D08 | removed: only the title's own process is left out | `background.rs` (`excluded` holds the title's process ID only) |
+| 87 | D09 | both from `System32` only, by full path | `tools/package.ps1` import check (no `dxgi`, no `pdh`) |
+| 88 | D10 | the group "Performance Log Users" first; a provider that refuses the process filter is never traced unfiltered | `presents.rs` |
+| 89 | D11 | named (file name only) after the check | `worker.rs` (`setup`) |
+| 90 | D13 | copyright and SPDX lines; `SOURCE.txt` names the repository and the commit | `tools/package.ps1` |
+| 91 | D15 | cleanup in every test, log moved aside above 4 MiB, `eol=lf`, path removed | `log::a_large_log_is_moved_aside_and_only_one_older_file_is_kept`, `.gitattributes` |
+
+**Report page (B14).** The template's `niceStep`, `ticks` and `clampDom`
+were cut out of `report_template.html` by name and run in Node with the
+audit's inputs. Every span (zero, reversed, below the resolution of the
+numbers, infinite, NaN) returns a list of at most 1000 ticks within a
+fraction of a millisecond. 200 zoom steps in a row stop at the 50 ms
+minimum window, and every window stays inside the recording.
+
 ## Checklist
 
 | Item | Result |
@@ -531,20 +685,21 @@ the Ghidra database itself, never from a report.
 | Missing INI or route | A missing INI gives the defaults and a note. A missing shipped route flies the identical built-in copy, with a note that names the file only. A missing custom route, a broken route or an oversized route stops setup with the reason (`worker::missing_ini_and_missing_shipped_route_fall_back_with_notes`). |
 | Unicode paths | Module, INI, log and result paths are wide-character paths throughout (`worker::paths_follow_the_module_name_including_unicode_folders`, with `Größe 端末`). |
 | Warnings | `cargo build`, `cargo test` and `cargo clippy -D warnings` produce no warnings. The localized linker message of a German Visual Studio is avoided with `/NOIMPLIB /NOEXP` (`crates/asi/build.rs`) instead of silencing the lint. |
-| Privacy | No API that returns process, module, window or user names is called (`privacy::no_source_reads_foreign_process_window_or_user_names`). Documents and logs are redacted (#17, #18). Release binaries are scanned (#19). Every file of a series, `report.html` included, is scanned for the profile path and the account (`worker::simulated_series_writes_files_that_pass_the_verifier`, #25). |
+| Privacy | No source file of any crate calls an API that returns process, module, window, user or computer names or the user's folders (`privacy::no_source_reads_foreign_process_window_or_user_names`, #82). Every absolute path in documents and logs keeps only its last part, and the verifier fails a document with one (#17, #18, #64). Release binaries are scanned byte for byte (#19, #83). Every file of a series, `report.html` included, is scanned for the profile path and the account (`worker::simulated_series_writes_files_that_pass_the_verifier`, #25). |
 | Settings reader | It only reads, through `ReadProcessMemory`: no title call, no write, the settings file is never touched. It runs only when its twelve code sites, the two manager vtable slots and the six globals match. Otherwise only the reader goes off, never the benchmark (`image::a_settings_mismatch_switches_off_only_the_settings_reader`). Pointers and both vtables are checked on every read (`settings::refuses_anything_but_this_builds_settings_manager`). A copy counts only when two reads in a row agree (`settings::a_change_during_the_copy_is_read_again`). The reader is tested on the memory of the test process (`settings::reads_real_memory_of_this_process`). The worker reads exactly at the start and at the end of the measurement (`worker::settings_are_read_at_the_edges_of_the_measurement`). |
-| Static CRT and imports | `tools/package.ps1` reads the PE import table. Imports: `kernel32`, `user32`, `advapi32`, `ntdll`, `pdh`, `api-ms-win-core-synch-l1-2-0`. No C runtime DLL, no graphics DLL. Exports exactly `DllMain` and `InitializeASI`. |
+| Static CRT and imports | `tools/package.ps1` reads the PE import table. Imports: `kernel32`, `user32`, `advapi32`, `ntdll`, `api-ms-win-core-synch-l1-2-0`. No C runtime DLL, no graphics DLL, no `pdh.dll` (DXGI and PDH come from `System32` at run time, #87). Exports exactly `DllMain` and `InitializeASI`. |
 
 ## Known limits
 
-- **No live test yet.** The mod has never run inside the title: the
-  developer does not start the game. The first live run is done by
-  testers. Everything title-specific rests on the Ghidra verification and
-  the simulated title of the tests.
+- **Live runs in one port only.** BenchFlight has run inside the title in
+  Legend v0.3.0, started through the port's test bridge in an isolated
+  copy of the port. Other ports have not been tried; there, everything
+  title-specific still rests on the Ghidra verification and the simulated
+  title of the tests.
 - **MSRV.** 1.88 is declared and linted, but the workspace has only been
   built with Rust 1.98.1. A CI job with 1.88 is open.
-- **ETW rights and cost.** The frame-generation check needs an
-  administrator or a member of "Performance Log Users". Without that it
+- **ETW rights and cost.** The frame-generation check needs a member of
+  "Performance Log Users" (the advised way) or an administrator. Without that it
   reports `unavailable`, and a run with a preset is sealed `NON-COMPLIANT`
   ("frame generation not verified"). The real-time session and its consumer
   thread cost some CPU during
@@ -566,9 +721,23 @@ the Ghidra database itself, never from a report.
   does not write the settings file. Restart-bound changes and the base
   profile cannot be applied at all (`docs/ARCHITECTURE.md`, section 9).
   BenchFlight checks the settings; the user sets them.
+- **What the seal pins.** `VALIDATED` pins the output size, the base
+  profile, motion blur, frame generation, the prewarm run, unchanged and
+  applied settings and validity, not single quality values or the render
+  scale. Results are comparable when their `cfg#` codes match (#74).
+- **The port's own upscaler** is not in the settings record (#57, roadmap
+  F9).
+- **`restore_error_m`** is read in the same script tick as the placement.
+  It shows that the title took the position; where physics moves the
+  player afterwards is not measured (#61).
+- **Older documents.** Documents written by earlier pre-release builds do
+  not pass the verifier: the format gained members (route time, flown
+  distance, first flight, measurement start) on the way to the first
+  release.
 - **Not implemented yet**, see `docs/ROADMAP.md`:
-  - the runner GUI;
+  - the graphical runner (the command-line runner is done);
   - the overlay;
   - the proof snapshots and the runner and overlay parts of F6;
   - the overlay and runner parts of the background load (F7);
-  - weather and time-of-day extensions (F8).
+  - weather and time-of-day extensions (F8);
+  - the port's upscaler in the record (F9).

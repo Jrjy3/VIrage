@@ -2,7 +2,18 @@
 //! Load of every other process on the machine during a run, as plain
 //! numbers: no process name, window title, path or user name is ever read,
 //! kept or written (the `.asi` reads process IDs only to leave out the
-//! title's process and the BenchFlight Runner, and counts the rest).
+//! title's own process, and counts the rest).
+//!
+//! GPU: Windows' per-process engine counters (`\GPU Engine(*)\Utilization
+//! Percentage`) are attributions, not exclusive shares. Measured on an
+//! RTX 4080 without hardware GPU scheduling, the counters of other
+//! processes read 82 to 99 % of an engine while the title rendered on it
+//! with an unchanged frame rate: under contention the counters of several
+//! processes overlap in time. So the verdict uses the others' load on the
+//! title's own busiest engine (`gpu_contention_pct`) only in samples where
+//! the title's and the others' share of that engine add up to at most
+//! [`GPU_OVERLAP_MAX_PCT`]; the other samples are counted as overlapping
+//! and kept in the series, but they decide nothing.
 //!
 //! Sampled once a second during the measured window, plus a pre-run
 //! baseline. This module holds the samples, the derived averages and peaks
@@ -17,8 +28,14 @@ use crate::report::round;
 pub const INTERVAL_S: f64 = 1.0;
 /// `CLEAN` needs the other processes' CPU average below this.
 pub const CPU_OTHER_AVG_MAX_PCT: f64 = 5.0;
-/// ... their GPU engine average below this.
-pub const GPU_OTHER_AVG_MAX_PCT: f64 = 5.0;
+/// ... their average share of the title's busiest GPU engine below this
+/// (consistent samples only).
+pub const GPU_CONTENTION_AVG_MAX_PCT: f64 = 5.0;
+/// A sample in which the title's and the others' share of the title's
+/// busiest engine add up to more than this is inconsistent (one engine is
+/// never busy for more than 100 % of the time): it is not used for the
+/// verdict.
+pub const GPU_OVERLAP_MAX_PCT: f64 = 105.0;
 /// ... their dedicated VRAM average below the larger of this ...
 pub const VRAM_OTHER_AVG_MAX_MIB: f64 = 1024.0;
 /// ... and this share of the card's dedicated VRAM.
@@ -30,8 +47,8 @@ pub const RAM_AVAILABLE_MIN_MIB: f64 = 1024.0;
 pub const CLEAN: &str = "CLEAN";
 pub const ELEVATED: &str = "ELEVATED_BACKGROUND_LOAD";
 
-/// One sample: totals of every process except the title's and the
-/// Runner's. `None` where the source is unavailable.
+/// One sample: totals of every process except the title's (`*_game_*`:
+/// the title's own). `None` where the source is unavailable.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Sample {
     /// Seconds since the start of the measurement (negative: baseline).
@@ -43,11 +60,16 @@ pub struct Sample {
     pub cpu_other_pct: f64,
     pub cpu_game_pct: f64,
     pub vram_other_mib: Option<f64>,
+    /// The others' busiest engine of the adapter (any engine).
     pub gpu_other_pct: Option<f64>,
+    /// The title's busiest engine.
+    pub gpu_game_pct: Option<f64>,
+    /// The others' summed share of that same engine.
+    pub gpu_contention_pct: Option<f64>,
 }
 
-/// Columns of `background.series`.
-pub const COLUMNS: [&str; 9] = [
+/// Columns of `background.series` (new columns are only ever appended).
+pub const COLUMNS: [&str; 11] = [
     "t_s",
     "process_count",
     "ram_other_mib",
@@ -57,10 +79,18 @@ pub const COLUMNS: [&str; 9] = [
     "cpu_game_pct",
     "vram_other_mib",
     "gpu_other_pct",
+    "gpu_game_pct",
+    "gpu_contention_pct",
 ];
 
 /// One rounded series row, as in the JSON.
-pub type Row = [Option<f64>; 9];
+pub type Row = [Option<f64>; 11];
+
+/// Whether a row's GPU attribution is consistent: `None` without both GPU
+/// numbers.
+pub fn gpu_consistent(r: &Row) -> Option<bool> {
+    Some(r[9]? + r[10]? <= GPU_OVERLAP_MAX_PCT)
+}
 
 impl Sample {
     pub fn row(&self) -> Row {
@@ -74,6 +104,8 @@ impl Sample {
             Some(round(self.cpu_game_pct, 2)),
             self.vram_other_mib.map(|v| round(v, 1)),
             self.gpu_other_pct.map(|v| round(v, 2)),
+            self.gpu_game_pct.map(|v| round(v, 2)),
+            self.gpu_contention_pct.map(|v| round(v, 2)),
         ]
     }
 }
@@ -114,6 +146,13 @@ pub struct Summary {
     pub vram_other_peak_mib: Option<f64>,
     pub gpu_other_avg_pct: Option<f64>,
     pub gpu_other_peak_pct: Option<f64>,
+    pub gpu_game_avg_pct: Option<f64>,
+    /// Over the consistent samples only.
+    pub gpu_contention_avg_pct: Option<f64>,
+    pub gpu_contention_peak_pct: Option<f64>,
+    /// Samples with both GPU numbers, and how many of them overlap.
+    pub gpu_samples: usize,
+    pub gpu_overlap_samples: usize,
 }
 
 fn column(rows: &[Row], c: usize) -> Vec<f64> {
@@ -135,6 +174,7 @@ fn min(v: &[f64]) -> Option<f64> {
 /// Averages and peaks of series rows.
 pub fn summarize(rows: &[Row]) -> Summary {
     let r = |o: Option<f64>, d| o.map(|v| round(v, d));
+    let consistent: Vec<f64> = rows.iter().filter(|x| gpu_consistent(x) == Some(true)).filter_map(|x| x[10]).collect();
     Summary {
         process_count_avg: r(avg(&column(rows, 1)), 1),
         process_count_peak: max(&column(rows, 1)),
@@ -149,6 +189,11 @@ pub fn summarize(rows: &[Row]) -> Summary {
         vram_other_peak_mib: max(&column(rows, 7)),
         gpu_other_avg_pct: r(avg(&column(rows, 8)), 2),
         gpu_other_peak_pct: max(&column(rows, 8)),
+        gpu_game_avg_pct: r(avg(&column(rows, 9)), 2),
+        gpu_contention_avg_pct: r(avg(&consistent), 2),
+        gpu_contention_peak_pct: max(&consistent),
+        gpu_samples: rows.iter().filter(|x| gpu_consistent(x).is_some()).count(),
+        gpu_overlap_samples: rows.iter().filter(|x| gpu_consistent(x) == Some(false)).count(),
     }
 }
 
@@ -164,10 +209,10 @@ pub fn cleanliness(s: &Summary, vram_total_mib: Option<f64>) -> Option<(&'static
     if cpu >= CPU_OTHER_AVG_MAX_PCT {
         reasons.push(format!("background_cpu_avg={cpu:.1}%"));
     }
-    if let Some(gpu) = s.gpu_other_avg_pct
-        && gpu >= GPU_OTHER_AVG_MAX_PCT
+    if let Some(gpu) = s.gpu_contention_avg_pct
+        && gpu >= GPU_CONTENTION_AVG_MAX_PCT
     {
-        reasons.push(format!("background_gpu_avg={gpu:.1}%"));
+        reasons.push(format!("background_gpu_on_title_engine_avg={gpu:.1}%"));
     }
     if let Some(vram) = s.vram_other_avg_mib {
         let limit = VRAM_OTHER_AVG_MAX_MIB.max(vram_total_mib.unwrap_or(0.0) * VRAM_OTHER_AVG_MAX_SHARE);
@@ -184,6 +229,18 @@ pub fn cleanliness(s: &Summary, vram_total_mib: Option<f64>) -> Option<(&'static
         reasons.push(format!("ram_available_min={avail:.0} MiB"));
     }
     Some((if reasons.is_empty() { CLEAN } else { ELEVATED }, reasons))
+}
+
+/// `consistent (30 samples)`, `overlapping in 27 of 30 samples (...)` or
+/// `n/a`.
+pub fn gpu_attribution(s: &Summary) -> String {
+    match (s.gpu_samples, s.gpu_overlap_samples) {
+        (0, _) => "n/a".into(),
+        (n, 0) => format!("consistent ({n} samples)"),
+        (n, k) => format!(
+            "overlapping in {k} of {n} samples (title + others above {GPU_OVERLAP_MAX_PCT:.0} % of one engine: those samples decide nothing)"
+        ),
+    }
 }
 
 impl BackgroundLoad {
@@ -206,6 +263,11 @@ impl BackgroundLoad {
         cleanliness(&summarize(&[b.row()]), self.vram_total_mib)
     }
 
+    /// How far the GPU numbers can be trusted, for the text outputs.
+    pub fn gpu_attribution_text(&self) -> String {
+        gpu_attribution(&self.summary())
+    }
+
     /// `CLEAN`, `ELEVATED_BACKGROUND_LOAD (...)` or `n/a`.
     pub fn verdict_text(&self) -> String {
         match self.cleanliness() {
@@ -223,7 +285,7 @@ impl BackgroundLoad {
         let cost_max = max(&self.cost_ms).map(|v| round(v, 3));
         json!({
             "privacy": "numbers only: no process name, window title, path or user name is read or stored",
-            "excluded": "the title's process (with BenchFlight inside it) and the BenchFlight Runner",
+            "excluded": "the title's process (with BenchFlight inside it)",
             "interval_s": INTERVAL_S,
             "baseline": self.baseline.map(|b| {
                 let r = b.row();
@@ -234,6 +296,8 @@ impl BackgroundLoad {
                     "cpu_other_processes_pct": r[5],
                     "vram_other_processes_mib": r[7],
                     "gpu_other_processes_pct": r[8],
+                    "gpu_game_pct": r[9],
+                    "gpu_contention_pct": r[10],
                 })
             }),
             "background_process_count": s.process_count_peak.map(|v| v as u64),
@@ -253,13 +317,19 @@ impl BackgroundLoad {
             "gpu_status": self.gpu_status,
             "gpu_other_processes_avg_pct": s.gpu_other_avg_pct,
             "gpu_other_processes_peak_pct": s.gpu_other_peak_pct,
+            "gpu_game_avg_pct": s.gpu_game_avg_pct,
+            "gpu_contention_avg_pct": s.gpu_contention_avg_pct,
+            "gpu_contention_peak_pct": s.gpu_contention_peak_pct,
+            "gpu_samples": s.gpu_samples,
+            "gpu_overlap_samples": s.gpu_overlap_samples,
             "sampling_cost_ms_avg": cost_avg,
             "sampling_cost_ms_max": cost_max,
             "system_cleanliness": verdict.as_ref().map(|(v, _)| *v),
             "cleanliness_reasons": verdict.map(|(_, r)| r).unwrap_or_default(),
             "thresholds": {
                 "cpu_other_avg_pct": CPU_OTHER_AVG_MAX_PCT,
-                "gpu_other_avg_pct": GPU_OTHER_AVG_MAX_PCT,
+                "gpu_contention_avg_pct": GPU_CONTENTION_AVG_MAX_PCT,
+                "gpu_overlap_max_pct": GPU_OVERLAP_MAX_PCT,
                 "vram_other_avg_mib": VRAM_OTHER_AVG_MAX_MIB,
                 "vram_other_avg_share": VRAM_OTHER_AVG_MAX_SHARE,
                 "ram_available_min_mib": RAM_AVAILABLE_MIN_MIB,
@@ -298,7 +368,7 @@ pub fn rows_from_json(v: &Value) -> Option<Vec<Row>> {
         .iter()
         .map(|row| {
             let a = row.as_array().filter(|a| a.len() == COLUMNS.len())?;
-            let mut out: Row = [None; 9];
+            let mut out: Row = [None; 11];
             for (slot, x) in out.iter_mut().zip(a) {
                 *slot = match x {
                     Value::Null => None,
@@ -320,7 +390,7 @@ pub fn check_json(v: &Value) -> Vec<String> {
     let vram_total = v.get("vram_total_mib").and_then(Value::as_f64);
     let verdict = cleanliness(&s, vram_total);
     let n = |o: Option<f64>| o.map_or(Value::Null, |x| json!(x));
-    let expect: [(&str, Value); 15] = [
+    let expect: [(&str, Value); 20] = [
         ("background_process_count", s.process_count_peak.map_or(Value::Null, |x| json!(x as u64))),
         ("background_process_count_avg", n(s.process_count_avg)),
         ("ram_other_processes_avg_mib", n(s.ram_other_avg_mib)),
@@ -334,6 +404,11 @@ pub fn check_json(v: &Value) -> Vec<String> {
         ("vram_other_processes_peak_mib", n(s.vram_other_peak_mib)),
         ("gpu_other_processes_avg_pct", n(s.gpu_other_avg_pct)),
         ("gpu_other_processes_peak_pct", n(s.gpu_other_peak_pct)),
+        ("gpu_game_avg_pct", n(s.gpu_game_avg_pct)),
+        ("gpu_contention_avg_pct", n(s.gpu_contention_avg_pct)),
+        ("gpu_contention_peak_pct", n(s.gpu_contention_peak_pct)),
+        ("gpu_samples", json!(s.gpu_samples)),
+        ("gpu_overlap_samples", json!(s.gpu_overlap_samples)),
         ("system_cleanliness", verdict.as_ref().map_or(Value::Null, |(c, _)| json!(c))),
         ("cleanliness_reasons", json!(verdict.map(|(_, r)| r).unwrap_or_default())),
     ];
@@ -344,6 +419,20 @@ pub fn check_json(v: &Value) -> Vec<String> {
         .collect();
     if v.get("samples").and_then(Value::as_u64) != Some(rows.len() as u64) {
         bad.push("background.samples does not match the series".into());
+    }
+    if v.get("columns") != Some(&json!(COLUMNS)) {
+        bad.push("background.columns are not this version's columns".into());
+    }
+    let thresholds = json!({
+        "cpu_other_avg_pct": CPU_OTHER_AVG_MAX_PCT,
+        "gpu_contention_avg_pct": GPU_CONTENTION_AVG_MAX_PCT,
+        "gpu_overlap_max_pct": GPU_OVERLAP_MAX_PCT,
+        "vram_other_avg_mib": VRAM_OTHER_AVG_MAX_MIB,
+        "vram_other_avg_share": VRAM_OTHER_AVG_MAX_SHARE,
+        "ram_available_min_mib": RAM_AVAILABLE_MIN_MIB,
+    });
+    if !v.get("thresholds").is_some_and(|t| crate::verify::json_close(t, &thresholds)) {
+        bad.push("background.thresholds are not this version's thresholds".into());
     }
     bad
 }
@@ -368,6 +457,8 @@ pub(crate) mod tests {
                 cpu_game_pct: 10.0,
                 vram_other_mib: vram_other,
                 gpu_other_pct: Some(0.5),
+                gpu_game_pct: Some(90.0),
+                gpu_contention_pct: Some(0.5),
             }),
             samples: (0..60)
                 .map(|i| Sample {
@@ -380,6 +471,8 @@ pub(crate) mod tests {
                     cpu_game_pct: 35.0,
                     vram_other_mib: vram_other,
                     gpu_other_pct: Some(0.5),
+                    gpu_game_pct: Some(92.0),
+                    gpu_contention_pct: Some(0.5),
                 })
                 .collect(),
             cost_ms: vec![2.0, 3.0],
@@ -440,14 +533,62 @@ pub(crate) mod tests {
     fn unavailable_gpu_counters_are_null_not_zero() {
         let mut load = sample_load(1.0, None);
         for s in &mut load.samples {
-            s.gpu_other_pct = None;
+            (s.gpu_other_pct, s.gpu_game_pct, s.gpu_contention_pct) = (None, None, None);
         }
         load.gpu_status = "unavailable: PDH counter missing".into();
         let v = load.to_json();
         assert_eq!(v["vram_other_processes_avg_mib"], Value::Null);
         assert_eq!(v["gpu_other_processes_avg_pct"], Value::Null);
+        assert_eq!((v["gpu_contention_avg_pct"].clone(), v["gpu_samples"].clone()), (Value::Null, json!(0)));
         assert_eq!(v["system_cleanliness"], json!(CLEAN));
         assert!(check_json(&v).is_empty());
+    }
+
+    /// The live case of 2026-12-13: other processes' counters read up to
+    /// 99 % of an engine the title was rendering on at full rate. Only the
+    /// others' share of the title's engine counts, and only in samples whose
+    /// shares add up to a possible total.
+    #[test]
+    fn gpu_contention_counts_only_consistent_samples_of_the_title_engine() {
+        let mut load = sample_load(1.0, Some(400.0));
+        // Others busy on an engine the title does not use: no contention.
+        for s in &mut load.samples {
+            (s.gpu_other_pct, s.gpu_game_pct, s.gpu_contention_pct) = (Some(60.0), Some(95.0), Some(1.0));
+        }
+        assert_eq!(load.cleanliness().unwrap(), (CLEAN, Vec::new()));
+        assert_eq!(load.gpu_attribution_text(), "consistent (60 samples)");
+        // Real contention on the title's engine, shares adding up.
+        for s in &mut load.samples {
+            (s.gpu_game_pct, s.gpu_contention_pct) = (Some(80.0), Some(12.0));
+        }
+        assert_eq!(
+            load.cleanliness().unwrap(),
+            (ELEVATED, vec!["background_gpu_on_title_engine_avg=12.0%".to_owned()])
+        );
+        // Overlapping counters (title 95 % + others 90 %): those samples
+        // decide nothing, the consistent rest does.
+        for (i, s) in load.samples.iter_mut().enumerate() {
+            (s.gpu_game_pct, s.gpu_contention_pct) = if i < 40 { (Some(95.0), Some(90.0)) } else { (Some(93.0), Some(2.0)) };
+        }
+        let sum = load.summary();
+        assert_eq!((sum.gpu_samples, sum.gpu_overlap_samples), (60, 40));
+        assert_eq!(sum.gpu_contention_avg_pct, Some(2.0));
+        assert_eq!(load.cleanliness().unwrap(), (CLEAN, Vec::new()));
+        assert!(load.gpu_attribution_text().starts_with("overlapping in 40 of 60 samples"));
+        let v = load.to_json();
+        assert_eq!((v["gpu_overlap_samples"].clone(), v["gpu_contention_peak_pct"].clone()), (json!(40), json!(2.0)));
+        assert!(check_json(&v).is_empty(), "{:?}", check_json(&v));
+        // Every sample overlapping: no GPU criterion at all.
+        for s in &mut load.samples {
+            (s.gpu_game_pct, s.gpu_contention_pct) = (Some(95.0), Some(90.0));
+        }
+        assert_eq!(load.summary().gpu_contention_avg_pct, None);
+        assert_eq!(load.cleanliness().unwrap(), (CLEAN, Vec::new()));
+        // Edited columns or thresholds are found.
+        let mut bad = load.to_json();
+        bad["thresholds"]["gpu_overlap_max_pct"] = json!(500.0);
+        bad["columns"][9] = json!("x");
+        assert_eq!(check_json(&bad).len(), 2, "{:?}", check_json(&bad));
     }
 
     /// The privacy guarantee of the report side: every value of the

@@ -136,6 +136,7 @@ impl EnvLock {
         self.applied.weather
     }
 
+    #[cfg(test)]
     pub fn time_applied(&self) -> bool {
         self.applied.time
     }

@@ -67,13 +67,18 @@ pub struct Config {
     /// Environment only (`BENCHFLIGHT_RUN_INDEX`): number of the first run
     /// written by this process (1-based).
     pub first_run_index: u32,
+    /// Environment only (`BENCHFLIGHT_SERIES_RUNS`): measured runs of the
+    /// whole series when the runner flies them in several processes
+    /// (`run.of` and the series summary's `runs_planned`).
+    pub series_runs: Option<u32>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            hotkey_vk: 0x77,
-            hotkey_name: "F8".to_owned(),
+            // F6: free in the ports tested (Legend binds F5 and F7 to F10).
+            hotkey_vk: 0x75,
+            hotkey_name: "F6".to_owned(),
             auto_start: false,
             auto_start_delay_s: 10.0,
             exit_after_run: false,
@@ -93,6 +98,7 @@ impl Default for Config {
             preset: Preset::Custom,
             series_dir: None,
             first_run_index: 1,
+            series_runs: None,
         }
     }
 }
@@ -132,17 +138,42 @@ fn parse_secs(v: &str, max: f64) -> Option<f64> {
         .filter(|s| s.is_finite() && (0.0..=max).contains(s))
 }
 
-/// Relative paths are resolved against the folder of the `.asi`.
-/// Paths may not climb out of it with `..` (keeps output where users look).
+/// `route` and `output_dir`: relative paths only, resolved against the
+/// folder of the `.asi`, and never climbing out of it with `..`. Absolute,
+/// rooted (`\x`), drive-relative (`D:x`) and network (`\\server\share`)
+/// paths are refused: BenchFlight reads and writes only below its own
+/// folder, and never opens a network path (which would log in to that
+/// server with the user's credentials).
 fn sane_rel_path(v: &str) -> Option<PathBuf> {
-    let p = PathBuf::from(v.trim().trim_matches('"'));
-    if v.trim().is_empty()
-        || p.components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        None
+    let v = v.trim().trim_matches('"');
+    let p = PathBuf::from(v);
+    let ok = !v.is_empty()
+        && !v.starts_with(['\\', '/'])
+        && p.components()
+            .all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
+    ok.then_some(p)
+}
+
+/// `BENCHFLIGHT_SERIES_DIR`: an absolute path on a local drive (`X:\...`),
+/// without `..`; network and device paths are refused.
+pub fn local_absolute_dir(v: &str) -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+    let p = PathBuf::from(v.trim());
+    let mut parts = p.components();
+    let local_drive = matches!(parts.next(), Some(Component::Prefix(x)) if matches!(x.kind(), Prefix::Disk(_)));
+    let rest_ok = matches!(parts.next(), Some(Component::RootDir))
+        && parts.all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    (local_drive && rest_ok).then_some(p)
+}
+
+/// A setting name as it may appear in a warning: a plain identifier, else
+/// nothing (the INI may hold anything left of `=`; warnings reach the
+/// result files and never echo what the user typed beyond a known shape).
+fn shown_key(key: &str) -> String {
+    if (1..=32).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+        format!("`{key}`")
     } else {
-        Some(p)
+        "a setting".into()
     }
 }
 
@@ -173,9 +204,13 @@ impl Config {
                 continue;
             }
             if !c.apply(&key, value) {
-                warnings.push(format!(
-                    "ini line {n}: invalid or unknown setting `{key} = {value}`"
-                ));
+                // The value itself is never repeated: it may be a path or a
+                // name, and warnings reach the result files.
+                warnings.push(if KEYS.contains(&key.as_str()) {
+                    format!("ini line {n}: invalid value for {} (kept the default)", shown_key(&key))
+                } else {
+                    format!("ini line {n}: unknown setting {} (ignored)", shown_key(&key))
+                });
             }
         }
         c
@@ -194,8 +229,13 @@ impl Config {
             "exit_after_run" => parse_bool(value).map(|v| self.exit_after_run = v),
             "route" => sane_rel_path(value).map(|v| self.route = v),
             "output_dir" => sane_rel_path(value).map(|v| self.output_dir = v),
+            // The label ends the result folder's name: Windows drops a
+            // trailing dot from a folder name, so a label never ends (or
+            // starts) with one and the folder keeps the name it was given.
             "label" => {
                 let ok = value.len() <= 48
+                    && !value.starts_with('.')
+                    && !value.ends_with('.')
                     && value
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
@@ -214,6 +254,7 @@ impl Config {
             },
             "disable_dof" => match lower.as_str() {
                 "route" => set(&mut self.disable_dof, Override::Route),
+                "keep" => set(&mut self.disable_dof, Override::Keep),
                 _ => parse_bool(value).map(|v| self.disable_dof = Override::Set(v)),
             },
             "strict_sys_pause" => parse_bool(value).map(|v| self.strict_sys_pause = v),
@@ -249,33 +290,35 @@ impl Config {
     /// `BENCHFLIGHT_OUTPUT`, `BENCHFLIGHT_LABEL`, `BENCHFLIGHT_RUNS` (measured
     /// runs, 0 = prewarm only), `BENCHFLIGHT_WARMUP_RUNS` and
     /// `BENCHFLIGHT_PRESET` override the INI;
-    /// `BENCHFLIGHT_SERIES_DIR` (absolute) and `BENCHFLIGHT_RUN_INDEX` exist
-    /// only as environment variables (set by the runner).
+    /// `BENCHFLIGHT_SERIES_DIR` (absolute), `BENCHFLIGHT_RUN_INDEX` and
+    /// `BENCHFLIGHT_SERIES_RUNS` exist only as environment variables (for a
+    /// series flown in several processes).
     pub fn apply_env(&mut self, get: impl Fn(&str) -> Option<String>, warnings: &mut Vec<String>) {
         if let Some(v) = get("BENCHFLIGHT_SERIES_DIR").filter(|v| !v.trim().is_empty()) {
-            let p = PathBuf::from(v.trim());
-            if p.is_absolute()
-                && !p
-                    .components()
-                    .any(|c| matches!(c, std::path::Component::ParentDir))
-            {
-                self.series_dir = Some(p);
-            } else {
-                warnings.push(format!(
-                    "environment BENCHFLIGHT_SERIES_DIR={v} ignored (must be absolute)"
-                ));
+            match local_absolute_dir(&v) {
+                Some(p) => self.series_dir = Some(p),
+                None => warnings.push(
+                    "environment BENCHFLIGHT_SERIES_DIR ignored (must be an absolute folder on a local drive, without `..`)"
+                        .into(),
+                ),
             }
         }
         if let Some(v) = get("BENCHFLIGHT_RUN_INDEX").filter(|v| !v.trim().is_empty()) {
             match v.trim().parse::<u32>() {
                 Ok(n) if (1..=9999).contains(&n) => self.first_run_index = n,
-                _ => warnings.push(format!("environment BENCHFLIGHT_RUN_INDEX={v} ignored")),
+                _ => warnings.push("environment BENCHFLIGHT_RUN_INDEX ignored (1 to 9999)".into()),
+            }
+        }
+        if let Some(v) = get("BENCHFLIGHT_SERIES_RUNS").filter(|v| !v.trim().is_empty()) {
+            match v.trim().parse::<u32>() {
+                Ok(n) if (1..=MAX_RUNS).contains(&n) => self.series_runs = Some(n),
+                _ => warnings.push(format!("environment BENCHFLIGHT_SERIES_RUNS ignored (1 to {MAX_RUNS})")),
             }
         }
         if let Some(v) = get("BENCHFLIGHT_RUNS").filter(|v| !v.trim().is_empty()) {
             match v.trim().parse::<u32>() {
                 Ok(n) if n <= MAX_RUNS => self.measured_runs = n,
-                _ => warnings.push(format!("environment BENCHFLIGHT_RUNS={v} ignored (invalid)")),
+                _ => warnings.push(format!("environment BENCHFLIGHT_RUNS ignored (0 to {MAX_RUNS})")),
             }
         }
         for (var, key) in [
@@ -290,7 +333,7 @@ impl Config {
             if let Some(v) = get(var).filter(|v| !v.trim().is_empty())
                 && !self.apply(key, v.trim())
             {
-                warnings.push(format!("environment {var}={v} ignored (invalid)"));
+                warnings.push(format!("environment {var} ignored (invalid value)"));
             }
         }
         if self.measured_runs == 0 && self.warmup_runs_effective() == 0 {
@@ -323,7 +366,8 @@ impl Config {
     }
 
     /// Renders an INI that [`Config::parse`] reads back to the same values
-    /// (environment-only fields excluded). Used by the runner.
+    /// (environment-only fields excluded): `BenchFlightRunner check-ini`
+    /// shows every setting as BenchFlight reads it.
     pub fn to_ini(&self) -> String {
         fn ov<T>(o: &Override<T>, f: impl Fn(&T) -> String) -> String {
             match o {
@@ -334,8 +378,8 @@ impl Config {
         }
         let b = |v: bool| if v { "true" } else { "false" };
         let mut out = String::from(
-            "; BenchFlight.ini - written by BenchFlight Runner. See the shipped\n\
-             ; BenchFlight.ini for a description of every setting.\n\n[BenchFlight]\n",
+            "; BenchFlight.ini as BenchFlight reads it (BenchFlightRunner check-ini).\n\
+             ; See the shipped BenchFlight.ini for a description of every setting.\n\n[BenchFlight]\n",
         );
         let lines = [
             ("hotkey", self.hotkey_name.clone()),
@@ -375,6 +419,30 @@ impl Config {
 
 /// Upper bound for `measured_runs`.
 pub const MAX_RUNS: u32 = 100;
+
+/// Every key [`Config::apply`] knows (`runs` is the older name of
+/// `measured_runs`).
+pub const KEYS: [&str; 19] = [
+    "hotkey",
+    "auto_start",
+    "auto_start_delay_s",
+    "exit_after_run",
+    "route",
+    "output_dir",
+    "label",
+    "time_of_day",
+    "weather",
+    "disable_dof",
+    "strict_sys_pause",
+    "max_streaming_pause_ms",
+    "beep",
+    "image_wait_s",
+    "measured_runs",
+    "runs",
+    "warmup_runs",
+    "between_runs_pause_s",
+    "preset",
+];
 /// Upper bound for `warmup_runs`.
 pub const MAX_WARMUP_RUNS: u32 = 1;
 
@@ -437,6 +505,87 @@ mod tests {
         let c = Config::parse(SHIPPED_INI, &mut w);
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(c, Config::default());
+    }
+
+    /// Found by the audit: absolute, rooted and network paths were accepted,
+    /// `disable_dof = keep` was refused, and warnings repeated what the user
+    /// typed (a path, a name) into the result files.
+    #[test]
+    fn paths_stay_below_the_mod_folder_and_warnings_never_echo_values() {
+        let mut w = Vec::new();
+        let c = Config::parse(
+            "route = routes\\my.flight\noutput_dir = .\\out\\sub\n",
+            &mut w,
+        );
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!((c.route, c.output_dir), (PathBuf::from(r"routes\my.flight"), PathBuf::from(r".\out\sub")));
+        for bad in [
+            r"C:\Windows\Temp",
+            r"\\nas\home\alice\x.flight",
+            r"\\?\C:\x",
+            r"\rooted\x",
+            "/rooted/x",
+            r"D:relative",
+            r"..\up",
+            r"routes\..\..\up",
+            "",
+        ] {
+            let mut w = Vec::new();
+            let c = Config::parse(&format!("route = {bad}\noutput_dir = {bad}\n"), &mut w);
+            assert_eq!((c.route.clone(), c.output_dir.clone()), (Config::default().route, Config::default().output_dir), "{bad}");
+            assert_eq!(w.len(), 2, "{bad}: {w:?}");
+            for warning in &w {
+                assert!(warning.contains("invalid value for `"), "{warning}");
+                assert!(bad.is_empty() || !warning.contains(bad), "{warning} repeats {bad}");
+            }
+        }
+        // Unknown keys are named only when they look like a setting name.
+        let mut w = Vec::new();
+        Config::parse("ruote = x\nlabel = alice smith\nC:\\Users\\alice\\x = 1\n", &mut w);
+        assert_eq!(
+            w,
+            vec![
+                "ini line 1: unknown setting `ruote` (ignored)".to_owned(),
+                "ini line 2: invalid value for `label` (kept the default)".to_owned(),
+                "ini line 3: unknown setting a setting (ignored)".to_owned(),
+            ]
+        );
+        assert!(w.iter().all(|x| !x.contains("alice")));
+        // `keep` is accepted for all three environment settings.
+        let mut w = Vec::new();
+        let c = Config::parse("time_of_day = keep\nweather = keep\ndisable_dof = keep\n", &mut w);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!((c.time_of_day, c.weather, c.disable_dof), (Override::Keep, Override::Keep, Override::Keep));
+        // Every known key is listed, and the shipped INI uses only those.
+        for line in SHIPPED_INI.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with([';', '#', '['])) {
+            let key = line.split('=').next().unwrap().trim();
+            assert!(KEYS.contains(&key), "{key}");
+        }
+    }
+
+    #[test]
+    fn the_series_folder_of_the_runner_must_be_local_and_absolute() {
+        let env = |dir: &'static str, runs: &'static str| {
+            move |k: &str| match k {
+                "BENCHFLIGHT_SERIES_DIR" => Some(dir.to_owned()),
+                "BENCHFLIGHT_SERIES_RUNS" => Some(runs.to_owned()),
+                _ => None,
+            }
+        };
+        let mut c = Config::default();
+        let mut w = Vec::new();
+        c.apply_env(env(r"D:\Runs\20261213-101500Z_city_60s", "5"), &mut w);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!((c.series_dir, c.series_runs), (Some(PathBuf::from(r"D:\Runs\20261213-101500Z_city_60s")), Some(5)));
+        for bad in [r"\\nas\runs\x", r"\\?\UNC\nas\x", r"relative\x", r"D:x", r"D:\Runs\..\x", r"\rooted"] {
+            let mut c = Config::default();
+            let mut w = Vec::new();
+            c.apply_env(env(bad, "0"), &mut w);
+            assert_eq!(c.series_dir, None, "{bad}");
+            assert_eq!(c.series_runs, None);
+            assert_eq!(w.len(), 2, "{w:?}");
+            assert!(w.iter().all(|x| !x.contains(bad)), "{w:?}");
+        }
     }
 
     #[test]
@@ -623,8 +772,28 @@ mod tests {
     }
 
     #[test]
+    fn a_label_never_starts_or_ends_with_a_dot() {
+        // Windows would drop the trailing dot of the result folder's name.
+        for bad in ["legend-v0.3.", ".hidden", ".", "..", "a b", "x!"] {
+            let mut c = Config::default();
+            assert!(!c.apply("label", bad), "{bad}");
+            assert_eq!(c.label, "", "{bad}");
+        }
+        for good in ["legend-v0.3.0", "larpcity_0.9", "a", "", &"x".repeat(48)] {
+            let mut c = Config::default();
+            assert!(c.apply("label", good), "{good}");
+            assert_eq!(c.label, good);
+        }
+        assert!(!Config::default().apply("label", &"x".repeat(49)));
+    }
+
+    #[test]
     fn hotkeys_and_override_resolution() {
         assert_eq!(parse_hotkey("f8"), Some(0x77));
+        // The default is F6 (Legend binds F5 and F7 to F10 itself).
+        let d = Config::default();
+        assert_eq!((d.hotkey_vk, d.hotkey_name.as_str()), (0x75, "F6"));
+        assert_eq!(parse_hotkey(&d.hotkey_name), Some(d.hotkey_vk));
         assert_eq!(parse_hotkey("F24"), Some(0x87));
         assert_eq!(parse_hotkey("0x7A"), Some(0x7A));
         assert_eq!(parse_hotkey("k"), Some(u16::from(b'K')));
