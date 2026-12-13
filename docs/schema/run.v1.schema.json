@@ -467,7 +467,17 @@
         "strict_sys_pause",
         "max_streaming_pause_ms",
         "preset"
-      ]
+      ],
+      "properties": {
+        "overlay": {
+          "enum": [
+            "on",
+            "between_runs",
+            "off"
+          ],
+          "description": "the configured overlay mode (BenchFlight.ini overlay); absent in documents written before it existed"
+        }
+      }
     },
     "measurement": {
       "type": "object",
@@ -1315,6 +1325,32 @@
         "seal": {
           "type": "string",
           "description": "VALIDATED \u00b7 1080P-STANDARD / VALIDATED \u00b7 1440P-HIGH, CUSTOM (NON-COMPLIANT: <reasons>), CUSTOM / UNRANKED (preset custom) or NOT RATED (prewarm run). Also in the CSV header (settings_seal) and the TXT summary."
+        }
+      }
+    },
+    "overlay": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "The live status overlay during this run: a window of its own above the game (click-through, never focused), not drawn into the game's frames. null or absent = not recorded (documents written before it existed).",
+      "required": [
+        "mode",
+        "shown_while_measuring"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "on",
+            "between_runs",
+            "off"
+          ],
+          "description": "the mode in effect: config.overlay, or off when the overlay window could not be made (a note says why)"
+        },
+        "shown_while_measuring": {
+          "type": "boolean",
+          "description": "the overlay was on screen at one of its updates (4 a second) while the run measured"
         }
       }
     },

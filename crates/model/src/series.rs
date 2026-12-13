@@ -258,6 +258,20 @@ pub fn series_summary(runs: &[(String, Value)], runs_planned: u32, notes: Vec<St
     if fg.len() > 1 {
         warnings.push(format!("runs differ in frame generation: {}", fg.join(", ")));
     }
+    // A window above the game can change how Windows composes its frames:
+    // runs measured with and without the overlay on screen are named.
+    let shown = |d: &Value| d.pointer("/overlay/shown_while_measuring").and_then(Value::as_bool);
+    let with: Vec<String> = valid_runs
+        .iter()
+        .filter(|(_, d)| shown(d) == Some(true))
+        .map(|(_, d)| d.pointer("/run/index").and_then(Value::as_u64).unwrap_or(0).to_string())
+        .collect();
+    if !with.is_empty() && valid_runs.iter().any(|(_, d)| shown(d) == Some(false)) {
+        warnings.push(format!(
+            "the overlay was on screen while run(s) {} measured and not while the others did",
+            with.join(", ")
+        ));
+    }
     for (_, d) in &valid_runs {
         if cleanliness(d) == Some(crate::background::ELEVATED) {
             warnings.push(format!(
@@ -692,6 +706,40 @@ mod tests {
                 (format!("run_{idx:02}.json"), rep.to_json(&c))
             })
             .collect()
+    }
+
+    #[test]
+    fn runs_measured_with_and_without_the_overlay_on_screen_are_named() {
+        use crate::config::OverlayMode;
+        use crate::report::OverlayRecord;
+        let c = Config::default();
+        let docs = |shown: &[Option<bool>]| -> Vec<(String, Value)> {
+            shown
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let idx = i as u32 + 1;
+                    let mut rep = sample_report(idx, 60.0, true);
+                    rep.overlay = s.map(|shown_while_measuring| OverlayRecord { mode: OverlayMode::On, shown_while_measuring });
+                    (format!("run_{idx:02}.json"), rep.to_json(&c))
+                })
+                .collect()
+        };
+        let warned = |shown: &[Option<bool>]| -> Vec<String> {
+            series_summary(&docs(shown), 3, Vec::new())["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|w| w.as_str().filter(|w| w.contains("overlay")).map(str::to_owned))
+                .collect()
+        };
+        assert_eq!(
+            warned(&[Some(false), Some(true), Some(true)]),
+            ["the overlay was on screen while run(s) 2, 3 measured and not while the others did"]
+        );
+        for same in [[Some(true); 3], [Some(false); 3], [None; 3], [None, Some(true), None]] {
+            assert!(warned(&same).is_empty(), "{same:?}");
+        }
     }
 
     #[test]

@@ -55,6 +55,33 @@ To remove it, delete `BenchFlight.asi`, `BenchFlight.ini`, `routes\` and
    - **Restore:** the player returns to where they stood.
 4. To cancel, press F6 again. The player is restored either way.
 
+### The overlay
+
+A small panel at the top right of the game window says what BenchFlight is
+doing: ready, warm-up, which run is recording and how far it is, what comes
+next, the time the series still needs, warnings (background load, settings
+that differ from the preset, a first flight with cold caches), the cancel
+key and, at the end, the result and where it was saved. When F6 is refused
+(menu, pause, loading, or BenchFlight is off for this session), the panel
+says why.
+
+The panel is a window of its own above the game, not drawn into the game's
+frames: it takes no click and never the focus, and it is only on screen
+while the game window is in front. `overlay` in `BenchFlight.ini` (or
+`BENCHFLIGHT_OVERLAY`) chooses:
+
+| Value | The panel |
+|---|---|
+| `on` (default) | always shown, also while a run measures |
+| `between_runs` | hidden while a run measures and in the last 2 s of the warm-up before it |
+| `off` | never shown |
+
+A window above the game can change how Windows composes the screen (for
+example, the game may leave independent flip). For results you publish,
+`between_runs` keeps the panel away from every measured frame. Every run
+records the mode in effect and whether the panel was on screen while it
+measured (`overlay` in `run_NN.json`, `Overlay:` in `run_NN.txt`).
+
 After a fresh start of the game, finish the story introduction before the
 first benchmark. While it runs, the game renders a much lighter scene, so a
 run is not comparable with runs without it, and it can take the player over
@@ -193,6 +220,7 @@ afterwards. These INI keys can be overridden with environment variables:
 | `BENCHFLIGHT_OUTPUT` | `output_dir` |
 | `BENCHFLIGHT_LABEL` | `label`, for example the port and its version |
 | `BENCHFLIGHT_PRESET` | `preset` (`custom`, `1080p-standard`, `1440p-high`) |
+| `BENCHFLIGHT_OVERLAY` | `overlay` (`on`, `between_runs`, `off`); automated runs usually want `between_runs` or `off` |
 
 A series can also be flown with one game process per run, so that every
 run starts in a fresh process. The process that flies run N then gets

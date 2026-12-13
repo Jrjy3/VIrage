@@ -9,6 +9,39 @@ use std::path::{Path, PathBuf};
 use crate::route::{parse_bool, parse_hhmm, valid_weather};
 use crate::settings::Preset;
 
+/// When the live status overlay is on screen (ROADMAP stage C). It is never
+/// drawn into the game's frames: it is a window of its own above the game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayMode {
+    /// Shown whenever the game is the foreground window.
+    On,
+    /// Hidden while a run measures (and in the last seconds before it), shown
+    /// for the start, the warm-up, the pauses and the result: no window above
+    /// the game while frames are measured.
+    BetweenRuns,
+    /// No overlay window at all (headless runs).
+    Off,
+}
+
+impl OverlayMode {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::BetweenRuns => "between_runs",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "on" | "true" => Some(Self::On),
+            "between_runs" => Some(Self::BetweenRuns),
+            "off" | "false" => Some(Self::Off),
+            _ => None,
+        }
+    }
+}
+
 /// `Route` = use the route file's value, `Keep` = leave the title alone.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Override<T> {
@@ -60,6 +93,8 @@ pub struct Config {
     /// Standard profile the runs are checked against (`custom` = none):
     /// decides the settings seal, never changes a setting of the title.
     pub preset: Preset,
+    /// The live status overlay (see [`OverlayMode`]).
+    pub overlay: OverlayMode,
     /// Environment only (`BENCHFLIGHT_SERIES_DIR`): write runs straight into
     /// this folder and leave the series summary to the runner (used by the
     /// runner's "fresh process per run" mode).
@@ -96,6 +131,7 @@ impl Default for Config {
             warmup_runs: None,
             between_runs_pause_s: 5.0,
             preset: Preset::Custom,
+            overlay: OverlayMode::On,
             series_dir: None,
             first_run_index: 1,
             series_runs: None,
@@ -281,6 +317,7 @@ impl Config {
                 parse_secs(value, 600.0).map(|v| self.between_runs_pause_s = v)
             }
             "preset" => Preset::parse(value).map(|p| self.preset = p),
+            "overlay" => OverlayMode::parse(value).map(|m| self.overlay = m),
             _ => None,
         }
         .is_some()
@@ -288,8 +325,8 @@ impl Config {
 
     /// `BENCHFLIGHT_AUTO=1`, `BENCHFLIGHT_EXIT=1`, `BENCHFLIGHT_ROUTE`,
     /// `BENCHFLIGHT_OUTPUT`, `BENCHFLIGHT_LABEL`, `BENCHFLIGHT_RUNS` (measured
-    /// runs, 0 = prewarm only), `BENCHFLIGHT_WARMUP_RUNS` and
-    /// `BENCHFLIGHT_PRESET` override the INI;
+    /// runs, 0 = prewarm only), `BENCHFLIGHT_WARMUP_RUNS`,
+    /// `BENCHFLIGHT_PRESET` and `BENCHFLIGHT_OVERLAY` override the INI;
     /// `BENCHFLIGHT_SERIES_DIR` (absolute), `BENCHFLIGHT_RUN_INDEX` and
     /// `BENCHFLIGHT_SERIES_RUNS` exist only as environment variables (for a
     /// series flown in several processes).
@@ -329,6 +366,7 @@ impl Config {
             ("BENCHFLIGHT_OUTPUT", "output_dir"),
             ("BENCHFLIGHT_LABEL", "label"),
             ("BENCHFLIGHT_PRESET", "preset"),
+            ("BENCHFLIGHT_OVERLAY", "overlay"),
         ] {
             if let Some(v) = get(var).filter(|v| !v.trim().is_empty())
                 && !self.apply(key, v.trim())
@@ -393,6 +431,7 @@ impl Config {
             ),
             ("between_runs_pause_s", fmt_num(self.between_runs_pause_s)),
             ("preset", self.preset.key().to_owned()),
+            ("overlay", self.overlay.key().to_owned()),
             ("route", self.route.display().to_string()),
             ("output_dir", self.output_dir.display().to_string()),
             ("label", self.label.clone()),
@@ -422,7 +461,7 @@ pub const MAX_RUNS: u32 = 100;
 
 /// Every key [`Config::apply`] knows (`runs` is the older name of
 /// `measured_runs`).
-pub const KEYS: [&str; 19] = [
+pub const KEYS: [&str; 20] = [
     "hotkey",
     "auto_start",
     "auto_start_delay_s",
@@ -442,6 +481,7 @@ pub const KEYS: [&str; 19] = [
     "warmup_runs",
     "between_runs_pause_s",
     "preset",
+    "overlay",
 ];
 /// Upper bound for `warmup_runs`.
 pub const MAX_WARMUP_RUNS: u32 = 1;
@@ -609,8 +649,30 @@ mod tests {
         c.max_streaming_pause_ms = 0.0;
         c.beep = false;
         c.preset = Preset::High1440;
+        c.overlay = OverlayMode::BetweenRuns;
         assert_eq!(Config::parse(&c.to_ini(), &mut w), c);
         assert!(w.is_empty(), "{w:?}");
+    }
+
+    #[test]
+    fn overlay_mode_from_ini_and_environment() {
+        let mut w = Vec::new();
+        assert_eq!(Config::default().overlay, OverlayMode::On);
+        for (v, m) in [("between_runs", OverlayMode::BetweenRuns), ("OFF", OverlayMode::Off), ("on", OverlayMode::On), ("false", OverlayMode::Off)] {
+            assert_eq!(Config::parse(&format!("overlay = {v}\n"), &mut w).overlay, m, "{v}");
+        }
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(Config::parse("overlay = sometimes\n", &mut w).overlay, OverlayMode::On);
+        assert_eq!(w, vec!["ini line 1: invalid value for `overlay` (kept the default)".to_owned()]);
+        let mut c = Config::default();
+        let mut w = Vec::new();
+        c.apply_env(|k| (k == "BENCHFLIGHT_OVERLAY").then(|| "between_runs".into()), &mut w);
+        assert_eq!((c.overlay, w.len()), (OverlayMode::BetweenRuns, 0));
+        c.apply_env(|k| (k == "BENCHFLIGHT_OVERLAY").then(|| "maybe".into()), &mut w);
+        assert_eq!((c.overlay, w.len()), (OverlayMode::BetweenRuns, 1));
+        for m in [OverlayMode::On, OverlayMode::BetweenRuns, OverlayMode::Off] {
+            assert_eq!(OverlayMode::parse(m.key()), Some(m));
+        }
     }
 
     #[test]

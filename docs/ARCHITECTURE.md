@@ -143,11 +143,49 @@ setup failures set, and then return at once.
 | worker | setup, series loop, files | engine lock only for short operations: start (with a plan built beforehand), cancel, watchdog, taking the result |
 | sampler (below normal priority) | memory telemetry every 0.5 s, background load every 1 s | reads only the status copy |
 | ETW consumer (below normal priority) | counts this process's DXGI present events | none |
+| overlay (below normal priority) | the status panel: its window, a 250 ms timer, layout and GDI drawing | the board lock for a copy of the worker's view; reads only the status copy |
 | log | — | the queue lock; only the worker writes the file |
 
 The worker never polls the engine lock. A preempted worker therefore cannot
 stall the render thread inside the hook. No lock is held across file I/O,
 and no file I/O runs on a title thread.
+
+### Live status overlay (`overlay.rs`)
+
+A panel at the top right of the game's client area (16 px inside, scaled
+with the window's DPI) says what happens and what comes next (ROADMAP
+C1-C3). It is never drawn into the title's frames: DXGI `Present` and the
+D3D12 queues stay untouched. It is a layered popup of its own
+(`WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE |
+WS_EX_TOOLWINDOW`, alpha 232), so it takes neither a click
+(`WM_NCHITTEST` gives `HTTRANSPARENT`) nor the focus (`WM_MOUSEACTIVATE`
+gives `MA_NOACTIVATE`), and it has no taskbar button.
+
+Its thread starts before the setup, so a failed setup is shown too, and
+updates the window four times a second from two sources: the board the
+worker writes (route, plan, stage, warnings, a short notice) and the
+engine's status copy (phase and progress of the run in flight). It never
+takes the engine lock. The panel is shown only while the foreground window
+belongs to this process; that window is the only one it looks at, so no
+other window of the desktop is listed or named.
+
+| Stage | Shown |
+|---|---|
+| setup running | nothing |
+| setup failed | 30 s, and again for 30 s at every press of the hotkey |
+| harness mode, waiting | until the series starts |
+| ready | 20 s |
+| preparing, warm-up, recording, restoring, writing, pause | while they last |
+| finished | 90 s |
+| notice (a refused hotkey) | 6 s |
+
+`overlay = between_runs` hides the panel while a run measures and in the
+last 2 s of the warm-up before it, so the composition change of hiding it
+has settled when the measurement starts. Every run records the mode in
+effect (`off` when the window could not be made, with a note) and whether
+the panel was on screen at any update while the run measured; a panel that
+was still on screen at the update that hides it counts as on screen.
+A panic in the overlay hides it for the rest of the session; the runs go on.
 
 ## 8. One run
 

@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::analysis::{self, Spike, WarmupSummary};
 use crate::background::{self, BackgroundLoad};
-use crate::config::{Config, Override};
+use crate::config::{Config, OverlayMode, Override};
 use crate::framegen::{self, FrameGenCheck};
 use crate::math::Vec3;
 use crate::settings::{RunFacts, SettingsRecord};
@@ -328,8 +328,36 @@ pub struct RunReport {
     /// UTC wall time of the measurement's time origin (`elapsed_ms` = 0),
     /// with milliseconds; `None` if the run never reached its measurement.
     pub measurement_start_utc: Option<String>,
+    /// The live status overlay during this run; `None` if not recorded.
+    pub overlay: Option<OverlayRecord>,
     pub notes: Vec<String>,
     pub integrity: Integrity,
+}
+
+/// The live status overlay during one run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverlayRecord {
+    /// The mode in effect: the configured one, or `off` when the overlay
+    /// window could not be made (a note says why).
+    pub mode: OverlayMode,
+    /// The overlay was on screen at one of its updates (4 a second) while the
+    /// run measured.
+    pub shown_while_measuring: bool,
+}
+
+impl OverlayRecord {
+    pub fn to_json(self) -> Value {
+        json!({ "mode": self.mode.key(), "shown_while_measuring": self.shown_while_measuring })
+    }
+
+    /// `between_runs, not on screen while measuring`.
+    pub fn describe(self) -> String {
+        match (self.mode, self.shown_while_measuring) {
+            (OverlayMode::Off, false) => "off".to_owned(),
+            (m, true) => format!("{}, on screen while measuring", m.key()),
+            (m, false) => format!("{}, not on screen while measuring", m.key()),
+        }
+    }
 }
 
 /// Lower-case hex SHA-256.
@@ -448,6 +476,7 @@ pub fn config_json(c: &Config) -> Value {
         "strict_sys_pause": c.strict_sys_pause,
         "max_streaming_pause_ms": c.max_streaming_pause_ms,
         "preset": c.preset.key(),
+        "overlay": c.overlay.key(),
     })
 }
 
@@ -490,6 +519,7 @@ pub fn definitions_json() -> Value {
         "first_flight_in_process": "True when no run was flown in this game process before this one: the title's shader, pipeline and streaming caches started cold (a prewarm run, warmup_runs = 1, avoids it).",
         "measurement_start_utc": "UTC wall time of the measurement's time origin (elapsed_ms = 0) with milliseconds, from a QueryPerformanceCounter / system time pair taken right after the run.",
         "restore_error_m": "Player flights: the distance between the player's position before the run and right after the restore put it back, read in the same script tick as the placement (it shows that the title took the position, not later physics). Camera flights: how far the untouched player moved during the run.",
+        "overlay": "The live status overlay: a window of its own above the game (click-through, never focused), not drawn into the game's frames. mode = the mode in effect (on: shown whenever the game is the foreground window; between_runs: hidden while a run measures and 2 s before; off: no window). shown_while_measuring = the overlay was on screen at one of its updates (4 a second) while this run measured. null = not recorded.",
         "frame_generation": format!("Present_Start events (IDs 42/55) of the Microsoft-Windows-DXGI ETW provider for this process only, counted in the measured QPC window on the busiest swap chain, divided by the title frames of the window (CSV rows). ratio >= {} = generated pictures (fg_detected), multiplier_est = round(ratio). No hook, no DXGI object of the title is touched. Needs a member of 'Performance Log Users' or an administrator; otherwise status = unavailable.", framegen::FG_RATIO_THRESHOLD),
         "settings": "The title's settings, only read (never written), at the start and at the end of the measurement: the 117 members of the reflected graphics/advanced/video structures of the settings manager's current block, its base profile (Series S / Series X), the applied output size and scaling mode and the final render size. fingerprint = SHA-256 of 'benchflight.settings.v1\\n' + the canonical JSON of the base profile and every member except display calibration (HDR brightness, black level, gamma) and the adapter/monitor choice. seal: VALIDATED \u{b7} <PRESET> when the run meets config.preset (output size, base profile, motion blur off, frame generation measured off, a valid prewarm run with the same fingerprint, settings applied and unchanged during the run, a valid run); CUSTOM (NON-COMPLIANT: <reasons>) when it does not; CUSTOM / UNRANKED without a preset; NOT RATED (prewarm run) for the prewarm run.",
         "background": format!("Every process except the title's, numbers only (no names). Process count: K32EnumProcesses (average and peak). RAM in use by others = installed - available - the title's working set; it therefore includes the kernel, drivers and the file cache in use, and the title's own memory outside its working set (modified pages). CPU of others = system busy time - the title's (GetSystemTimes / GetProcessTimes), as a share of all processors. VRAM of others = PDH 'GPU Process Memory(*)\\Local Usage' of every other process on the title's adapter (MiB = 2^20 bytes). GPU, per engine of the title's adapter, from the summed 'GPU Engine(*)\\Utilization Percentage': gpu_game_pct = the title's busiest engine, gpu_contention_pct = the others' share of that engine, gpu_other_pct = the others' busiest engine; Windows attributes engine time per process and under contention those shares can overlap, so a sample whose gpu_game_pct + gpu_contention_pct exceeds {} % is counted in gpu_overlap_samples and decides nothing. One sample every {} s from the start of the measurement plus a 1 s baseline before the run. ELEVATED_BACKGROUND_LOAD when cpu_other_avg >= {} %, the average gpu_contention_pct of the consistent samples >= {} %, vram_other_avg >= max({} MiB, {} x vram_total) or ram_available_min < {} MiB.", background::GPU_OVERLAP_MAX_PCT, background::INTERVAL_S, background::CPU_OTHER_AVG_MAX_PCT, background::GPU_CONTENTION_AVG_MAX_PCT, background::VRAM_OTHER_AVG_MAX_MIB, background::VRAM_OTHER_AVG_MAX_SHARE, background::RAM_AVAILABLE_MIN_MIB),
@@ -665,6 +695,7 @@ impl RunReport {
             "frame_generation": self.frame_generation.to_json(),
             "background": self.background.as_ref().map_or(Value::Null, BackgroundLoad::to_json),
             "settings": self.settings.to_json(&self.facts(config)),
+            "overlay": self.overlay.map_or(Value::Null, OverlayRecord::to_json),
             "definitions": definitions_json(),
             "notes": self.notes,
             "integrity": {
@@ -813,6 +844,9 @@ impl RunReport {
             );
         }
         t += &format!("Frame generation: {}\n", self.frame_generation.describe());
+        if let Some(o) = self.overlay {
+            t += &format!("Overlay: {}\n", o.describe());
+        }
         let s = self.settings.to_json(&self.facts(config));
         t += &format!(
             "Settings: {} | {}\n",
@@ -1192,6 +1226,22 @@ pub fn validate_run(doc: &Value) -> Result<(), Vec<String>> {
         Some(Value::Null) => {}
         Some(Value::String(t)) if is_utc_ms(t) => {}
         _ => errs.push("`/run/measurement_start_utc` must be null or UTC with milliseconds (2026-12-13T14:33:25.123Z)".into()),
+    }
+    // Absent or null in documents written before the overlay was recorded.
+    match doc.get("overlay") {
+        None | Some(Value::Null) => {}
+        Some(o) => {
+            let mode = o.get("mode").and_then(Value::as_str);
+            let shown = o.get("shown_while_measuring").and_then(Value::as_bool);
+            let well_formed = o.as_object().is_some_and(|m| m.len() == 2)
+                && mode.is_some_and(|m| ["on", "between_runs", "off"].contains(&m))
+                && shown.is_some();
+            if !well_formed {
+                errs.push("`overlay` must be null or {mode: on|between_runs|off, shown_while_measuring: bool}".into());
+            } else if mode == Some("off") && shown == Some(true) {
+                errs.push("an overlay that is off was never on screen".into());
+            }
+        }
     }
     if doc.pointer("/cold_cache/suspected") != doc.get("suspected_cold_cache") {
         errs.push("cold_cache.suspected must equal suspected_cold_cache".into());
@@ -1685,6 +1735,51 @@ pub(crate) mod tests {
         let doc = pre.to_json(&Config::default());
         validate_run(&doc).unwrap();
         assert_eq!((doc["is_warmup_run"].as_bool(), doc["run"]["index"].as_u64()), (Some(true), Some(0)));
+    }
+
+    #[test]
+    fn the_overlay_of_a_run_is_recorded_in_json_txt_and_the_report_hash() {
+        let c = Config::default();
+        let plain = sample_report(1, 60.0, true);
+        let doc = plain.to_json(&c);
+        assert_eq!(doc["overlay"], Value::Null, "not recorded");
+        assert_eq!(doc["config"]["overlay"], json!("on"));
+        assert!(!plain.to_txt(&c).contains("Overlay:"));
+        let cases = [
+            (OverlayMode::On, true, "on", "Overlay: on, on screen while measuring"),
+            (OverlayMode::BetweenRuns, false, "between_runs", "Overlay: between_runs, not on screen while measuring"),
+            (OverlayMode::Off, false, "off", "Overlay: off"),
+        ];
+        for (mode, shown, key, line) in cases {
+            let mut r = sample_report(1, 60.0, true);
+            r.overlay = Some(OverlayRecord { mode, shown_while_measuring: shown });
+            let doc = r.to_json(&c);
+            validate_run(&doc).unwrap();
+            assert_eq!(doc["overlay"], json!({ "mode": key, "shown_while_measuring": shown }));
+            let t = r.to_txt(&c);
+            assert!(t.contains(&format!("\n{line}\n")), "{t}");
+        }
+        // Part of the hashed document: flipping it breaks the report hash.
+        let mut r = sample_report(1, 60.0, true);
+        r.overlay = Some(OverlayRecord { mode: OverlayMode::On, shown_while_measuring: false });
+        let mut doc = r.to_json(&c);
+        let h = doc["integrity"]["report_sha256"].as_str().unwrap().to_owned();
+        assert_eq!(report_sha256(&doc), h);
+        doc["overlay"]["shown_while_measuring"] = json!(true);
+        assert_ne!(report_sha256(&doc), h);
+        // The validator refuses a malformed or contradictory record.
+        for bad in [
+            json!({ "mode": "sometimes", "shown_while_measuring": true }),
+            json!({ "mode": "on", "shown_while_measuring": "yes" }),
+            json!({ "mode": "on", "shown_while_measuring": true, "x": 1 }),
+            json!({ "mode": "off", "shown_while_measuring": true }),
+            json!("on"),
+        ] {
+            doc["overlay"] = bad.clone();
+            assert!(validate_run(&doc).is_err(), "{bad}");
+        }
+        doc.as_object_mut().unwrap().remove("overlay");
+        assert!(validate_run(&doc).is_ok(), "documents from before the overlay stay valid");
     }
 
     #[test]

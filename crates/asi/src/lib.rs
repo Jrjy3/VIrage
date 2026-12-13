@@ -28,6 +28,7 @@ pub mod envlock;
 pub mod game;
 pub mod hook;
 pub mod image;
+pub mod overlay;
 pub mod player;
 pub mod presents;
 mod privacy;
