@@ -9,7 +9,9 @@
 //!
 //! Every run is written as `prewarm.*` / `run_NN.*` (CSV first, parsed back,
 //! then JSON + TXT computed from exactly those rows), a series ends with
-//! `series_summary.json/.txt`. Files are written atomically (temp + rename).
+//! `series_summary.json/.txt` and `report.html` (every run read back from
+//! disk and checked by the verifier first). Files are written atomically
+//! (temp + rename).
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -26,7 +28,7 @@ use benchflight_model::report::{
     utc_iso8601, validate_run,
 };
 use benchflight_model::route::{ArcSpline, FlightRoute, MAX_ROUTE_BYTES, SHIPPED_ROUTES};
-use benchflight_model::{MOD_VERSION, series};
+use benchflight_model::{MOD_VERSION, html, series};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -372,6 +374,29 @@ pub fn write_series(dir: &Path, docs: &[(String, Value)], planned: u32, notes: V
     write_atomic(&dir.join("series_summary.json"), json.as_bytes()).map_err(io)?;
     write_atomic(&dir.join("series_summary.txt"), series::series_txt(&sum).as_bytes()).map_err(io)?;
     Ok(sum)
+}
+
+/// `report.html` over the runs of this series. Every run is read back from
+/// disk (JSON, CSV, the route file of the folder) and checked by the
+/// verifier, so the report shows exactly the files a reader receives;
+/// returns how many runs pass.
+pub fn write_report(dir: &Path, docs: &[(String, Value)], group: &str, route_file: &str) -> Result<usize, String> {
+    let route = std::fs::read(dir.join(route_file)).ok();
+    let mut runs = Vec::with_capacity(docs.len());
+    for (file, _) in docs {
+        let json = std::fs::read_to_string(dir.join(file)).map_err(|e| format!("cannot read {file}: {e}"))?;
+        let csv = std::fs::read(dir.join(file).with_extension("csv")).ok();
+        let files = html::RunFiles {
+            file,
+            json: &json,
+            csv: csv.as_deref(),
+            route: route.as_deref(),
+        };
+        runs.push(html::report_run(group, &files)?);
+    }
+    let page = html::render(&runs, &now_utc())?;
+    write_atomic(&dir.join("report.html"), page.as_bytes()).map_err(|e| format!("cannot write report.html: {e}"))?;
+    Ok(runs.iter().filter(|r| r.verified == Some(true)).count())
 }
 
 // ---------------------------------------------------------------------------
@@ -781,6 +806,11 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut Hotkey) -> bool 
         match write_series(&dir, &docs, c.measured_runs, notes) {
             Ok(sum) => info!("series summary written: {}", series::series_txt(&sum).lines().next().unwrap_or("")),
             Err(e) => error!("{e}"),
+        }
+        let group = if c.label.is_empty() { series_id.as_str() } else { c.label.as_str() };
+        match write_report(&dir, &docs, group, &ctx.route.file_name) {
+            Ok(n) => info!("report.html written: {n} of {} run(s) pass the verifier", docs.len()),
+            Err(e) => error!("report.html not written: {e}"),
         }
     }
     let ok = all_valid && !cancelled;
@@ -1223,6 +1253,31 @@ mod tests {
         let text = std::fs::read_to_string(dir.join("series_summary.json")).unwrap();
         let v = verify::verify_series(&text, &docs);
         assert!(v.passed(), "{}", v.to_text());
+        // report.html: all three runs, read back from disk and verified.
+        assert_eq!(write_report(&dir, &docs, "legend-1.2", &ctx.route.file_name), Ok(3));
+        let page = std::fs::read_to_string(dir.join("report.html")).unwrap();
+        assert!(page.starts_with("<!DOCTYPE html>"));
+        let open = r#"<script type="application/json" id="bf-data">"#;
+        let start = page.find(open).unwrap() + open.len();
+        let data: Value = serde_json::from_str(&page[start..start + page[start..].find("</script>").unwrap()]).unwrap();
+        assert_eq!(data["groups"][0]["name"], Value::String("legend-1.2".into()));
+        let runs = data["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 3);
+        for (r, (file, doc)) in runs.iter().zip(&docs) {
+            assert_eq!(r["file"].as_str(), Some(file.as_str()));
+            assert_eq!(r["verified"], Value::Bool(true), "{file}");
+            assert_eq!(r["dt"].as_array().unwrap().len() as u64, doc["frames"].as_u64().unwrap(), "{file}");
+            assert_eq!(r["fg"], Value::String("FG:Off".into()));
+        }
+        // A CSV edited after the series is reported as not verified.
+        let csv = std::fs::read_to_string(dir.join("run_02.csv")).unwrap();
+        let line = csv.lines().find(|l| l.starts_with("100,")).unwrap().to_owned();
+        let mut cols: Vec<&str> = line.split(',').collect();
+        cols[2] = "1.0000";
+        std::fs::write(dir.join("run_02.csv"), csv.replace(&line, &cols.join(","))).unwrap();
+        assert_eq!(write_report(&dir, &docs, "legend-1.2", &ctx.route.file_name), Ok(2));
+        // Missing run files are an error, not an empty report.
+        assert!(write_report(&dir, &[("run_09.json".into(), Value::Null)], "x", &ctx.route.file_name).unwrap_err().contains("run_09.json"));
         // Privacy: the folder lies under the user's profile (the temp
         // folder), yet no written file names that path or the account in it
         // (taken from the path: the source scan forbids the environment
@@ -1235,13 +1290,21 @@ mod tests {
             if p.extension().is_some_and(|x| x == "flight") {
                 continue; // the route file as shipped
             }
-            let text = String::from_utf8_lossy(&std::fs::read(&p).unwrap()).to_lowercase();
+            let mut text = String::from_utf8_lossy(&std::fs::read(&p).unwrap()).to_lowercase();
+            if p.extension().is_some_and(|x| x == "html") {
+                // The template is static (model::html tests it); scan the data.
+                let start = text.find("id=\"bf-data\">").unwrap();
+                text = text[start..start + text[start..].find("</script>").unwrap()].to_owned();
+            }
             for needle in [tmp.clone(), tmp.replace('\\', "\\\\"), tmp.replace('\\', "/")] {
                 assert!(!text.contains(&needle), "{} names {needle}", p.display());
             }
             assert!(!text.contains("\\users\\") && !text.contains("/users/"), "{}", p.display());
-            if account.len() >= 3 {
-                assert!(!text.contains(&account), "{} names the account", p.display());
+            // As a whole word: a short account name may be part of others
+            // ("dev" in "device_id").
+            let word = |c: char| c.is_alphanumeric() || "._-".contains(c);
+            if !account.is_empty() {
+                assert!(!text.split(|c: char| !word(c)).any(|w| w == account), "{} names the account", p.display());
             }
         }
         let _ = std::fs::remove_dir_all(dir);

@@ -413,6 +413,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shipped_ini_has_crlf_line_ends_on_every_checkout() {
+        // Compiled into the .asi: other line ends would change mod_sha256
+        // (.gitattributes pins them).
+        let lf = SHIPPED_INI.matches('\n').count();
+        assert!(lf > 50);
+        assert_eq!(SHIPPED_INI.matches("\r\n").count(), lf, "BenchFlight.ini must have CRLF line ends");
+        assert_eq!(SHIPPED_INI.matches('\r').count(), lf);
+    }
+
+    #[test]
     fn shipped_ini_parses_cleanly_to_the_defaults() {
         let mut w = Vec::new();
         let c = Config::parse(SHIPPED_INI, &mut w);

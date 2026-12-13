@@ -2,3 +2,9 @@
 # The same route must have the same bytes on every checkout and machine,
 # whatever core.autocrlf says.
 *.flight text eol=lf
+
+# Files compiled into BenchFlight.asi with include_str!: their bytes are part
+# of the binary and so of mod_sha256. Fixed line ends give the same binary
+# from every checkout (the INI keeps Windows line ends for Notepad).
+BenchFlight.ini text eol=crlf
+crates/model/assets/** text eol=lf

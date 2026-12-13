@@ -62,6 +62,42 @@ pub struct ReportRun {
     pub verified: Option<bool>,
 }
 
+/// The files of one run as read back from its series folder.
+#[derive(Clone, Copy, Debug)]
+pub struct RunFiles<'a> {
+    /// `run_NN.json` or `prewarm.json`.
+    pub file: &'a str,
+    pub json: &'a str,
+    pub csv: Option<&'a [u8]>,
+    pub route: Option<&'a [u8]>,
+}
+
+/// A report row from the files of one run: the document, the rows of its
+/// CSV and the verifier's verdict over exactly these bytes. A missing or
+/// unreadable CSV leaves the rows empty (the run then appears in the tables
+/// only) and fails the verifier.
+pub fn report_run(group: &str, f: &RunFiles<'_>) -> Result<ReportRun, String> {
+    let doc: Value = serde_json::from_str(f.json).map_err(|e| format!("{}: not JSON: {e}", f.file))?;
+    let frames = f
+        .csv
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .and_then(|t| crate::verify::parse_csv(t).ok())
+        .unwrap_or_default();
+    let check = crate::verify::verify_run(&crate::verify::RunInputs {
+        json: f.json,
+        csv: f.csv,
+        route: f.route,
+        ..crate::verify::RunInputs::default()
+    });
+    Ok(ReportRun {
+        group: group.to_owned(),
+        file: f.file.to_owned(),
+        doc,
+        frames,
+        verified: Some(check.passed()),
+    })
+}
+
 /// JSON text that cannot end the surrounding `<script>` element: `<`, `>`,
 /// `&` and the JavaScript line separators are written as `\u` escapes
 /// (they can only occur inside JSON strings, where the escape is valid).
@@ -105,6 +141,15 @@ fn run_json(r: &ReportRun, group: usize) -> Value {
         "route_sha": s("/route/sha256"),
         "m": metrics,
         "cold": d.get("suspected_cold_cache") == Some(&Value::Bool(true)),
+        "fg": d
+            .get("frame_generation")
+            .and_then(crate::framegen::FrameGenCheck::from_json)
+            .map_or_else(|| "FG:?".to_owned(), |f| f.short()),
+        "clean": d.pointer("/background/system_cleanliness").cloned().unwrap_or(Value::Null),
+        "clean_text": d
+            .get("background")
+            .filter(|b| !b.is_null())
+            .map_or_else(|| "not sampled".to_owned(), crate::background::verdict_from_json),
         "spikes": d.get("top_spikes").cloned().unwrap_or_else(|| json!([])),
         "t": t,
         "dt": dt,
@@ -259,6 +304,68 @@ mod tests {
     }
 
     #[test]
+    fn run_rows_carry_frame_generation_and_background_verdicts() {
+        let c = Config::default();
+        let make = |idx: u32, fg: u64, cpu: Option<f64>| {
+            let mut rep = sample_report(idx, 60.0, true);
+            rep.frame_generation = crate::framegen::FrameGenCheck::measured(3600 * fg, 1, 3600);
+            rep.background = cpu.map(|c| crate::background::tests::sample_load(c, Some(400.0)));
+            ReportRun {
+                group: "A".into(),
+                file: format!("run_{idx:02}.json"),
+                doc: rep.to_json(&c),
+                frames: Vec::new(),
+                verified: None,
+            }
+        };
+        let d = data_of(&render(&[make(1, 1, Some(1.0)), make(2, 2, Some(9.5)), make(3, 1, None)], "x").unwrap());
+        let r = &d["runs"];
+        assert_eq!((r[0]["fg"].as_str(), r[0]["clean"].as_str(), r[0]["clean_text"].as_str()), (Some("FG:Off"), Some("CLEAN"), Some("CLEAN")));
+        assert_eq!(r[1]["fg"], json!("FG:x2"));
+        assert_eq!(r[1]["clean"], json!("ELEVATED_BACKGROUND_LOAD"));
+        assert!(r[1]["clean_text"].as_str().unwrap().starts_with("ELEVATED_BACKGROUND_LOAD ("), "{}", r[1]["clean_text"]);
+        assert_eq!((r[2]["clean"].clone(), r[2]["clean_text"].as_str()), (Value::Null, Some("not sampled")));
+        // The series block of the group says the same.
+        let c = &d["groups"][0]["summary"]["comparability"];
+        assert_eq!((c["frame_generation"].as_str(), c["system_cleanliness"].as_str()), (Some("MIXED"), Some("ELEVATED_BACKGROUND_LOAD")));
+        // The template shows both columns and marks the bad values.
+        for needle in ["Frame gen", "Background", "r.fg", "r.clean"] {
+            assert!(TEMPLATE.contains(needle), "{needle}");
+        }
+    }
+
+    #[test]
+    fn rows_are_built_from_the_run_files_and_verified() {
+        let c = Config::default();
+        let rep = sample_report(1, 60.0, true);
+        let frames = sample_frames(60.0, false);
+        let mut rep2 = rep.clone();
+        let (csv, doc) = crate::report::finish_run(&mut rep2, &frames, &c).unwrap();
+        let json = serde_json::to_string_pretty(&doc).unwrap();
+        // The sample route hash names no file: the path check is skipped.
+        let files = RunFiles { file: "run_01.json", json: &json, csv: Some(csv.as_bytes()), route: None };
+        let r = report_run("A", &files).unwrap();
+        assert_eq!((r.group.as_str(), r.file.as_str(), r.frames.len()), ("A", "run_01.json", frames.len()));
+        assert_eq!(r.doc, doc);
+        // Exactly what the verifier says about these bytes.
+        let v = crate::verify::verify_run(&crate::verify::RunInputs { json: &json, csv: Some(csv.as_bytes()), ..Default::default() });
+        assert!(v.passed(), "{}", v.to_text());
+        assert_eq!(r.verified, Some(true));
+        // A route file that is not the declared one fails.
+        let other = crate::route::SHIPPED_ROUTES[1].1.as_bytes();
+        assert_eq!(report_run("A", &RunFiles { route: Some(other), ..files }).unwrap().verified, Some(false));
+        // An edited CSV fails the verifier; a missing CSV leaves no rows.
+        let edited = csv.replacen(",16.6667,", ",12.0000,", 1);
+        assert_ne!(edited, csv);
+        let r = report_run("A", &RunFiles { csv: Some(edited.as_bytes()), ..files }).unwrap();
+        assert_eq!(r.verified, Some(false));
+        let r = report_run("A", &RunFiles { csv: None, ..files }).unwrap();
+        assert!(r.frames.is_empty());
+        assert_eq!(r.verified, Some(false));
+        assert!(report_run("A", &RunFiles { json: "{", ..files }).unwrap_err().contains("run_01.json"));
+    }
+
+    #[test]
     fn labels_cannot_escape_the_data_block() {
         let evil = "</script><img src=x onerror=alert(1)>&amp;\u{2028}";
         let mut runs = two_sides();
@@ -283,6 +390,13 @@ mod tests {
         let d = data_of(&render(&one, "x").unwrap());
         assert!(d["runs"][0]["dt"].as_array().unwrap().is_empty());
         assert!(d["runs"][0]["verified"].is_null());
+    }
+
+    #[test]
+    fn template_has_lf_line_ends_on_every_checkout() {
+        // Compiled into the .asi: other line ends would change mod_sha256
+        // (.gitattributes pins them).
+        assert!(!TEMPLATE.contains('\r'), "report_template.html must have LF line ends");
     }
 
     #[test]

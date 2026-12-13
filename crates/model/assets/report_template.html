@@ -822,7 +822,8 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
     t.append(el('thead', null, el('tr', null,
       el('th', { class: 'l', text: 'Side' }), el('th', { class: 'l', text: 'File' }), el('th', { class: 'l', text: 'Status' }), el('th', { text: 'Avg FPS' }),
       el('th', { text: '1% low avg' }), el('th', { text: 'P99 fps' }), el('th', { text: 'P99 ms' }), el('th', { text: 'Stutter %' }),
-      el('th', { text: '> 250 ms' }), el('th', { text: 'VRAM peak MB' }), el('th', { class: 'l', text: 'Cold cache' }), el('th', { class: 'l', text: 'Verified' }))));
+      el('th', { text: '> 250 ms' }), el('th', { text: 'VRAM peak MB' }), el('th', { class: 'l', text: 'Cold cache' }),
+      el('th', { class: 'l', text: 'Frame gen' }), el('th', { class: 'l', text: 'Background' }), el('th', { class: 'l', text: 'Verified' }))));
     const body = el('tbody');
     RUNS.forEach(function (r) {
       const status = r.prewarm ? 'prewarm (not measured)' : (r.valid ? 'valid' : 'invalid: ' + (r.invalid_reason || '?'));
@@ -833,7 +834,10 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
         el('td', { text: sideName(r.group) }), el('td', { class: 'l', text: r.file }), el('td', { class: 'l', text: status }),
         el('td', { text: fmt(r.m.avg_fps, 1) }), el('td', { text: fmt(r.m.low_1pct_avg_fps, 1) }), el('td', { text: fmt(r.m.p99_fps, 1) }),
         el('td', { text: fmt(r.m.p99_ms, 2) }), el('td', { text: fmt(r.m.stutter_pct, 2) }), el('td', { text: fmt(r.m.hitches_250ms, 0) }),
-        el('td', { text: fmt(r.m.vram_peak_mb, 0) }), el('td', { class: r.cold ? 'l bad' : 'l muted', text: r.cold ? '⚠ suspected' : 'no' }), verified));
+        el('td', { text: fmt(r.m.vram_peak_mb, 0) }), el('td', { class: r.cold ? 'l bad' : 'l muted', text: r.cold ? '⚠ suspected' : 'no' }),
+        el('td', { class: r.fg === 'FG:Off' ? 'l muted' : 'l bad', text: r.fg }),
+        el('td', { class: r.clean === 'CLEAN' ? 'l muted' : (r.clean === null ? 'l muted' : 'l bad'), text: (r.clean === 'CLEAN' || r.clean === null ? '' : '⚠ ') + r.clean_text }),
+        verified));
     });
     t.append(body);
     document.getElementById('runs').replaceChildren(t);

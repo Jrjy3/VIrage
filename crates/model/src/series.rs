@@ -14,8 +14,10 @@
 //! do not overlap.
 //!
 //! `warnings` are generated from the run documents (mixed routes, hosts,
-//! labels or builds, suspected cold caches) and recomputed by the verifier;
-//! `notes` are free-form text from the caller.
+//! labels or builds, suspected cold caches, frame generation that differs
+//! between runs, runs with elevated background load) and recomputed by the
+//! verifier, like `comparability`; `notes` are free-form text from the
+//! caller.
 
 use serde_json::{Value, json};
 
@@ -112,6 +114,51 @@ fn summary_json(s: &Summary) -> Value {
     })
 }
 
+/// `FG:Off`, `FG:x2` or `FG:?` (not measured or unavailable).
+fn fg_short(doc: &Value) -> String {
+    doc.get("frame_generation")
+        .and_then(crate::framegen::FrameGenCheck::from_json)
+        .map_or_else(|| "FG:?".to_owned(), |f| f.short())
+}
+
+/// `CLEAN` / `ELEVATED_BACKGROUND_LOAD`, `None` when not sampled.
+fn cleanliness(doc: &Value) -> Option<&str> {
+    doc.pointer("/background/system_cleanliness").and_then(Value::as_str)
+}
+
+/// What makes the measured runs comparable with each other: one frame
+/// generation state and a clean machine in every run.
+fn comparability(runs: &[&(String, Value)]) -> Value {
+    let mut fg: Vec<String> = runs.iter().map(|(_, d)| fg_short(d)).collect();
+    fg.sort();
+    fg.dedup();
+    let elevated: Vec<u64> = runs
+        .iter()
+        .filter(|(_, d)| cleanliness(d) == Some(crate::background::ELEVATED))
+        .map(|(_, d)| d.pointer("/run/index").and_then(Value::as_u64).unwrap_or(0))
+        .collect();
+    let sampled = runs.iter().filter(|(_, d)| cleanliness(d).is_some()).count();
+    let clean = if !elevated.is_empty() {
+        crate::background::ELEVATED
+    } else if sampled == 0 {
+        "NOT_SAMPLED"
+    } else if sampled < runs.len() {
+        "INCOMPLETE"
+    } else {
+        crate::background::CLEAN
+    };
+    json!({
+        "frame_generation": match fg.as_slice() {
+            [] => "FG:?".to_owned(),
+            [one] => one.clone(),
+            _ => "MIXED".to_owned(),
+        },
+        "system_cleanliness": clean,
+        "background_sampled_runs": sampled,
+        "elevated_runs": elevated,
+    })
+}
+
 fn s(doc: &Value, ptr: &str) -> String {
     doc.pointer(ptr)
         .and_then(Value::as_str)
@@ -162,6 +209,21 @@ pub fn series_summary(runs: &[(String, Value)], runs_planned: u32, notes: Vec<St
             warnings.push(format!("runs differ in {what}: {}", seen.join(", ")));
         }
     }
+    let mut fg: Vec<String> = sorted.iter().map(|(_, d)| fg_short(d)).collect();
+    fg.sort();
+    fg.dedup();
+    if fg.len() > 1 {
+        warnings.push(format!("runs differ in frame generation: {}", fg.join(", ")));
+    }
+    for (_, d) in &sorted {
+        if cleanliness(d) == Some(crate::background::ELEVATED) {
+            warnings.push(format!(
+                "run {}: {}; other processes loaded the machine during the measurement",
+                d.pointer("/run/index").and_then(Value::as_u64).unwrap_or(0),
+                d.get("background").map_or_else(|| "n/a".to_owned(), crate::background::verdict_from_json),
+            ));
+        }
+    }
     for (_, d) in &sorted {
         if d.get("suspected_cold_cache") == Some(&Value::Bool(true)) {
             warnings.push(format!(
@@ -203,6 +265,8 @@ pub fn series_summary(runs: &[(String, Value)], runs_planned: u32, notes: Vec<St
                 "suspected_cold_cache": d.get("suspected_cold_cache"),
                 "streaming_pauses": d.get("streaming_pauses"),
                 "restore_error_m": d.get("restore_error_m"),
+                "frame_generation": fg_short(d),
+                "system_cleanliness": cleanliness(d),
             })
         })
         .collect();
@@ -229,6 +293,7 @@ pub fn series_summary(runs: &[(String, Value)], runs_planned: u32, notes: Vec<St
         "runs": rows,
         "prewarm": prewarm,
         "metrics": metrics,
+        "comparability": comparability(&sorted),
         "warnings": warnings,
         "notes": notes,
         "integrity": { "runs": hashes, "summary_sha256": "" },
@@ -279,10 +344,25 @@ pub fn series_txt(sum: &Value) -> String {
             p["hitches_250ms"].as_u64().map_or("-".into(), |v| v.to_string()),
         );
     }
-    t += "\nRun  Valid  Avg FPS  1%avg  P99fps  P99 ms  Stut%  >250  VRAM MB  Cold  Stream  Note\n";
+    let c = &sum["comparability"];
+    if c.is_object() {
+        t += &format!(
+            "Comparability: frame generation {} | background {}{}\n",
+            c["frame_generation"].as_str().unwrap_or("?"),
+            c["system_cleanliness"].as_str().unwrap_or("?"),
+            match c["elevated_runs"].as_array().map(Vec::as_slice) {
+                Some([]) | None => String::new(),
+                Some(runs) => format!(
+                    " (runs {})",
+                    runs.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(", ")
+                ),
+            }
+        );
+    }
+    t += "\nRun  Valid  Avg FPS  1%avg  P99fps  P99 ms  Stut%  >250  VRAM MB  Cold  Stream  FG     Background  Note\n";
     for row in sum["runs"].as_array().into_iter().flatten() {
         t += &format!(
-            "{:>3}  {:<5}  {:>7}  {:>5}  {:>6}  {:>6}  {:>5}  {:>4}  {:>7}  {:<4}  {:>6}  {}\n",
+            "{:>3}  {:<5}  {:>7}  {:>5}  {:>6}  {:>6}  {:>5}  {:>4}  {:>7}  {:<4}  {:>6}  {:<6} {:<11} {}\n",
             row["index"].as_u64().unwrap_or(0),
             if row["valid"] == Value::Bool(true) {
                 "yes"
@@ -306,6 +386,12 @@ pub fn series_txt(sum: &Value) -> String {
             row["streaming_pauses"]
                 .as_u64()
                 .map_or("-".into(), |v| v.to_string()),
+            row["frame_generation"].as_str().unwrap_or("FG:?"),
+            match row["system_cleanliness"].as_str() {
+                Some(crate::background::ELEVATED) => "ELEVATED",
+                Some(v) => v,
+                None => "n/a",
+            },
             row["invalid_reason"].as_str().unwrap_or(""),
         );
     }
@@ -455,6 +541,58 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::report::tests::sample_report;
+
+    /// Measured runs 1..; `fg[i]` = presented frames per title frame
+    /// (1 = off, 2 = x2), `cpu[i]` = other processes' CPU % (`None` = the
+    /// background was not sampled).
+    fn comparable_docs(fg: &[u64], cpu: &[Option<f64>]) -> Vec<(String, Value)> {
+        let c = Config::default();
+        fg.iter()
+            .zip(cpu)
+            .enumerate()
+            .map(|(i, (m, cpu))| {
+                let idx = i as u32 + 1;
+                let mut rep = sample_report(idx, 60.0, true);
+                rep.frame_generation = crate::framegen::FrameGenCheck::measured(3600 * m, 1, 3600);
+                rep.background = cpu.map(|c| crate::background::tests::sample_load(c, Some(400.0)));
+                (format!("run_{idx:02}.json"), rep.to_json(&c))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn frame_generation_and_background_decide_comparability() {
+        let clean = series_summary(&comparable_docs(&[1, 1, 1], &[Some(1.0), Some(2.0), Some(0.5)]), 3, Vec::new());
+        assert_eq!(
+            clean["comparability"],
+            json!({ "frame_generation": "FG:Off", "system_cleanliness": "CLEAN", "background_sampled_runs": 3, "elevated_runs": [] })
+        );
+        assert_eq!(clean["warnings"], json!([]));
+        assert_eq!(clean["runs"][1]["frame_generation"], json!("FG:Off"));
+        assert_eq!(clean["runs"][1]["system_cleanliness"], json!("CLEAN"));
+        let txt = series_txt(&clean);
+        assert!(txt.contains("Comparability: frame generation FG:Off | background CLEAN\n"), "{txt}");
+
+        // Frame generation switched on in run 3, run 2 under background load.
+        let mixed = series_summary(&comparable_docs(&[1, 1, 2], &[Some(1.0), Some(9.5), Some(0.5)]), 3, Vec::new());
+        let c = &mixed["comparability"];
+        assert_eq!((c["frame_generation"].as_str(), c["system_cleanliness"].as_str()), (Some("MIXED"), Some("ELEVATED_BACKGROUND_LOAD")));
+        assert_eq!(c["elevated_runs"], json!([2]));
+        let w: Vec<&str> = mixed["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(w.contains(&"runs differ in frame generation: FG:Off, FG:x2"), "{w:?}");
+        assert!(w.iter().any(|w| w.starts_with("run 2: ELEVATED_BACKGROUND_LOAD (")), "{w:?}");
+        assert_eq!(mixed["runs"][2]["frame_generation"], json!("FG:x2"));
+        let txt = series_txt(&mixed);
+        assert!(txt.contains("background ELEVATED_BACKGROUND_LOAD (runs 2)"), "{txt}");
+        assert!(txt.contains("FG:x2"), "{txt}");
+
+        // Background sampled in some runs only, or in none.
+        let partial = series_summary(&comparable_docs(&[1, 1], &[Some(1.0), None]), 2, Vec::new());
+        assert_eq!(partial["comparability"]["system_cleanliness"], json!("INCOMPLETE"));
+        assert_eq!(partial["runs"][1]["system_cleanliness"], Value::Null);
+        let none = series_summary(&comparable_docs(&[1], &[None]), 1, Vec::new());
+        assert_eq!(none["comparability"]["system_cleanliness"], json!("NOT_SAMPLED"));
+    }
 
     fn docs(fps: &[f64], invalid_at: Option<usize>) -> Vec<(String, Value)> {
         let c = Config::default();

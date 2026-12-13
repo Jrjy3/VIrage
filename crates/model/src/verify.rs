@@ -643,7 +643,16 @@ pub fn verify_series(summary_json: &str, runs: &[(String, Value)]) -> Verificati
     v.add(
         "warnings_recomputed",
         again["warnings"] == sum["warnings"],
-        "mixed-run and cold-cache warnings",
+        "mixed-run, frame-generation, background and cold-cache warnings",
+    );
+    v.add(
+        "comparability_recomputed",
+        again["comparability"] == sum["comparability"],
+        format!(
+            "frame generation {}, background {}",
+            sum["comparability"]["frame_generation"].as_str().unwrap_or("?"),
+            sum["comparability"]["system_cleanliness"].as_str().unwrap_or("?")
+        ),
     );
     v.add(
         "runs_listed",
@@ -957,6 +966,14 @@ mod tests {
         runs2[0].1["avg_fps"] = serde_json::json!(1.0);
         let v = verify_series(&text, &runs2);
         assert!(v.failures().iter().any(|c| c.name == "run_report_sha256"));
+        // A comparability verdict edited to look clean is recomputed.
+        let mut edited = sum.clone();
+        edited["comparability"]["system_cleanliness"] = serde_json::json!("CLEAN");
+        edited["comparability"]["frame_generation"] = serde_json::json!("FG:Off");
+        edited["integrity"]["summary_sha256"] = serde_json::json!(series::summary_sha256(&edited));
+        let v = verify_series(&edited.to_string(), &runs);
+        let failed: Vec<&str> = v.failures().iter().map(|c| c.name).collect();
+        assert_eq!(failed, vec!["comparability_recomputed"], "{}", v.to_text());
         // Notes are redacted by the writer; a path added later is rejected.
         let sum = series::series_summary(&runs, 3, vec![r"cannot read D:\Users\Bob\x".into()]);
         assert_eq!(sum["notes"][0], serde_json::json!(r"cannot read D:\Users\<user>\x"));

@@ -273,6 +273,17 @@ the hashes do not claim to be a signature.
 - A series ends with `series_summary.json/.txt`: mean, median, min, max and
   run-to-run spread of the measured runs, the prewarm runs listed apart, and
   the hashes of every run document.
+  - `comparability` states whether the measured runs can be compared:
+    `frame_generation` is the one state of all runs (`FG:Off`, `FG:x2`, ...)
+    or `MIXED` / `FG:?`; `system_cleanliness` is `CLEAN`,
+    `ELEVATED_BACKGROUND_LOAD` (with `elevated_runs`), `INCOMPLETE` (some
+    runs not sampled) or `NOT_SAMPLED`. Each problem also adds a warning.
+  - The verifier recomputes the block (`comparability_recomputed`).
+- Then `report.html` (`html::render`): every run is read back from disk
+  (JSON, CSV, the route file of the folder) and checked by
+  `verify::verify_run` first, so the page shows exactly what a reader
+  receives, with the verdict per run. The page is one file: no network,
+  no external resource (Content-Security-Policy `default-src 'none'`).
 
 ## 11. Privacy
 

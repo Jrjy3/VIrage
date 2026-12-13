@@ -1,9 +1,9 @@
 # BenchFlight self-audit
 
 Scope: the whole workspace (`crates/model`, `crates/asi`; `crates/gui` is not
-implemented yet) as of 2026-12-13, before the first commit. The game was not
-started for any of this; every result below comes from offline tests, the
-release build and read-only Ghidra work.
+implemented yet) as of 2026-12-13: the base build and the local commits
+after it. The game was not started for any of this; every result below
+comes from offline tests, the release build and read-only Ghidra work.
 
 ## Method
 
@@ -12,8 +12,9 @@ release build and read-only Ghidra work.
    before it was accepted.
 2. **Own review** of the changes that followed. It found eight more issues
    (#15–#22). Three of them showed up only because a test hung or failed.
+   Reviews of the later commits found #23–#25.
 3. **Build gates:**
-   - `cargo test --workspace` (143 tests: 74 in `asi`, 69 in `model`);
+   - `cargo test --workspace` (149 tests: 74 in `asi`, 75 in `model`, plus the ignored hardware test of point 4);
    - `cargo clippy --workspace --all-targets -- -D warnings` (zero
      findings, with `undocumented_unsafe_blocks` on);
    - the release package checks of `tools/package.ps1`.
@@ -56,6 +57,9 @@ Severity:
 | 20 | minor | tests | the process-memory test was flaky | fixed |
 | 21 | minor | build | code above the declared MSRV | fixed |
 | 22 | minor | diagnostics | unreadable thread state was reported as "busy" | fixed |
+| 23 | major | integrity | route hashes depended on the checkout's line ends | fixed |
+| 24 | minor | build | the binary depended on the checkout's line ends | fixed |
+| 25 | minor | tests | the privacy test could fail for a short account name | fixed |
 
 ### 1. Player restore was tried once (major)
 
@@ -349,6 +353,45 @@ reports any new case.
 **Fix.** A separate error, `ThreadState`: "could not read the registers of
 a stopped thread".
 
+### 23. Route hashes depended on the checkout's line ends (major, integrity)
+
+**Problem.** `route_sha256` hashes the route file byte for byte. On a
+Windows checkout with `core.autocrlf = true`, Git writes the shipped routes
+with CRLF line ends; the same route then has a different hash than on a
+machine with LF. Results from two machines would name two different routes,
+and the verifier would call a shipped route "custom".
+
+**Fix.** `.gitattributes` pins `*.flight` to LF on every checkout.
+
+**Proof.** A fresh clone with `core.autocrlf = true` has LF-only route files
+(and CRLF elsewhere). The test
+`route::shipped_routes_have_lf_line_ends_on_every_checkout` fails on any CR
+in a route compiled into the build.
+
+### 24. The binary depended on the checkout's line ends (minor, build)
+
+**Problem.** `BenchFlight.ini` and `report_template.html` are compiled into
+`BenchFlight.asi` with `include_str!`. Their line ends followed
+`core.autocrlf`, so the same commit, built with the same toolchain, gave a
+different `mod_sha256` on a different checkout.
+
+**Fix.** `.gitattributes` pins the INI to CRLF (for Notepad) and the
+template to LF.
+
+**Proof.** `config::shipped_ini_has_crlf_line_ends_on_every_checkout`,
+`html::template_has_lf_line_ends_on_every_checkout`, and fresh clones with
+`core.autocrlf = true` and `false` that give the same bytes for both files.
+
+### 25. The privacy test could fail for a short account name (minor, tests)
+
+**Problem.** The end-to-end privacy test searched the written files for the
+account name as a substring. An account such as `dev` would match
+`device_id` and fail the test without any leak.
+
+**Fix.** The account must not appear as a whole word. Path forms are still
+checked as substrings. In `report.html` only the embedded data is
+searched; the static template has its own tests.
+
 ## Checklist
 
 | Item | Result |
@@ -361,7 +404,7 @@ a stopped thread".
 | Missing INI or route | A missing INI gives the defaults and a note. A missing shipped route flies the identical built-in copy, with a note that names the file only. A missing custom route, a broken route or an oversized route stops setup with the reason (`worker::missing_ini_and_missing_shipped_route_fall_back_with_notes`). |
 | Unicode paths | Module, INI, log and result paths are wide-character paths throughout (`worker::paths_follow_the_module_name_including_unicode_folders`, with `Größe 端末`). |
 | Warnings | `cargo build`, `cargo test` and `cargo clippy -D warnings` produce no warnings. The localized linker message of a German Visual Studio is avoided with `/NOIMPLIB /NOEXP` (`crates/asi/build.rs`) instead of silencing the lint. |
-| Privacy | No API that returns process, module, window or user names is called (`privacy::no_source_reads_foreign_process_window_or_user_names`). Documents and logs are redacted (#17, #18). Release binaries are scanned (#19). |
+| Privacy | No API that returns process, module, window or user names is called (`privacy::no_source_reads_foreign_process_window_or_user_names`). Documents and logs are redacted (#17, #18). Release binaries are scanned (#19). Every file of a series, `report.html` included, is scanned for the profile path and the account (`worker::simulated_series_writes_files_that_pass_the_verifier`, #25). |
 | Static CRT and imports | `tools/package.ps1` reads the PE import table. Imports: `kernel32`, `user32`, `advapi32`, `ntdll`, `pdh`, `api-ms-win-core-synch-l1-2-0`. No C runtime DLL, no graphics DLL. Exports exactly `DllMain` and `InitializeASI`. |
 
 ## Known limits
@@ -386,5 +429,5 @@ a stopped thread".
   - the runner GUI;
   - the overlay;
   - the settings reader, presets, seal and proof snapshots (F6);
-  - the series and HTML parts of the background load (F7);
+  - the overlay and runner parts of the background load (F7);
   - weather and time-of-day extensions (F8).

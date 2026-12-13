@@ -17,7 +17,7 @@ as they were, and writes CSV, JSON and TXT results with public integrity
 hashes. Because every port flies the same route under the same conditions,
 results from different ports and machines can be compared.
 
-> **Status: pre-release.** The mod is built and covered by 143 offline unit
+> **Status: pre-release.** The mod is built and covered by 149 offline unit
 > tests, but it has not yet run inside the game. The first live runs are
 > done by testers. Please report what you see, including the log file.
 
@@ -62,7 +62,8 @@ Results are written to `mods\BenchFlight\results\<YYYYMMDD-hhmmssZ>_<route>[_<la
 | `run_01.csv` | one row per measured frame: `frame_idx, elapsed_ms, dt_ms, inst_fps, pos_x, pos_y, pos_z, sys_pause, live`, after a few `# key: value` header lines |
 | `run_01.json` | everything: frame statistics, memory telemetry, frame-generation check, background load, system and driver, route, validity, integrity hashes (schema: `docs/schema/run.v1.schema.json`) |
 | `run_01.txt` | a short summary for copy and paste |
-| `series_summary.json/.txt` | mean, median, min/max and run-to-run spread of the measured runs |
+| `series_summary.json/.txt` | mean, median, min/max and run-to-run spread of the measured runs; a comparability line (same frame-generation state in every run, background load clean in every run) |
+| `report.html` | one offline page: frame-time graph, percentile curve, memory, run table with the verifier's verdict per run (every run is read back from disk and checked first) |
 | the route file | a copy of the route that was flown |
 
 The log is `mods\BenchFlight\BenchFlight.log`.
@@ -181,9 +182,10 @@ a consistent forgery. Trust in a result still comes from who ran it, plus
 
 ## Privacy
 
-BenchFlight writes no personal data. The results contain no process names,
-window titles, user names or absolute paths: the port executable and the
-route are stored as file names only. Any text that quotes a path under
+BenchFlight writes no personal data. The results contain no names of other
+processes, no window titles, no user names and no absolute paths: the
+port's own executable and the route are stored as file names only, and
+the background load is counted, never named. Any text that quotes a path under
 `C:\Users\<name>` has the name replaced by `<user>` in the log and in every
 result file. A unit test fails if any source file uses a Windows API that
 returns process, window or user names.
