@@ -5,7 +5,7 @@ of 2026-12-13: the base build, the local commits after it, and the fixes
 after five independent audits. Findings #1–#31 come from offline tests,
 the release build and read-only Ghidra work; the game was not started for
 them. Findings #32–#91 come from the audits after the first live run in
-Legend v0.3.0.
+Legend v0.3.0, #92 from the live retest after them.
 
 ## Method
 
@@ -144,6 +144,7 @@ Severity:
 | 89 | minor | privacy | the host executable's path was logged before the build check | fixed |
 | 90 | minor | legal | no copyright line; no license header in the runner and the INI; no source offer in the release | fixed |
 | 91 | minor | hygiene | tests left temp folders, the log grew without end, LICENSE and README line ends depended on the checkout, a local path in the roadmap | fixed |
+| 92 | minor | verifier | the verifier's restore line printed Rust's `Some(0.0)` (seen in the live retest) | fixed |
 
 ### 1. Player restore was tried once (major)
 
@@ -672,6 +673,15 @@ audit's inputs. Every span (zero, reversed, below the resolution of the
 numbers, infinite, NaN) returns a list of at most 1000 ticks within a
 fraction of a millisecond. 200 zoom steps in a row stop at the 50 ms
 minimum window, and every window stays inside the recording.
+
+### 92. Verifier text with Rust's debug format (minor, live retest)
+
+`BenchFlightRunner verify` on the live retest's folder printed
+`restore_error_m Some(0.0)`. The restore line and the telemetry line now
+print plain numbers (`0.000 m`), and the test of honest runs fails on any
+`Some(` or `None` in the verifier's text
+(`verify::honest_runs_pass_every_check`; with the old format the test
+fails).
 
 ## Checklist
 

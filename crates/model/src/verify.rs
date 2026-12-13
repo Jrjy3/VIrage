@@ -570,7 +570,10 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
                 .iter()
                 .zip(peaks)
                 .filter(|(k, p)| !json_close(&doc[**k], &p.map_or(Value::Null, |p| serde_json::json!(p))))
-                .map(|(k, p)| format!("{k}: json {} vs series {p:?}", doc[*k]))
+                .map(|(k, p)| {
+                    let series = p.map_or_else(|| "none".to_owned(), |p| format!("{p}"));
+                    format!("{k}: json {} vs series {series}", doc[*k])
+                })
                 .collect();
             let dur = doc["duration_s"].as_f64().unwrap_or(0.0);
             let times: Vec<f64> = rows.iter().map(|r| r[0].unwrap_or(f64::NAN)).collect();
@@ -685,11 +688,8 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
             let err = doc["restore_error_m"].as_f64();
             let ok = err.is_some_and(|e| e <= tol)
                 && doc.pointer("/restore/player") == Some(&Value::Bool(true));
-            v.add(
-                "restore",
-                ok,
-                format!("restore_error_m {err:?} (tolerance {tol} m)"),
-            );
+            let shown = err.map_or_else(|| "missing".to_owned(), |e| format!("{e:.3} m"));
+            v.add("restore", ok, format!("restore_error_m {shown} (tolerance {tol} m)"));
         }
     }
     v
@@ -1095,6 +1095,12 @@ pub(crate) mod tests {
                     "{file}: {name}\n{}",
                     v.to_text()
                 );
+            }
+            // Plain numbers for the reader, never Rust's `Some(..)` (seen in
+            // the first live run's verifier output).
+            assert!(!v.to_text().contains("Some(") && !v.to_text().contains("None"), "{}", v.to_text());
+            if let Some(r) = v.checks.iter().find(|c| c.name == "restore") {
+                assert!(r.detail.starts_with("restore_error_m ") && r.detail.contains(" m (tolerance"), "{}", r.detail);
             }
             // The shipped route is found by hash even without the file.
             let v = verify_run(&RunInputs {
