@@ -139,7 +139,7 @@ setup failures set, and then return at once.
 | Thread | Work | Locks |
 |---|---|---|
 | render (camera hook) | `Engine::on_frame`: frame clock, phase changes, camera pose | engine lock for the call (memory reads only, no title calls); refreshes the status copy with `try_lock` |
-| main (script hook) | executes the engine's order (follow, restore, environment) | copies the order under the engine lock, releases it, calls the title holding only the script lock (`try_lock`: a re-entrant tick is skipped), returns the ack under the engine lock |
+| main (script hook) | executes the engine's order (follow, restore, environment); in harness mode with exit, the start-up skip (section 8) | copies the order under the engine lock, releases it, calls the title holding only the script lock (`try_lock`: a re-entrant tick is skipped), returns the ack under the engine lock |
 | worker | setup, series loop, files | engine lock only for short operations: start (with a plan built beforehand), cancel, watchdog, taking the result |
 | sampler (below normal priority) | memory telemetry every 0.5 s, background load every 1 s | reads only the status copy |
 | ETW consumer (below normal priority) | counts this process's DXGI present events | none |
@@ -216,6 +216,49 @@ all run files of the folder, so the last one leaves the summary of the
 whole series. A process that flies only the prewarm run
 (`BENCHFLIGHT_RUNS=0` + `BENCHFLIGHT_WARMUP_RUNS=1`) exits by that run's
 validity.
+
+### Start-up scripts (`startup.rs`)
+
+After a fresh start the title runs its story introduction: the script
+`story000` (`joaat("story000")` = `0x5B5EEFFE`) and a second script beside
+it (`0x72E73A29`, name unknown). Left running, it changes what is measured.
+In Legend v0.3.0 the route `city_60s` drew 850 to 1,760 draw calls a frame
+while it ran and a median of about 7,500 once it was ended, with the same
+settings (`docs/AUDIT.md` #95). About 100 seconds after the world appeared
+it also took the player over (#93).
+
+The start-up skip ends both scripts the way the port's own benchmark does:
+
+1. It waits until there is a local player and `CAM::IS_SCREEN_FADED_OUT`
+   returns false.
+2. Every running thread of either script (id not 0, state below 5) is
+   ended through its own vtable entry `+0x50`: the entry the scheduler
+   calls for threads in state 5 or 6, and the one the title's own "end
+   every script" loop calls for every thread. At most 16 such calls in
+   all.
+3. `CAM::RENDER_SCRIPT_CAMS(0, 0, 0, 1, 0, 0)` hands the camera back, at
+   once and again 4 script ticks later.
+4. After 25 script ticks in which neither script ran, the skip is done. A
+   script that starts again is ended again, and the count starts over.
+   When the 16 calls are used up, the skip gives up and names the script
+   that still runs.
+
+The skip runs on the main thread inside the script hook, before
+`scrThread::UpdateAll`, and only in harness mode with `exit_after_run`:
+that session ends after the series, so no story loses its introduction.
+The worker waits for the live world and the end of the skip, then for the
+settle time, and puts the outcome into the notes of every run of the
+series. Without that mode nothing is ended: every run that starts while
+either script runs gets a note. It says the run is not comparable with
+runs without the introduction and, in a player flight, that the
+introduction can take the player over.
+
+Each kill call is guarded. The thread must still have the same id and
+script hash and a state below 5. Its vtable must be 8-byte aligned inside
+the image's `.rdata`, and the entry must lie in `.text`. The thread list is
+read through `ReadProcessMemory`. The reference also masks
+`Story000_StartContentMode`; that part is not ported, because it never
+triggered in the reference's logs (known limit, `docs/AUDIT.md`).
 
 ## 9. Measurements
 
@@ -488,6 +531,20 @@ the hashes do not claim to be a signature.
     never a match.
   - Every differing setting is listed in a table with the values of each
     side.
+  - The comparison graphic shows the frame times of the runs shown (with
+    the page's zoom and scale) and the main metrics, seals and settings of
+    every side. It is drawn once into a list of commands. That list is
+    replayed into an inline SVG (the preview and the SVG download) and
+    into a canvas (the PNG download, at twice the size), so both files
+    show the same picture. The SVG namespace comes from the inline
+    element, and the elements are built with `createElementNS`, never from
+    markup.
+  - The graphic ends with one line at the bottom right, and the page
+    footer shows the same line: `BenchFlight v<version> · verified against
+    raw CSV & SHA-256` next to `github.com/fixafail/BenchFlight`, in plain
+    type without outline or effects. The claim is printed only when every
+    run file of the page passed the verifier; otherwise the line says how
+    many failed or were not checked.
 
 ## 11. Privacy
 
@@ -524,7 +581,10 @@ base `0x140000000`.
 
 - **Source of truth.** They live in `crates/asi/src/title.rs`.
 - **How they were checked.** In the Ghidra database, read-only, through the
-  Ghidra MCP server.
+  Ghidra MCP server. The start-up sites (last subsection) are the
+  exception: the Ghidra server was offline that day, so they were read from
+  the executable itself with GNU `objdump`, read-only. The file's SHA-256
+  is the one above.
 - **Re-read on 2026-12-13.** The PE identity and every code site, byte for
   byte.
 - **`.data` globals.** Each was identified by its writers and readers as
@@ -678,3 +738,42 @@ Three unit tests check these values:
   `.data`.
 - `image::a_settings_mismatch_switches_off_only_the_settings_reader`
   patches one site and checks that only the reader goes off.
+
+### Start-up scripts (`title::startup`)
+
+The start-up skip (section 8) depends on seven code sites. Each one is
+checked byte for byte at start-up. A mismatch switches off only the skip,
+never the benchmark.
+
+| Site | Address | Bytes | What it proves |
+|---|---|---|---|
+| `startup:scrThread::UpdateAll+0x31` | `0x143DEC141` | 100 | the scheduler loop: the `u16` count at `0x149DF7860` and the array at `0x149DF7858`; a slot whose id (`+0x348`) is 0 is skipped; a thread in state (`+0x344`) 5 or 6 is finalised with `mov rax,[rdi]; mov rcx,rdi; call [rax+0x50]` |
+| `startup:FUN_141C14330+0x2D` | `0x141C1435D` | 44 | a script is looked up among the running threads by its `u32` name hash at `+0x2B8` |
+| `startup:FUN_143DE0E20+0x1F` | `0x143DE0E3F` | 40 | the title's own "end every script" loop: `call [vtable+0x50]` for every thread whose id is not 0, whatever its state, until every id is 0 |
+| `startup:CAM::IS_SCREEN_FADED_OUT` | `0x14208DB70` | 5 | `jmp` to the body |
+| `startup:IS_SCREEN_FADED_OUT body` | `0x144F862F0` | 38 | no argument; the answer in `al` |
+| `startup:CAM::RENDER_SCRIPT_CAMS` | `0x145B7EB50` | 61 | six arguments, the fifth a byte at `[rsp+0x28]` and the sixth a `u32` at `[rsp+0x30]` on entry; it fetches the camera director through the getter and writes `[director+0x2C4]` without a null check |
+| `startup:camScriptDirector getter` | `0x144EE7630` | 8 | `mov rax,[rip+0x1499FECF0]; ret` |
+
+| `.data` global | Address | Read by |
+|---|---|---|
+| array of the active script threads (pointer) | `0x149DF7858` | the scheduler loop |
+| number of entries (`u16`) | `0x149DF7860` | the scheduler loop |
+| camera director (pointer) | `0x1499FECF0` | the getter; BenchFlight calls `RENDER_SCRIPT_CAMS` only when it holds a plausible pointer (above `0x10000`, a user-mode address, 8-byte aligned) |
+
+`joaat("story000")` gives `0x5B5EEFFE`, the hash the reference names
+`STORY000_THREAD`.
+
+Four tests check these values:
+
+- `title::startup_sites_prove_every_address_and_offset` decodes every
+  RIP-relative operand, displacement and jump target of the seven sites
+  from their bytes and compares them with the constants.
+- `title::startup_sites_and_globals_lie_in_their_sections` keeps every site
+  in `.text` and the globals in `.data`.
+- `image::a_startup_mismatch_switches_off_only_the_startup_skip` patches
+  one site and checks that only the skip goes off.
+- `game::start_up_scripts_are_read_and_ended_through_the_titles_own_entries`
+  runs the whole skip in this process: machine-code stubs for the fade
+  check, the camera call and the kill entry, a vtable in a synthetic
+  image's `.rdata`, thread objects on the heap.

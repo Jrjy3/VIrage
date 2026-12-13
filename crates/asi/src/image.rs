@@ -269,6 +269,11 @@ pub struct BuildCheck {
     pub settings_vtables_ok: bool,
     /// Every `.data` global the settings reader reads is readable.
     pub settings_globals_ok: bool,
+    /// The start-up skip's sites (`title::startup::SITES`): a mismatch
+    /// switches the start-up skip off, never the benchmark.
+    pub startup_sites: Vec<SiteCheck>,
+    /// Every `.data` global the start-up skip reads is readable.
+    pub startup_globals_ok: bool,
 }
 
 impl BuildCheck {
@@ -319,12 +324,34 @@ impl BuildCheck {
         out
     }
 
+    /// The start-up skip may run: the build is verified and every start-up
+    /// site and global matches.
+    pub fn startup_ready(&self) -> bool {
+        self.verified() && self.startup_globals_ok && self.startup_sites.iter().all(|s| s.state == SiteState::Ok)
+    }
+
+    /// Why the start-up skip stays off (empty when it may run).
+    pub fn startup_problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.verified() {
+            out.push("the build check failed".to_owned());
+        }
+        for s in self.startup_sites.iter().filter(|s| s.state != SiteState::Ok) {
+            out.push(format!("{} (rva {:#x}): {}", s.name, s.rva, s.state.describe()));
+        }
+        if !self.startup_globals_ok {
+            out.push("the start-up globals are not readable".to_owned());
+        }
+        out
+    }
+
     /// `(name, status)` pairs for the run document: the benchmark's sites,
-    /// then the settings reader's.
+    /// then the settings reader's, then the start-up skip's.
     pub fn site_list(&self) -> Vec<(String, String)> {
         self.sites
             .iter()
             .chain(&self.settings_sites)
+            .chain(&self.startup_sites)
             .map(|s| (s.name.to_owned(), s.state.describe()))
             .collect()
     }
@@ -369,6 +396,9 @@ pub fn verify_build(m: &impl Memory, image: Image) -> BuildCheck {
     let settings_globals_ok = title::settings::GLOBALS
         .iter()
         .all(|&(rva, width)| read_vec(m, base + rva, width).is_some());
+    let startup_globals_ok = title::startup::GLOBALS
+        .iter()
+        .all(|&(rva, width)| read_vec(m, base + rva, width).is_some());
     BuildCheck {
         image,
         anchors: anchors_match(m, base),
@@ -377,6 +407,8 @@ pub fn verify_build(m: &impl Memory, image: Image) -> BuildCheck {
         settings_sites: check_sites(m, base, title::settings::SITES.into_iter()),
         settings_vtables_ok,
         settings_globals_ok,
+        startup_sites: check_sites(m, base, title::startup::SITES.into_iter()),
+        startup_globals_ok,
     }
 }
 
@@ -485,7 +517,11 @@ pub(crate) mod tests {
             if with_header {
                 m.map(base, &synthetic_header());
             }
-            for s in all_sites().chain(title::ANCHORS).chain(title::settings::SITES) {
+            for s in all_sites()
+                .chain(title::ANCHORS)
+                .chain(title::settings::SITES)
+                .chain(title::startup::SITES)
+            {
                 m.map(base + s.rva, s.bytes);
             }
             for (slot, f) in title::settings::VTABLE_SLOTS {
@@ -603,8 +639,14 @@ pub(crate) mod tests {
         assert!(check.problems().is_empty());
         assert!(check.settings_ready(), "{:?}", check.settings_problems());
         assert_eq!(check.settings_sites.len(), 12);
-        assert_eq!(check.site_list().len(), 20);
+        assert!(check.startup_ready(), "{:?}", check.startup_problems());
+        assert_eq!(check.startup_sites.len(), 7);
+        assert_eq!(check.site_list().len(), 27);
         assert_eq!(check.site_list()[8], ("settings:holder-thunk".to_owned(), "ok".to_owned()));
+        assert_eq!(
+            check.site_list()[20],
+            ("startup:scrThread::UpdateAll+0x31".to_owned(), "ok".to_owned())
+        );
 
         // Another tool detoured the camera commit with `jmp rel32`.
         let mut hooked = FakeMemory::title_at(base, true);
@@ -632,6 +674,38 @@ pub(crate) mod tests {
         }
         assert!(!verify_build(&ro, img).verified());
         assert!(!verify_build(&ro, img).settings_ready(), "never without a verified build");
+        assert!(!verify_build(&ro, img).startup_ready(), "never without a verified build");
+    }
+
+    #[test]
+    fn a_startup_mismatch_switches_off_only_the_startup_skip() {
+        let base = 0x7FF6_2000_0000usize;
+        let img = Image { base, source: BaseSource::AllocationScan, pe: None };
+        // Different code where the scheduler calls the kill entry.
+        let mut m = FakeMemory::title_at(base, false);
+        let site = title::startup::UPDATE_LOOP;
+        m.map(base + site.rva + 97, &[0x90; 3]);
+        let check = verify_build(&m, img);
+        assert!(check.verified() && check.settings_ready(), "{:?}", check.problems());
+        assert!(!check.startup_ready());
+        assert_eq!(
+            check.startup_problems(),
+            [format!("startup:scrThread::UpdateAll+0x31 (rva {:#x}): bytes differ", site.rva)]
+        );
+        // Another tool detoured RENDER_SCRIPT_CAMS.
+        let mut m = FakeMemory::title_at(base, false);
+        let at = base + title::startup::RENDER_SCRIPT_CAMS.rva;
+        m.map(at, &[0xE9, 0x00, 0x20, 0x00, 0x00]);
+        let check = verify_build(&m, img);
+        assert!(check.verified() && !check.startup_ready());
+        assert!(check.startup_problems()[0].contains("hooked by another tool (jmp rel32"), "{:?}", check.startup_problems());
+        // The thread list global outside every mapped region.
+        let mut m = FakeMemory::title_at(base, false);
+        m.regions.retain(|r| r.base != base + title::DATA.0);
+        m.region(base + title::DATA.0, base, title::startup::THREADS - title::DATA.0, false, true);
+        let check = verify_build(&m, img);
+        assert!(!check.startup_globals_ok && !check.startup_ready());
+        assert!(check.startup_problems().contains(&"the start-up globals are not readable".to_owned()));
     }
 
     #[test]
@@ -779,14 +853,23 @@ pub(crate) mod tests {
             assert_ne!(base, 0);
             let r = Self { base, _one_at_a_time: guard };
             r.write(base, &synthetic_header());
-            let code = || all_sites().chain(title::ANCHORS).chain(title::settings::SITES);
+            let code = || {
+                all_sites()
+                    .chain(title::ANCHORS)
+                    .chain(title::settings::SITES)
+                    .chain(title::startup::SITES)
+            };
             for s in code() {
                 r.write(base + s.rva, s.bytes);
             }
             for (slot, f) in title::settings::VTABLE_SLOTS {
                 r.write(base + slot, &((base + f) as u64).to_le_bytes());
             }
-            for (rva, width) in title::DATA_GLOBALS.into_iter().chain(title::settings::GLOBALS) {
+            for (rva, width) in title::DATA_GLOBALS
+                .into_iter()
+                .chain(title::settings::GLOBALS)
+                .chain(title::startup::GLOBALS)
+            {
                 r.commit(base + rva, width);
             }
             let protect = |addr: usize, len: usize, prot| {
@@ -851,5 +934,6 @@ pub(crate) mod tests {
         let check = verify_build(&Process, img);
         assert!(check.verified(), "{:?}", check.problems());
         assert!(check.settings_ready(), "{:?}", check.settings_problems());
+        assert!(check.startup_ready(), "{:?}", check.startup_problems());
     }
 }

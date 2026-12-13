@@ -34,6 +34,7 @@ mod privacy;
 pub mod runtime;
 pub mod script;
 pub mod settings;
+pub mod startup;
 pub mod sysinfo;
 pub mod telemetry;
 pub mod worker;

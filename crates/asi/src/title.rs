@@ -539,6 +539,141 @@ pub mod settings {
     ];
 }
 
+/// The title's start-up scripts (harness mode, see `crate::startup`): the
+/// list of running script threads, the fields BenchFlight reads from a
+/// thread, the title's own kill entry, the fade check and the switch for the
+/// script cameras. Every address and offset is proven by the code sites
+/// below, which are checked byte for byte at start-up; a mismatch switches
+/// the start-up skip off, never the benchmark. The values come from the
+/// Legend reference (`benchflight.rs`, GPL-3.0) and were checked against the
+/// analysed file (SHA-256 [`super::TITLE_SHA256`]) with GNU objdump while
+/// the Ghidra backend was offline; the unit tests decode every operand.
+pub mod startup {
+    use super::CodeSite;
+
+    /// `.data`: pointer to the array of active script thread pointers.
+    pub const THREADS: usize = 0x09DF_7858;
+    /// `.data` `u16`: number of entries in [`THREADS`].
+    pub const THREAD_COUNT: usize = 0x09DF_7860;
+    /// Thread `u32` id; `0` marks a free slot.
+    pub const THREAD_ID: usize = 0x348;
+    /// Thread `u8` state; the scheduler finalises threads in state 5 or 6.
+    pub const THREAD_STATE: usize = 0x344;
+    /// Thread `u32` script name hash (`joaat` of the script name).
+    pub const THREAD_NAME_HASH: usize = 0x2B8;
+    /// Byte offset of the kill entry in a thread's vtable.
+    pub const KILL_SLOT: usize = 0x50;
+    /// First state of an ended thread.
+    pub const STATE_ENDED: u8 = 5;
+    /// Sanity bound for [`THREAD_COUNT`] (as in the Legend reference).
+    pub const MAX_THREADS: u16 = 1024;
+    /// `joaat("story000")`: the script that runs the story introduction.
+    pub const STORY000: u32 = 0x5B5E_EFFE;
+    /// The script that runs beside `story000` after a fresh start. Its name
+    /// is not known; the Legend reference ends both.
+    pub const INTRO_COMPANION: u32 = 0x72E7_3A29;
+    /// `.data` pointer to the script camera director: read by
+    /// [`DIRECTOR_GETTER`], used without a null check by [`RENDER_SCRIPT_CAMS`].
+    pub const CAM_DIRECTOR: usize = 0x099F_ECF0;
+
+    /// `scrThread::UpdateAll` `+0x31` (one byte after [`super::ANCHOR_SCR_BODY`]):
+    /// the scheduler loop. It reads the count and the array, skips a slot
+    /// whose id is 0 and calls the kill entry of every thread in state 5 or
+    /// 6 (`mov rax,[rdi]; mov rcx,rdi; call [rax+0x50]`).
+    pub const UPDATE_LOOP: CodeSite = CodeSite {
+        name: "startup:scrThread::UpdateAll+0x31",
+        rva: 0x03DE_C141,
+        bytes: &[
+            0x44, 0x0F, 0xB7, 0x05, 0x17, 0xB7, 0x00, 0x06, 0x4A, 0x8D, 0x14, 0xC1, 0xE8, 0x6E, 0x37, 0x31, 0xFD,
+            0xC6, 0x05, 0xF8, 0x56, 0xAD, 0x05, 0x00, 0x66, 0x83, 0x3D, 0xFF, 0xB6, 0x00, 0x06, 0x00, 0x0F, 0x84,
+            0xF7, 0x00, 0x00, 0x00, 0x4C, 0x8D, 0x74, 0x24, 0x58, 0x45, 0x31, 0xFF, 0x48, 0x8D, 0x74, 0x24, 0x30,
+            0x48, 0x8B, 0x05, 0xDD, 0xB6, 0x00, 0x06, 0x4A, 0x8B, 0x3C, 0xF8, 0x83, 0xBF, 0x48, 0x03, 0x00, 0x00,
+            0x00, 0x74, 0x3A, 0x8A, 0x87, 0x44, 0x03, 0x00, 0x00, 0x3C, 0x05, 0x74, 0x0A, 0x8A, 0x87, 0x44, 0x03,
+            0x00, 0x00, 0x3C, 0x06, 0x75, 0x44, 0x48, 0x8B, 0x07, 0x48, 0x89, 0xF9, 0xFF, 0x50, 0x50,
+        ],
+    };
+
+    /// `FUN_141C14330` `+0x2D`: looks a script up among the running threads
+    /// by comparing each thread's `u32` at `+0x2B8` with a script hash.
+    pub const HASH_LOOKUP: CodeSite = CodeSite {
+        name: "startup:FUN_141C14330+0x2D",
+        rva: 0x01C1_435D,
+        bytes: &[
+            0x0F, 0xB7, 0x0D, 0xFC, 0x34, 0x1E, 0x08, 0x48, 0x85, 0xC9, 0x0F, 0x84, 0xBD, 0x00, 0x00, 0x00, 0x8B,
+            0x00, 0x4C, 0x8B, 0x05, 0xE2, 0x34, 0x1E, 0x08, 0x45, 0x31, 0xC9, 0x4B, 0x8B, 0x14, 0xC8, 0x39, 0x82,
+            0xB8, 0x02, 0x00, 0x00, 0x0F, 0x85, 0xBE, 0x00, 0x00, 0x00,
+        ],
+    };
+
+    /// `FUN_143DE0E20` `+0x1F`: the title's own "end every script" loop. It
+    /// calls the kill entry of every thread whose id is not 0, whatever its
+    /// state, and repeats until every id is 0.
+    pub const KILL_ALL: CodeSite = CodeSite {
+        name: "startup:FUN_143DE0E20+0x1F",
+        rva: 0x03DE_0E3F,
+        bytes: &[
+            0x48, 0x8B, 0x15, 0x12, 0x6A, 0x01, 0x06, 0x44, 0x0F, 0xB7, 0xC1, 0x48, 0x8B, 0x0C, 0xF2, 0x83, 0xB9,
+            0x48, 0x03, 0x00, 0x00, 0x00, 0x75, 0x0A, 0x48, 0xFF, 0xC6, 0x4C, 0x39, 0xC6, 0x72, 0xEB, 0xEB, 0x19,
+            0x48, 0x8B, 0x01, 0xFF, 0x50, 0x50,
+        ],
+    };
+
+    /// `CAM::IS_SCREEN_FADED_OUT` (`0x14208DB70`): `jmp` to [`FADED_OUT_BODY`].
+    pub const FADED_OUT: CodeSite = CodeSite {
+        name: "startup:CAM::IS_SCREEN_FADED_OUT",
+        rva: 0x0208_DB70,
+        bytes: &[0xE9, 0x7B, 0x87, 0xEF, 0x02],
+    };
+
+    /// Body of the fade check (`FUN_144F862F0`): no argument, the answer in
+    /// `al` (`xor eax,eax` on the "not faded out" paths).
+    pub const FADED_OUT_BODY: CodeSite = CodeSite {
+        name: "startup:IS_SCREEN_FADED_OUT body",
+        rva: 0x04F8_62F0,
+        bytes: &[
+            0x48, 0x83, 0xEC, 0x28, 0xE8, 0x27, 0x00, 0x00, 0x00, 0x84, 0xC0, 0x74, 0x12, 0xE8, 0x5E, 0x00, 0x00,
+            0x00, 0x84, 0xC0, 0x75, 0x09, 0x48, 0x83, 0xC4, 0x28, 0xE9, 0x01, 0x04, 0x00, 0x00, 0x31, 0xC0, 0x48,
+            0x83, 0xC4, 0x28, 0xC3,
+        ],
+    };
+
+    /// `CAM::RENDER_SCRIPT_CAMS(render, ease, ease_ms, u8, u8, u32)`
+    /// (`FUN_145B7EB50`): six arguments, the fifth a byte at `[rsp+0x28]`
+    /// and the sixth a `u32` at `[rsp+0x30]` on entry; it fetches the
+    /// director through [`DIRECTOR_GETTER`] and writes it without a check.
+    pub const RENDER_SCRIPT_CAMS: CodeSite = CodeSite {
+        name: "startup:CAM::RENDER_SCRIPT_CAMS",
+        rva: 0x05B7_EB50,
+        bytes: &[
+            0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x44, 0x89, 0xC0, 0x40, 0x8A, 0xAC, 0x24,
+            0x90, 0x00, 0x00, 0x00, 0x44, 0x8B, 0xB4, 0x24, 0x98, 0x00, 0x00, 0x00, 0x31, 0xF6, 0x44, 0x89, 0xCB,
+            0x89, 0xCF, 0xC1, 0xF8, 0x1F, 0xC4, 0xC2, 0x78, 0xF2, 0xC0, 0x84, 0xD2, 0x0F, 0x45, 0xF0, 0xE8, 0xAA,
+            0x8A, 0x36, 0xFF, 0x44, 0x89, 0xB0, 0xC4, 0x02, 0x00, 0x00,
+        ],
+    };
+
+    /// `FUN_144EE7630`: `mov rax,[rip+d32]; ret`, the director pointer.
+    pub const DIRECTOR_GETTER: CodeSite = CodeSite {
+        name: "startup:camScriptDirector getter",
+        rva: 0x04EE_7630,
+        bytes: &[0x48, 0x8B, 0x05, 0xB9, 0x76, 0xB1, 0x04, 0xC3],
+    };
+
+    /// Every site the start-up skip depends on.
+    pub const SITES: [CodeSite; 7] = [
+        UPDATE_LOOP,
+        HASH_LOOKUP,
+        KILL_ALL,
+        FADED_OUT,
+        FADED_OUT_BODY,
+        RENDER_SCRIPT_CAMS,
+        DIRECTOR_GETTER,
+    ];
+
+    /// The `.data` globals the start-up skip reads (with width).
+    pub const GLOBALS: [(usize, usize); 3] = [(THREADS, 8), (THREAD_COUNT, 2), (CAM_DIRECTOR, 8)];
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -552,12 +687,13 @@ mod tests {
             .chain(CALLED_SITES)
             .chain(ANCHORS)
             .chain(settings::SITES)
+            .chain(startup::SITES)
             .collect();
         let bytes: usize = all.iter().map(|s| s.bytes.len()).sum();
         // Every byte literal of this file belongs to one of these sites.
         let source = include_str!("title.rs");
         assert_eq!(source.matches(concat!("bytes: ", "&[")).count(), all.len());
-        assert_eq!((all.len(), bytes), (22, 1026));
+        assert_eq!((all.len(), bytes), (29, 1322));
         let readme = include_str!("../../../README.md").replace("\r\n", "\n").replace('\n', " ");
         let claim = format!("{} byte sequences copied from the game executable ({bytes} bytes in total)", all.len());
         assert!(readme.contains(&claim), "README legal notice must say: {claim}");
@@ -738,6 +874,94 @@ mod tests {
         assert!(TEXT.1 <= RDATA.0 && RDATA.1 <= DATA.0);
     }
 
+    #[test]
+    fn startup_sites_prove_every_address_and_offset() {
+        use startup::*;
+        let off = |s: &CodeSite, at: usize| imm(s, at);
+        // The scheduler loop: count, array, free slots, ended states, kill entry.
+        assert!(has(&UPDATE_LOOP, 0, &[0x44, 0x0F, 0xB7, 0x05])); // movzx r8d,word [rip+d32]
+        assert_eq!(rip(&UPDATE_LOOP, 4, 8), THREAD_COUNT);
+        assert!(has(&UPDATE_LOOP, 24, &[0x66, 0x83, 0x3D])); // cmp word [rip+d32],0
+        assert_eq!((rip(&UPDATE_LOOP, 27, 32), UPDATE_LOOP.bytes[31]), (THREAD_COUNT, 0));
+        assert!(has(&UPDATE_LOOP, 51, &[0x48, 0x8B, 0x05])); // mov rax,[rip+d32]
+        assert_eq!(rip(&UPDATE_LOOP, 54, 58), THREADS);
+        assert!(has(&UPDATE_LOOP, 58, &[0x4A, 0x8B, 0x3C, 0xF8])); // mov rdi,[rax+r15*8]
+        assert!(has(&UPDATE_LOOP, 62, &[0x83, 0xBF])); // cmp dword [rdi+d32],0
+        assert_eq!((off(&UPDATE_LOOP, 64), UPDATE_LOOP.bytes[68]), (THREAD_ID, 0));
+        for (at, state) in [(71, STATE_ENDED), (81, STATE_ENDED + 1)] {
+            assert!(has(&UPDATE_LOOP, at, &[0x8A, 0x87])); // mov al,[rdi+d32]
+            assert_eq!(off(&UPDATE_LOOP, at + 2), THREAD_STATE);
+            assert_eq!(&UPDATE_LOOP.bytes[at + 6..at + 8], &[0x3C, state]); // cmp al,state
+        }
+        // mov rax,[rdi]; mov rcx,rdi; call [rax+0x50]
+        assert!(has(&UPDATE_LOOP, 91, &[0x48, 0x8B, 0x07, 0x48, 0x89, 0xF9, 0xFF, 0x50, KILL_SLOT as u8]));
+        assert_eq!(UPDATE_LOOP.rva, SCR_THREAD_UPDATE_ALL.rva + 0x31);
+        assert_eq!(ANCHOR_SCR_BODY.rva + ANCHOR_SCR_BODY.bytes.len(), UPDATE_LOOP.rva - 1);
+        // The lookup by name hash.
+        assert!(has(&HASH_LOOKUP, 0, &[0x0F, 0xB7, 0x0D])); // movzx ecx,word [rip+d32]
+        assert_eq!(rip(&HASH_LOOKUP, 3, 7), THREAD_COUNT);
+        assert!(has(&HASH_LOOKUP, 18, &[0x4C, 0x8B, 0x05])); // mov r8,[rip+d32]
+        assert_eq!(rip(&HASH_LOOKUP, 21, 25), THREADS);
+        assert!(has(&HASH_LOOKUP, 28, &[0x4B, 0x8B, 0x14, 0xC8])); // mov rdx,[r8+r9*8]
+        assert!(has(&HASH_LOOKUP, 32, &[0x39, 0x82])); // cmp [rdx+d32],eax
+        assert_eq!(off(&HASH_LOOKUP, 34), THREAD_NAME_HASH);
+        // The title's own kill-all loop: every used slot, no state test.
+        assert!(has(&KILL_ALL, 0, &[0x48, 0x8B, 0x15])); // mov rdx,[rip+d32]
+        assert_eq!(rip(&KILL_ALL, 3, 7), THREADS);
+        assert!(has(&KILL_ALL, 11, &[0x48, 0x8B, 0x0C, 0xF2])); // mov rcx,[rdx+rsi*8]
+        assert!(has(&KILL_ALL, 15, &[0x83, 0xB9])); // cmp dword [rcx+d32],0
+        assert_eq!((off(&KILL_ALL, 17), KILL_ALL.bytes[21]), (THREAD_ID, 0));
+        assert_eq!(KILL_ALL.bytes[22], 0x75); // jne rel8: a used slot goes to the kill call
+        assert_eq!(24 + usize::from(KILL_ALL.bytes[23]), 34);
+        assert_eq!(KILL_ALL.bytes[30], 0x72); // jb rel8: back to the slot load
+        assert_eq!(32 - (0x100 - usize::from(KILL_ALL.bytes[31])), 11);
+        assert!(has(&KILL_ALL, 34, &[0x48, 0x8B, 0x01, 0xFF, 0x50, KILL_SLOT as u8])); // mov rax,[rcx]; call [rax+0x50]
+        // The fade check: thunk to its body, which takes no argument.
+        assert_eq!(FADED_OUT.bytes[0], 0xE9);
+        assert_eq!(rip(&FADED_OUT, 1, 5), FADED_OUT_BODY.rva);
+        assert!(has(&FADED_OUT_BODY, 0, &[0x48, 0x83, 0xEC, 0x28, 0xE8])); // sub rsp,0x28; call (no argument set up)
+        assert!(has(&FADED_OUT_BODY, 31, &[0x31, 0xC0, 0x48, 0x83, 0xC4, 0x28, 0xC3])); // xor eax,eax; add; ret
+        // RENDER_SCRIPT_CAMS: five pushes and 0x40, so [rsp+0x90] / [rsp+0x98]
+        // are the fifth and sixth argument; then the unchecked director.
+        assert!(has(&RENDER_SCRIPT_CAMS, 0, &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x40]));
+        let frame = 5 * 8 + 0x40;
+        assert!(has(&RENDER_SCRIPT_CAMS, 13, &[0x40, 0x8A, 0xAC, 0x24])); // mov bpl,[rsp+d32]
+        assert_eq!(off(&RENDER_SCRIPT_CAMS, 17) - frame, 0x28);
+        assert!(has(&RENDER_SCRIPT_CAMS, 21, &[0x44, 0x8B, 0xB4, 0x24])); // mov r14d,[rsp+d32]
+        assert_eq!(off(&RENDER_SCRIPT_CAMS, 25) - frame, 0x30);
+        assert!(has(&RENDER_SCRIPT_CAMS, 34, &[0x89, 0xCF])); // mov edi,ecx (render)
+        assert!(has(&RENDER_SCRIPT_CAMS, 44, &[0x84, 0xD2])); // test dl,dl (ease)
+        assert_eq!(RENDER_SCRIPT_CAMS.bytes[49], 0xE8);
+        assert_eq!(rip(&RENDER_SCRIPT_CAMS, 50, 54), DIRECTOR_GETTER.rva);
+        assert!(has(&RENDER_SCRIPT_CAMS, 54, &[0x44, 0x89, 0xB0])); // mov [rax+d32],r14d: no null check
+        assert!(has(&DIRECTOR_GETTER, 0, &[0x48, 0x8B, 0x05])); // mov rax,[rip+d32]
+        assert_eq!((rip(&DIRECTOR_GETTER, 3, 7), DIRECTOR_GETTER.bytes[7]), (CAM_DIRECTOR, 0xC3));
+        // The story script's hash is the title's joaat of its name.
+        assert_eq!(crate::startup::joaat("story000"), STORY000);
+    }
+
+    #[test]
+    fn startup_sites_and_globals_lie_in_their_sections() {
+        let others: Vec<CodeSite> = [COMMIT_RENDERED_FRAME, SCR_THREAD_UPDATE_ALL]
+            .into_iter()
+            .chain(CALLED_SITES)
+            .chain(ANCHORS)
+            .chain(settings::SITES)
+            .collect();
+        for (i, s) in startup::SITES.iter().enumerate() {
+            assert!(s.rva >= TEXT.0 && s.rva + s.bytes.len() <= TEXT.1, "{}", s.name);
+            assert!(s.name.starts_with("startup:") && s.bytes.len() >= 5, "{}", s.name);
+            let overlaps = |o: &CodeSite| s.rva < o.rva + o.bytes.len() && o.rva < s.rva + s.bytes.len();
+            assert!(!others.iter().any(overlaps), "{}", s.name);
+            assert!(!startup::SITES[i + 1..].iter().any(overlaps), "{}", s.name);
+        }
+        for (rva, width) in startup::GLOBALS {
+            assert!(rva >= DATA.0 && rva + width <= DATA.1 && rva % width == 0, "{rva:#x}");
+            assert!(!DATA_GLOBALS.iter().any(|g| g.0 == rva), "{rva:#x}");
+            assert!(!settings::GLOBALS.iter().any(|g| g.0 == rva), "{rva:#x}");
+        }
+        assert_eq!(startup::THREAD_COUNT, startup::THREADS + 8);
+    }
     #[test]
     fn anchors_are_distinct_and_long_enough_to_be_unique() {
         for a in ANCHORS {

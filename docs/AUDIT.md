@@ -5,7 +5,8 @@ of 2026-12-13: the base build, the local commits after it, and the fixes
 after five independent audits. Findings #1–#31 come from offline tests,
 the release build and read-only Ghidra work; the game was not started for
 them. Findings #32–#91 come from the audits after the first live run in
-Legend v0.3.0, #92 from the live retest after them.
+Legend v0.3.0, #92 from the live retest after them, #93–#95 from the first
+live series and its retest.
 
 ## Method
 
@@ -17,7 +18,7 @@ Legend v0.3.0, #92 from the live retest after them.
    Reviews of the later commits found #23–#25. The review of the F6 work
    (settings reader, presets, seal) found #26–#31.
 3. **Build gates:**
-   - `cargo test --workspace` (177 tests: 84 in `asi`, 93 in `model`, plus the ignored hardware test of point 4);
+   - `cargo test --workspace` (241 tests: 113 in `asi`, 124 in `model`, 4 in the runner, plus the ignored hardware test of point 4);
    - `cargo clippy --workspace --all-targets -- -D warnings` (zero
      findings, with `undocumented_unsafe_blocks` on);
    - the release package checks of `tools/package.ps1`.
@@ -42,6 +43,10 @@ Legend v0.3.0, #92 from the live retest after them.
 
 7. **Five independent audits after the first live run** (#32–#91): see
    that section.
+8. **Live series and retest** (#93–#95): a prewarm run and three measured
+   runs in Legend v0.3.0 through the port's test bridge, diagnosed from the
+   bridge's log and the port's own benchmark code (read only), fixed, and
+   flown again with the same settings.
 
 Severity:
 
@@ -683,6 +688,107 @@ print plain numbers (`0.000 m`), and the test of honest runs fails on any
 (`verify::honest_runs_pass_every_check`; with the old format the test
 fails).
 
+### 93. The story introduction took the player over (major, live series)
+
+The first live series in Legend v0.3.0 (a prewarm run and three measured
+runs of `city_60s`, preset `1440p-high`) ended with exit code 2:
+
+- the prewarm run was valid;
+- run 1 ended `INVALID (player_follow_failed)` ("no local player on
+  foot"), and its restore left the player 33.98 m from the start;
+- run 2 failed at once: the player's collision was still owed from run 1;
+- run 3 failed after 2.7 s: the title had switched the player's collision
+  back on by itself.
+
+**Evidence.** In the bridge's log, about five seconds into run 1, the draw
+calls rose from 850–1,730 to 2,390–5,000 a frame and the frame rate fell
+from 58–72 to 37–55 fps. At the same time a looping movie (512x256) started,
+later a looping 1920x1080 one: the title's story introduction taking over.
+The port's own benchmark (`benchflight.rs` in the Legend launcher, read
+only) says "player_flight requires a timed spline, startup skip, ...". Once
+`IS_SCREEN_FADED_OUT` returns 0, it ends the script threads with the name
+hashes `0x5B5EEFFE` (`STORY000_THREAD`) and `0x72E73A29` (`INTRO_THREAD`)
+through vtable entry `+0x50`, then calls `RENDER_SCRIPT_CAMS(0, 0, 0, 1, 0, 0)`.
+48 of the port's 51 runs on that day log both threads stopped (state
+2 → 5); the other three (`v030-boat0`, `v030-boat1`, `rc030-warm`) log no
+stop. Its 18 showcase runs of that day, and the 2 of the day before,
+return the player with an error of 0.0000 m.
+
+**Fix.** BenchFlight does the same in harness mode with `exit_after_run`
+(`docs/ARCHITECTURE.md`, section 8, "Start-up scripts"). It depends on
+seven code sites and three globals (section 12). Because the Ghidra server
+was offline, they were read from the executable with `objdump`, read only;
+the file's SHA-256 is the build's. The legal notice now names 29 sequences
+and 1322 bytes (`title::the_legal_notice_names_every_embedded_game_byte`).
+
+**Tests:**
+
+- `startup::*` (7 tests): the name hash; both kills once the screen is
+  visible, with the camera call right away and again 4 ticks later; the 25
+  clean ticks; a script that starts again; the kill limit; the list of
+  running scripts; a log line for every event;
+- `title::startup_sites_prove_every_address_and_offset` and
+  `title::startup_sites_and_globals_lie_in_their_sections`;
+- `image::a_startup_mismatch_switches_off_only_the_startup_skip`;
+- `game::start_up_scripts_are_read_and_ended_through_the_titles_own_entries`
+  (machine code in a synthetic image);
+- `script::the_start_up_skip_survives_a_run_and_reports_its_outcome`.
+
+Each of these changes makes a test fail: removing the fade check, the state
+check, the immediate camera call, the kill limit, the `.rdata` check of the
+vtable or the stale-thread check.
+
+**Live retest** (`20261213-171048Z_city_60s_legend-v0.3.0-series`, the same
+settings and route):
+
+- The log shows "ended story000 (thread 7, state 2 -> 5)", "ended script
+  0x72E73A29 (thread 24, state 2 -> 5)" and, 1.6 s later, "no start-up
+  script ran for 25 script ticks".
+- The prewarm run and all three measured runs are valid. Each run has
+  `restore_error_m` 0.000 m and the seal `VALIDATED · 1440P-HIGH`.
+- The series is `FAIR MATCH (Identical Settings)`, with an average of
+  31.63 fps and a run-to-run CV of 2.23 %. Exit code 0.
+- `BenchFlightRunner verify --official <sha256 of that build>` passes every
+  check of the four run documents and of the series summary.
+- The background load was `ELEVATED` in every run, because the machine was
+  in use. It is noted, not failed.
+
+### 94. A log line named the wrong run (minor, live series)
+
+"player collision switched back on (left off by the failed restore of run
+2)" meant run 1: the engine's run counter also counts the prewarm run. The
+collision debt now remembers the run's kind, and both log lines name the
+run as its files do (`run_01`, `prewarm`). Test:
+`script::log_lines_name_a_run_as_its_files_do`.
+
+### 95. Runs during the story introduction measure a lighter scene (major, live retest)
+
+Same port, settings (`cfg#c2f2b3ca76ef`) and route `city_60s` at
+2560x1440. The bridge's log has one line every 5 s:
+
+| Introduction | Draw calls a frame | Frame rate | GPU busy |
+|---|---|---|---|
+| running (second smoke run after loading, first series before the takeover) | 850 to 1,760 | 56 to 72 fps | 90 to 100 % |
+| ended (retest, every line after loading) | median 7,520 (2,427 to 9,280) | 28 to 43 fps | 93 to 99 % |
+
+The retest's lowest values (2,427, 3,500 and 4,066) fall at the changes
+between runs, 76 s apart. The port's own runs of that day end both scripts
+too (#93). Of those at 2560x1440, 28 log draw calls after both stops (the
+showcase runs log none); the median of each lies between 5,925 and 7,543
+a frame. So the retest measures the scene those runs measure.
+The earlier smoke run (`20261213-163414Z`, `VALID`, 61.1 fps) measured the
+lighter scene, and its numbers are not comparable with the retest.
+
+The note of #93 covered player flights only. The lighter scene is a state
+of the title, not of the flight mode, so it holds for camera flights too.
+**Fix:** every run that starts while either script runs gets one note,
+camera flights included: "the title renders a much lighter scene while it
+runs, so this run is not comparable with runs without it". A player flight
+adds that the introduction can take the player over. When the start-up
+sites do not match, the setup log line says the same. Test:
+`script::every_run_during_the_story_introduction_gets_one_note`, which also
+covers a camera flight and a run without the introduction.
+
 ## Checklist
 
 | Item | Result |
@@ -697,6 +803,7 @@ fails).
 | Warnings | `cargo build`, `cargo test` and `cargo clippy -D warnings` produce no warnings. The localized linker message of a German Visual Studio is avoided with `/NOIMPLIB /NOEXP` (`crates/asi/build.rs`) instead of silencing the lint. |
 | Privacy | No source file of any crate calls an API that returns process, module, window, user or computer names or the user's folders (`privacy::no_source_reads_foreign_process_window_or_user_names`, #82). Every absolute path in documents and logs keeps only its last part, and the verifier fails a document with one (#17, #18, #64). Release binaries are scanned byte for byte (#19, #83). Every file of a series, `report.html` included, is scanned for the profile path and the account (`worker::simulated_series_writes_files_that_pass_the_verifier`, #25). |
 | Settings reader | It only reads, through `ReadProcessMemory`: no title call, no write, the settings file is never touched. It runs only when its twelve code sites, the two manager vtable slots and the six globals match. Otherwise only the reader goes off, never the benchmark (`image::a_settings_mismatch_switches_off_only_the_settings_reader`). Pointers and both vtables are checked on every read (`settings::refuses_anything_but_this_builds_settings_manager`). A copy counts only when two reads in a row agree (`settings::a_change_during_the_copy_is_read_again`). The reader is tested on the memory of the test process (`settings::reads_real_memory_of_this_process`). The worker reads exactly at the start and at the end of the measurement (`worker::settings_are_read_at_the_edges_of_the_measurement`). |
+| Comparison graphic and verification line | Requested on 2026-12-13. `html::the_comparison_graphic_and_the_footer_carry_the_verification_line` pins its parts. **Browser check:** three reports of the live series were opened in headless Edge through the DevTools protocol: one side, two sides, and one side with a CSV changed by a single digit. Both download buttons were clicked, and the browser saved both files. Results: no script error. The line is the last of the graphic and ends 28 px from its right edge (x 1172 of 1200, y 729 of 749); on the page it ends at the footer's right edge. In the SVG the line has no stroke, filter or shadow attribute; on the page `text-shadow`, `outline` and `text-decoration` are `none`. The claim is printed on the two honest reports; the changed one reads "NOT verified: 1 of 4 run files failed the check against raw CSV & SHA-256". The SVG file parses as XML in the SVG namespace, holds no script, image or link, and renders on its own like the PNG. |
 | Static CRT and imports | `tools/package.ps1` reads the PE import table. Imports: `kernel32`, `user32`, `advapi32`, `ntdll`, `api-ms-win-core-synch-l1-2-0`. No C runtime DLL, no graphics DLL, no `pdh.dll` (DXGI and PDH come from `System32` at run time, #87). Exports exactly `DllMain` and `InitializeASI`. |
 
 ## Known limits
@@ -744,6 +851,14 @@ fails).
   not pass the verifier: the format gained members (route time, flown
   distance, first flight, measurement start) on the way to the first
   release.
+- **The story introduction outside harness mode.** BenchFlight ends it
+  only in harness mode with `exit_after_run`; elsewhere it is only noted
+  (#95). Whether `story000` keeps running after the introduction in normal
+  play is not known. If it does, every run of such a session carries the
+  note. The reference's mask of `Story000_StartContentMode` is not ported:
+  it never triggered in the reference's logs. The seven start-up sites were
+  verified with `objdump` because the Ghidra server was offline; a Ghidra
+  re-read is open.
 - **Not implemented yet**, see `docs/ROADMAP.md`:
   - the graphical runner (the command-line runner is done);
   - the overlay;

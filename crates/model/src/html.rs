@@ -3,6 +3,12 @@
 //! graph (overlay or side by side), percentile curve, memory telemetry,
 //! worst spikes and the A/B comparison of up to eight sides (ports).
 //!
+//! The comparison graphic (a preview on the page, downloads as PNG and SVG)
+//! and the page footer end with one datasheet line at the bottom right:
+//! `BenchFlight v<version> · verified against raw CSV & SHA-256` next to the
+//! project URL. The claim is printed only when every run file of the page
+//! passed the verifier; otherwise the line says how many did not.
+//!
 //! The page is `assets/report_template.html` with the data embedded as JSON
 //! in a non-executed `<script type="application/json">` block. A
 //! Content-Security-Policy forbids every network request, so the file works
@@ -704,6 +710,31 @@ mod tests {
         // Compiled into the .asi: other line ends would change mod_sha256
         // (.gitattributes pins them).
         assert!(!TEMPLATE.contains('\r'), "report_template.html must have LF line ends");
+    }
+
+    #[test]
+    fn the_comparison_graphic_and_the_footer_carry_the_verification_line() {
+        // The preview and the SVG file come from the same commands as the
+        // PNG file; the footer of the page shows the same line.
+        for part in [
+            "id=\"bf-graphic\"",
+            "id=\"export-png\"",
+            "id=\"export-svg\"",
+            "id=\"mark\"",
+            "const PROJECT_URL = 'github.com/fixafail/BenchFlight';",
+            "return head + 'verified against raw CSV & SHA-256';",
+            "return head + 'NOT verified: '",
+            "if (n > 0 && failed === 0 && unchecked === 0)",
+            "rec.replay(new SvgPainter(GRAPHIC",
+            "GRAPHIC_REC.rec.replay(new CanvasPainter(",
+            "new XMLSerializer().serializeToString(svg)",
+            "c.toBlob(",
+        ] {
+            assert!(TEMPLATE.contains(part), "{part}");
+        }
+        // The claim follows every run's verdict, which every run carries.
+        let d = data_of(&render(&two_sides(), "2026-12-13T12:00:00Z").unwrap());
+        assert!(d["runs"].as_array().unwrap().iter().all(|r| r["verified"] == json!(true)));
     }
 
     #[test]

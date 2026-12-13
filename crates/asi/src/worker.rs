@@ -567,7 +567,7 @@ pub fn run() {
     // leftover `exit_after_run` keeps playing when BenchFlight cannot start.
     let exit_on_fail = config.auto_start && config.exit_after_run;
     match setup(paths, config, warnings) {
-        Ok((ctx, rt)) => main_loop(&ctx, rt),
+        Ok((mut ctx, rt)) => main_loop(&mut ctx, rt),
         Err(e) => {
             error!("setup failed: {e}");
             error!("BenchFlight is inactive for this session; it does not change the title");
@@ -665,11 +665,23 @@ fn setup(paths: Paths, config: Config, warnings: Vec<String>) -> Result<(Context
         Ok(_) => info!("settings reader on: all {} settings sites match", title::settings::SITES.len()),
         Err(e) => warn!("{e}: every run records its settings as unavailable"),
     }
+    if check.startup_ready() {
+        info!(
+            "start-up scripts: all {} start-up sites match (ended in harness mode with exit, otherwise noted in every run that starts while they run)",
+            title::startup::SITES.len()
+        );
+    } else {
+        warn!(
+            "start-up scripts: not handled ({}); the title's story introduction is neither ended nor noted: while it runs the title renders a much lighter scene, and it can take the player over during a player flight",
+            check.startup_problems().join("; ")
+        );
+    }
     if !crate::module_pinned() {
         return Err("BenchFlight.asi could not be pinned in memory, so no hook is installed (an unload would leave the title jumping into freed code)".into());
     }
-    // SAFETY: the image and every site were verified just above.
-    let title_access = unsafe { crate::game::Title::new(img.base) };
+    // SAFETY: the image and every site were verified just above; the
+    // start-up entries only if their own sites and globals checked out.
+    let title_access = unsafe { crate::game::Title::new(img.base, check.startup_ready()) };
     let rt = runtime::init(title_access)?;
     for (site, cb) in [
         (title::SCR_THREAD_UPDATE_ALL, runtime::on_script_tick as crate::hook::Callback),
@@ -716,15 +728,24 @@ fn setup(paths: Paths, config: Config, warnings: Vec<String>) -> Result<(Context
     Ok((ctx, rt))
 }
 
-fn main_loop(ctx: &Context, rt: &'static Runtime) {
-    let c = &ctx.config;
+fn main_loop(ctx: &mut Context, rt: &'static Runtime) {
+    let c = ctx.config.clone();
     let mut hotkey = Hotkey {
         vk: c.hotkey_vk,
         down: false,
     };
     if c.auto_start {
+        // Only a session that ends with its series loses the title's story
+        // introduction (see `crate::startup`).
+        let skip = c.exit_after_run && rt.title.startup_available();
+        if skip {
+            rt.request_startup_skip();
+        } else if !c.exit_after_run {
+            info!("harness mode without exit: the title's start-up scripts are left running");
+        }
         info!(
-            "harness mode: waiting for a live world, then {} s settle time",
+            "harness mode: waiting for a live world{}, then {} s settle time",
+            if skip { " and the end of the title's start-up scripts" } else { "" },
             c.auto_start_delay_s
         );
         // No limit of its own: the outer harness's timeout ends a session
@@ -736,12 +757,18 @@ fn main_loop(ctx: &Context, rt: &'static Runtime) {
             if STOP.load(Ordering::Relaxed) {
                 return;
             }
+            let live = rt.title.live().world_live();
+            let started = !skip || rt.startup_done();
             if waiting.elapsed().as_secs() >= next_note {
-                info!("harness mode: still waiting for a live world ({next_note} s)");
+                if live {
+                    info!("harness mode: still waiting for the title's start-up scripts to end ({next_note} s)");
+                } else {
+                    info!("harness mode: still waiting for a live world ({next_note} s)");
+                }
                 next_note += 60;
             }
             log::flush();
-            if rt.title.live().world_live() {
+            if live && started {
                 let since = *live_since.get_or_insert_with(Instant::now);
                 if since.elapsed().as_secs_f64() >= c.auto_start_delay_s {
                     break;
@@ -750,6 +777,17 @@ fn main_loop(ctx: &Context, rt: &'static Runtime) {
                 live_since = None;
             }
             sleep(Duration::from_millis(100));
+        }
+        if skip {
+            let outcome = rt
+                .script
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .startup_outcome();
+            if let Some(o) = outcome {
+                // Every run document of the series says how it started.
+                ctx.notes.push(o.note());
+            }
         }
         let ok = run_series(ctx, rt, &mut hotkey);
         if c.exit_after_run {

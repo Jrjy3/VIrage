@@ -55,6 +55,12 @@ To remove it, delete `BenchFlight.asi`, `BenchFlight.ini`, `routes\` and
    - **Restore:** the player returns to where they stood.
 4. To cancel, press F6 again. The player is restored either way.
 
+After a fresh start of the game, finish the story introduction before the
+first benchmark. While it runs, the game renders a much lighter scene, so a
+run is not comparable with runs without it, and it can take the player over
+during a player flight. BenchFlight names it in the notes of every run that
+starts during it.
+
 With `measured_runs = 2` or more, one prewarm run flies first so that
 shaders and assets are cached. It is saved as `prewarm.*` and is never
 part of the averages.
@@ -67,7 +73,7 @@ Results are written to `mods\BenchFlight\results\<YYYYMMDD-hhmmssZ>_<route>[_<la
 | `run_01.json` | everything: frame statistics, memory telemetry, frame-generation check, background load, game settings and seal, system and driver, route, validity, integrity hashes (schema: `docs/schema/run.v1.schema.json`) |
 | `run_01.txt` | a short summary for copy and paste |
 | `series_summary.json/.txt` | mean, median, min/max and run-to-run spread of the measured runs. A comparability line covers the valid runs: the same frame-generation state, background load clean, and the same game settings in every run. Each run's seal is listed. |
-| `report.html` | one offline page: frame-time graph, percentile curve, memory, run table with the seal and the verifier's verdict per run (every run is read back from disk and checked first), game settings of each side compared with side A |
+| `report.html` | one offline page: frame-time graph, percentile curve, memory, run table with the seal and the verifier's verdict per run (every run is read back from disk and checked first), game settings of each side compared with side A, and the comparison graphic to download as PNG or SVG (see [Checking and comparing results](#checking-and-comparing-results)) |
 | the route file | a copy of the route that was flown |
 
 The log is `mods\BenchFlight\BenchFlight.log`. When it is larger than
@@ -201,6 +207,22 @@ three more variables, which exist only in the environment:
 A value that is out of range is ignored with a warning in the log and in
 the run's notes.
 
+**The story introduction.** After a fresh start the game runs its story
+introduction: the script `story000` and a second script beside it (name
+hash `0x72E73A29`). Left running, it changes the measurement. In Legend
+v0.3.0 the route `city_60s` drew 850 to 1,760 draw calls a frame during
+the introduction and a median of about 7,500 after it, with the same
+settings. About 100 seconds after the world appeared, the introduction
+also took the player over and ended the series. With `BENCHFLIGHT_AUTO=1` and `BENCHFLIGHT_EXIT=1`,
+BenchFlight therefore ends both scripts once the world is visible, the way
+the port's own benchmark does: through the game's own end-script entry,
+then it hands the camera back to the game. The series starts after neither
+script has run for 25 script ticks. The log names each step, and every run
+document of the series carries the outcome in its notes. Without
+`exit_after_run` the scripts are left alone, because the session goes on
+after the series. If the game's code at any of the seven places this
+depends on does not match, nothing is ended, and the log says so.
+
 Exit codes with `exit_after_run`:
 
 | Code | Meaning |
@@ -321,7 +343,23 @@ BenchFlightRunner check-ini <BenchFlight.ini>
   without it, the mod's hash is shown for a manual comparison.
 - `report` writes one offline `report.html` that compares result folders.
   Each folder is one side, named after the folder, and every run is
-  verified first.
+  verified first. Every series writes the same page as its own
+  `report.html`.
+
+The page holds a comparison graphic: the frame times of the runs shown
+(with the page's zoom and scale) and the main metrics, seals and settings
+of every side. Two buttons download it as PNG or SVG; both files show the
+same picture, in the page's theme. The graphic ends with one line at the
+bottom right, and the page footer shows the same line:
+
+```
+BenchFlight v0.1.0 · verified against raw CSV & SHA-256    github.com/fixafail/BenchFlight
+```
+
+The words "verified against raw CSV & SHA-256" appear only when every run
+file of the page passed the verifier. Otherwise the line says how many did
+not, for example `NOT verified: 1 of 4 run files failed the check against
+raw CSV & SHA-256`.
 - `check-ini` reads a `BenchFlight.ini` as BenchFlight would and names
   every line it would not accept.
 
@@ -394,10 +432,11 @@ owners.
 This repository contains no game files, no game assets, no game data and
 no proprietary SDKs. So that the mod can verify the exact build before it
 touches anything, `crates/asi/src/title.rs` records addresses, structure
-offsets and 22 byte sequences copied from the game executable (1026 bytes
+offsets and 29 byte sequences copied from the game executable (1322 bytes
 in total): the entries of the functions BenchFlight hooks or calls, two
-identity anchors, and excerpts of the settings manager's code from which a
-unit test proves every settings address and offset it reads. At run time
+identity anchors, and excerpts of the settings manager's and the script
+scheduler's code from which unit tests prove every address and offset
+BenchFlight reads there. At run time
 these bytes are only compared with the loaded image; nothing is copied out
 of the game. A unit test keeps this count exact. BenchFlight needs a
 legally obtained copy of the game and a compatibility layer, neither of

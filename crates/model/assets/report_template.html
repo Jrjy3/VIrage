@@ -99,7 +99,14 @@ dl.defs dd { margin: 0; color: var(--text-secondary); }
 .tip .row { display: flex; align-items: baseline; gap: 8px; }
 .tip .row strong { font-size: 13px; font-variant-numeric: tabular-nums; }
 .tip .row .extra { color: var(--text-secondary); }
-footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
+footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 32px; }
+footer .about { flex: 1 1 420px; }
+/* The datasheet line, bottom right: plain type, no outline, no effects. */
+footer .mark { margin-left: auto; white-space: nowrap; }
+footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 18px; }
+.export { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+.graphic { margin: 0; }
+.graphic svg { display: block; width: 100%; height: auto; border: 1px solid var(--grid); }
 </style>
 </head>
 <body class="viz-root">
@@ -119,6 +126,12 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
     <div class="scroll" id="compare"></div>
     <ul class="warnings" id="warnings"></ul>
     <div class="scroll" id="settings-diff"></div>
+  </section>
+  <section class="card">
+    <h2>Comparison graphic</h2>
+    <p class="hint">One picture of this comparison to share: the frame times of the runs shown in the charts (with their zoom and scale), the main metrics of every side and the verification line. It takes the theme of the page.</p>
+    <div class="export"><button type="button" id="export-png">Download PNG</button><button type="button" id="export-svg">Download SVG</button></div>
+    <figure class="graphic"><svg id="bf-graphic" role="img" aria-label="Comparison graphic"></svg></figure>
   </section>
   <section class="card">
     <h2>Frame times (ms)</h2>
@@ -151,7 +164,7 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
     <h2>Definitions</h2>
     <dl class="defs" id="defs"></dl>
   </section>
-  <footer id="footer"></footer>
+  <footer id="footer"><span class="about" id="about"></span><span class="mark" id="mark"></span></footer>
 </main>
 <div id="tip" class="tip" hidden></div>
 <script type="application/json" id="bf-data">@@BENCHFLIGHT_DATA@@</script>
@@ -253,6 +266,39 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
     return Math.ceil(v / step) * step;
   }
   function decimals(step) { return step >= 1 ? 0 : Math.min(4, Math.ceil(-Math.log10(step))); }
+  // Pixel points of a line, broken at nulls: [[x, y, x, y, ...], ...]. Above
+  // two points per pixel column it keeps the first, lowest, highest and last
+  // value of each column, so no spike can disappear when zoomed out.
+  function trace(xs, ys, dom, pw, X, Y) {
+    const out = [], n = xs.length;
+    if (!n) return out;
+    const i0 = Math.max(0, lowerBound(xs, dom[0]) - 1);
+    const i1 = Math.min(n - 1, lowerBound(xs, dom[1]) + 1);
+    let seg = null;
+    const put = function (px, py) { if (seg === null) { seg = []; out.push(seg); } seg.push(px, py); };
+    if (i1 - i0 + 1 <= pw * 2) {
+      for (let i = i0; i <= i1; i++) {
+        if (ys[i] === null) { seg = null; continue; }
+        put(X(xs[i]), Y(ys[i]));
+      }
+      return out;
+    }
+    let col = null, first = 0, mn = 0, mx = 0, last = 0;
+    const flush = function () {
+      if (col === null) return;
+      const px = col + 0.5;
+      put(px, Y(first)); put(px, Y(mn)); put(px, Y(mx)); put(px, Y(last));
+    };
+    for (let i = i0; i <= i1; i++) {
+      const v = ys[i];
+      if (v === null) { flush(); col = null; seg = null; continue; }
+      const c = Math.floor(X(xs[i]));
+      if (c !== col) { flush(); col = c; first = mn = mx = last = v; }
+      else { if (v < mn) mn = v; if (v > mx) mx = v; last = v; }
+    }
+    flush();
+    return out;
+  }
 
   // ---------- tooltip ----------
   const TIP = document.getElementById('tip');
@@ -415,38 +461,13 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
     }
     this.drawOver();
   };
-  // Polyline; above two points per pixel column it draws first/min/max/last
-  // per column, so no spike can disappear when zoomed out.
   Chart.prototype.line = function (g, s) {
-    const xs = s.xs, ys = s.ys, n = xs.length;
-    if (!n) return;
-    const i0 = Math.max(0, lowerBound(xs, this.xDom[0]) - 1);
-    const i1 = Math.min(n - 1, lowerBound(xs, this.xDom[1]) + 1);
+    const self = this;
+    const segs = trace(s.xs, s.ys, this.xDom, this.pw, function (x) { return self.X(x); }, function (y) { return self.Y(y); });
     g.beginPath();
-    let pen = false;
-    if (i1 - i0 + 1 <= this.pw * 2) {
-      for (let i = i0; i <= i1; i++) {
-        if (ys[i] === null) { pen = false; continue; }
-        const px = this.X(xs[i]), py = this.Y(ys[i]);
-        if (pen) g.lineTo(px, py); else { g.moveTo(px, py); pen = true; }
-      }
-    } else {
-      let col = null, first = 0, mn = 0, mx = 0, last = 0;
-      const self = this;
-      const flush = function () {
-        if (col === null) return;
-        const px = col + 0.5;
-        if (pen) g.lineTo(px, self.Y(first)); else { g.moveTo(px, self.Y(first)); pen = true; }
-        g.lineTo(px, self.Y(mn)); g.lineTo(px, self.Y(mx)); g.lineTo(px, self.Y(last));
-      };
-      for (let i = i0; i <= i1; i++) {
-        const v = ys[i];
-        if (v === null) { flush(); col = null; pen = false; continue; }
-        const c = Math.floor(this.X(xs[i]));
-        if (c !== col) { flush(); col = c; first = mn = mx = last = v; }
-        else { if (v < mn) mn = v; if (v > mx) mx = v; last = v; }
-      }
-      flush();
+    for (const seg of segs) {
+      g.moveTo(seg[0], seg[1]);
+      for (let k = 2; k < seg.length; k += 2) g.lineTo(seg[k], seg[k + 1]);
     }
     g.stroke();
   };
@@ -622,14 +643,16 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
     ['process_ram_peak_mb', 'Process RAM peak (MiB)', 0, false],
     ['commit_peak_mb', 'Commit peak (MiB)', 0, false]
   ];
-  function verdictCell(c) {
-    if (!c) return el('td', { class: 'muted', text: 'n/a' });
-    if (c.beyond_noise === null) return el('td', { class: 'muted', title: 'fewer than 2 valid runs on a side: no noise measured', text: 'no verdict (too few runs)' });
-    if (!c.beyond_noise) return el('td', { class: 'muted', text: '≈ within noise' });
+  function verdictText(c) {
+    if (!c) return { text: 'n/a', cls: 'muted' };
+    if (c.beyond_noise === null) return { text: 'no verdict (too few runs)', cls: 'muted', title: 'fewer than 2 valid runs on a side: no noise measured' };
+    if (!c.beyond_noise) return { text: '≈ within noise', cls: 'muted' };
     const pct = c.delta_pct === null ? '' : (c.delta_pct > 0 ? '+' : '') + c.delta_pct.toFixed(1) + ' % ';
-    return c.b_better
-      ? el('td', { class: 'good', text: '▲ ' + pct + 'better' })
-      : el('td', { class: 'bad', text: '▼ ' + pct + 'worse' });
+    return c.b_better ? { text: '▲ ' + pct + 'better', cls: 'good' } : { text: '▼ ' + pct + 'worse', cls: 'bad' };
+  }
+  function verdictCell(c) {
+    const v = verdictText(c);
+    return el('td', { class: v.cls, title: v.title, text: v.text });
   }
   function settingsCell(s) {
     return el('td', { class: s.class, title: s.title || s.cfg, text: (s.class === 'good' ? '✔ ' : '') + s.verdict });
@@ -904,10 +927,343 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
     const dl = document.getElementById('defs');
     dl.replaceChildren();
     for (const k of Object.keys(DATA.definitions)) dl.append(el('dt', { text: k }), el('dd', { text: DATA.definitions[k] }));
-    document.getElementById('footer').textContent =
+  }
+
+  // ---------- verification mark (page footer and comparison graphic) ----------
+  const PROJECT_URL = 'github.com/fixafail/BenchFlight';
+  // The claim stands only when every run file of this report passed the
+  // verifier (statistics recomputed from the raw CSV, every SHA-256 checked);
+  // otherwise the line says how many did not.
+  function verifyNote(runs, version) {
+    const n = runs.length;
+    const failed = runs.filter(function (r) { return r.verified === false; }).length;
+    const unchecked = runs.filter(function (r) { return r.verified !== true && r.verified !== false; }).length;
+    const head = 'BenchFlight v' + version + ' · ';
+    if (n > 0 && failed === 0 && unchecked === 0) return head + 'verified against raw CSV & SHA-256';
+    if (failed > 0) return head + 'NOT verified: ' + failed + ' of ' + n + ' run files failed the check against raw CSV & SHA-256';
+    return head + 'not verified: ' + unchecked + ' of ' + n + ' run files were not checked against raw CSV & SHA-256';
+  }
+  const MARK = verifyNote(RUNS, DATA.version);
+  function buildFooter() {
+    document.getElementById('about').textContent =
       'Generated by BenchFlight ' + DATA.version + ' at ' + DATA.generated + '. This file works offline and cannot load anything from the network. ' +
       'Every frame-derived number comes from the run CSV files and can be recomputed with "BenchFlightRunner verify".';
+    document.getElementById('mark').replaceChildren(el('span', { text: MARK }), el('span', { class: 'url', text: PROJECT_URL }));
   }
+
+  // ---------- comparison graphic (preview, PNG, SVG) ----------
+  // The graphic is drawn once into a list of commands. That list is replayed
+  // into the inline SVG (the preview and the SVG file) and into a canvas (the
+  // PNG file), so both files show the same picture. Every width the layout
+  // needs comes from one canvas measure.
+  const GRAPHIC = document.getElementById('bf-graphic');
+  const SVG_NS = GRAPHIC.namespaceURI;
+  const GFONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+  const GW = 1200, GPAD = 28, PNG_SCALE = 2;
+  const MEASURE = document.createElement('canvas').getContext('2d');
+  function gfont(size, weight) { return (weight || 400) + ' ' + size + 'px ' + GFONT; }
+  function measure(s, size, weight) { MEASURE.font = gfont(size, weight); return MEASURE.measureText(s).width; }
+  // The text, cut with an ellipsis where it would be wider than w.
+  function fit(s, w, size, weight) {
+    s = String(s);
+    if (measure(s, size, weight) <= w) return s;
+    let lo = 0, hi = s.length;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (measure(s.slice(0, mid) + '…', size, weight) <= w) lo = mid; else hi = mid - 1;
+    }
+    return s.slice(0, lo) + '…';
+  }
+  function r2(v) { return Math.round(v * 100) / 100; }
+
+  function Recorder() { this.ops = []; }
+  for (const m of ['rect', 'line', 'path', 'text', 'textRun', 'clip', 'unclip']) {
+    Recorder.prototype[m] = function () { this.ops.push([m, Array.prototype.slice.call(arguments)]); };
+  }
+  Recorder.prototype.replay = function (p) { for (const op of this.ops) p[op[0]].apply(p, op[1]); };
+
+  function SvgPainter(svg, w, h, title) {
+    svg.replaceChildren();
+    svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+    svg.setAttribute('width', w);
+    svg.setAttribute('height', h);
+    svg.setAttribute('font-family', GFONT);
+    this.stack = [svg];
+    this.node('title', {}).textContent = title;
+  }
+  SvgPainter.prototype.node = function (tag, attrs) {
+    const e = document.createElementNS(SVG_NS, tag);
+    for (const k of Object.keys(attrs)) e.setAttribute(k, String(attrs[k]));
+    this.stack[this.stack.length - 1].append(e);
+    return e;
+  };
+  SvgPainter.prototype.rect = function (x, y, w, h, fill) {
+    this.node('rect', { x: r2(x), y: r2(y), width: r2(w), height: r2(h), fill: fill });
+  };
+  SvgPainter.prototype.line = function (x1, y1, x2, y2, stroke, width) {
+    this.node('line', { x1: r2(x1), y1: r2(y1), x2: r2(x2), y2: r2(y2), stroke: stroke, 'stroke-width': width });
+  };
+  SvgPainter.prototype.path = function (segs, stroke, width) {
+    const d = [];
+    for (const s of segs) {
+      d.push('M' + r2(s[0]) + ' ' + r2(s[1]));
+      for (let k = 2; k < s.length; k += 2) d.push('L' + r2(s[k]) + ' ' + r2(s[k + 1]));
+    }
+    if (d.length) this.node('path', { d: d.join(''), fill: 'none', stroke: stroke, 'stroke-width': width, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' });
+  };
+  SvgPainter.prototype.text = function (x, y, s, o) {
+    this.node('text', { x: r2(x), y: r2(y), fill: o.fill, 'font-size': o.size, 'font-weight': o.weight || 400, 'text-anchor': o.anchor || 'start' }).textContent = s;
+  };
+  // Pieces of one line that ends at x; a piece's gap is the space before it.
+  SvgPainter.prototype.textRun = function (x, y, parts, size) {
+    const t = this.node('text', { x: r2(x), y: r2(y), 'font-size': size, 'text-anchor': 'end' });
+    parts.forEach(function (p, i) {
+      const s = document.createElementNS(SVG_NS, 'tspan');
+      s.setAttribute('fill', p.fill);
+      s.setAttribute('font-weight', p.weight || 400);
+      if (i > 0 && p.gap) s.setAttribute('dx', p.gap);
+      s.textContent = p.text;
+      t.append(s);
+    });
+  };
+  // A nested viewport clips what is drawn into it.
+  SvgPainter.prototype.clip = function (x, y, w, h) {
+    this.stack.push(this.node('svg', { x: r2(x), y: r2(y), width: r2(w), height: r2(h), viewBox: [r2(x), r2(y), r2(w), r2(h)].join(' '), overflow: 'hidden' }));
+  };
+  SvgPainter.prototype.unclip = function () { this.stack.pop(); };
+
+  function CanvasPainter(canvas, w, h, scale) {
+    canvas.width = Math.round(w * scale);
+    canvas.height = Math.round(h * scale);
+    this.g = canvas.getContext('2d');
+    this.g.setTransform(scale, 0, 0, scale, 0, 0);
+    this.g.textBaseline = 'alphabetic';
+  }
+  CanvasPainter.prototype.rect = function (x, y, w, h, fill) { this.g.fillStyle = fill; this.g.fillRect(x, y, w, h); };
+  CanvasPainter.prototype.line = function (x1, y1, x2, y2, stroke, width) {
+    const g = this.g;
+    g.strokeStyle = stroke; g.lineWidth = width;
+    g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+  };
+  CanvasPainter.prototype.path = function (segs, stroke, width) {
+    const g = this.g;
+    g.strokeStyle = stroke; g.lineWidth = width; g.lineJoin = 'round'; g.lineCap = 'round';
+    g.beginPath();
+    for (const s of segs) {
+      g.moveTo(s[0], s[1]);
+      for (let k = 2; k < s.length; k += 2) g.lineTo(s[k], s[k + 1]);
+    }
+    g.stroke();
+  };
+  CanvasPainter.prototype.text = function (x, y, s, o) {
+    const g = this.g;
+    g.font = gfont(o.size, o.weight); g.fillStyle = o.fill;
+    g.textAlign = o.anchor === 'end' ? 'right' : o.anchor === 'middle' ? 'center' : 'left';
+    g.fillText(s, x, y);
+  };
+  CanvasPainter.prototype.textRun = function (x, y, parts, size) {
+    const g = this.g;
+    g.textAlign = 'right';
+    let right = x;
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i];
+      g.font = gfont(size, p.weight); g.fillStyle = p.fill;
+      g.fillText(p.text, right, y);
+      right -= g.measureText(p.text).width + (i > 0 && p.gap ? p.gap : 0);
+    }
+  };
+  CanvasPainter.prototype.clip = function (x, y, w, h) { const g = this.g; g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip(); };
+  CanvasPainter.prototype.unclip = function () { this.g.restore(); };
+
+  const GKEYS = ['avg_fps', 'low_1pct_avg_fps', 'low_0_1pct_avg_fps', 'p99_ms', 'stutter_pct'];
+  function inkOf(cls) { return cssVar(cls === 'good' ? '--good-text' : cls === 'bad' ? '--critical' : '--text-secondary'); }
+  // The runs behind a side's numbers: valid, measured, not failed by the verifier.
+  function behind(g) { return runsOf(g).filter(function (r) { return !r.prewarm && r.valid && r.verified !== false; }); }
+  function common(list, key, none, many) {
+    const seen = [];
+    for (const r of list) if (seen.indexOf(r[key]) < 0) seen.push(r[key]);
+    return seen.length === 0 ? none : seen.length === 1 ? seen[0] : many(seen.length);
+  }
+  function drawFrames(p, list, left, top, width, height) {
+    const ink2 = cssVar('--text-secondary');
+    p.text(left, top + 12, 'Frame time (ms) over flight time (s), one run per side', { size: 12, fill: ink2 });
+    top += 20;
+    if (!list.length) { p.text(left, top + 24, 'No measured frames.', { size: 13, fill: ink2 }); return top + 40; }
+    const tmax = Math.max.apply(null, list.map(function (q) { return q.r.dur; }));
+    let dom = STATE.xDom || [0, tmax];
+    if (!(dom[1] > dom[0])) dom = [dom[0], dom[0] + 1];
+    const series = list.map(function (q) { return { xs: q.r.t, ys: q.r.dt, color: color(q.g), short: short(q.g), dom: dom }; });
+    const ytop = yTop(series);
+    const ends = series.length > 1 && series.length <= 4;
+    const pl = left + 52, pr = left + width - (ends ? 34 : 8), pt = top + 8, pb = top + height - 28;
+    const pw = pr - pl, ph = pb - pt;
+    const X = function (x) { return pl + (x - dom[0]) / (dom[1] - dom[0]) * pw; };
+    const Y = function (v) { return pt + (1 - v / ytop) * ph; };
+    const ys = ticks(0, ytop, Math.max(3, Math.floor(ph / 45)));
+    const yd = decimals(ys.length > 1 ? ys[1] - ys[0] : 1);
+    for (const v of ys) {
+      const yy = Math.round(Y(v)) + 0.5;
+      p.line(pl, yy, pr, yy, cssVar('--grid'), 1);
+      p.text(pl - 8, yy + 4, v.toFixed(yd), { size: 12, fill: ink2, anchor: 'end' });
+    }
+    const refs = FPS_REFS.filter(function (r) { return r.y > 0 && r.y < ytop; });
+    for (const r of refs) { const yy = Math.round(Y(r.y)) + 0.5; p.line(pl, yy, pr, yy, cssVar('--axis'), 1); }
+    const xd = decimals(niceStep(dom[1] - dom[0], 8));
+    for (const v of ticks(dom[0], dom[1], Math.max(2, Math.floor(pw / 90)))) {
+      const xx = X(v);
+      if (xx < pl - 1 || xx > pr + 1) continue;
+      p.text(xx, pb + 18, v.toFixed(xd) + ' s', { size: 12, fill: ink2, anchor: 'middle' });
+    }
+    p.line(pl, pb + 0.5, pr, pb + 0.5, cssVar('--axis'), 1);
+    p.clip(pl, pt - 1, pw, ph + 2);
+    for (const s of series) p.path(trace(s.xs, s.ys, dom, pw, X, Y), s.color, 1.25);
+    p.unclip();
+    for (const r of refs) {
+      const yy = Y(r.y), tw = measure(r.label, 12);
+      p.rect(pr - tw - 10, yy - 8, tw + 8, 16, cssVar('--surface-1'));
+      p.text(pr - 6, yy + 4, r.label, { size: 12, fill: ink2, anchor: 'end' });
+    }
+    if (ends) {
+      const tags = [];
+      for (const s of series) {
+        let i = Math.min(s.xs.length - 1, lowerBound(s.xs, dom[1]));
+        while (i > 0 && (s.ys[i] === null || s.xs[i] > dom[1])) i--;
+        if (i >= 0 && s.ys[i] !== null) tags.push({ y: Y(Math.min(s.ys[i], ytop)), name: s.short });
+      }
+      tags.sort(function (a, b) { return a.y - b.y; });
+      for (let i = 1; i < tags.length; i++) if (tags[i].y - tags[i - 1].y < 14) tags[i].y = tags[i - 1].y + 14;
+      for (const t of tags) p.text(pr + 8, Math.max(pt + 6, Math.min(pb - 6, t.y)) + 4, t.name, { size: 12, weight: 600, fill: cssVar('--text-primary') });
+    }
+    return top + height;
+  }
+  function drawTable(p, top) {
+    const ink = cssVar('--text-primary'), ink2 = cssVar('--text-secondary'), grid = cssVar('--grid');
+    const x0 = GPAD, x1 = GW - GPAD, lab = 260, n = GROUPS.length, two = n > 1;
+    const cw = Math.min(240, (x1 - x0 - lab) / n);
+    let y = top + 18;
+    p.text(x0, y, 'Metric', { size: 12, weight: 600, fill: ink2 });
+    GROUPS.forEach(function (grp, g) {
+      const cx = x0 + lab + g * cw;
+      p.line(cx, y - 4, cx + 14, y - 4, color(g), 2);
+      p.text(cx + 20, y, fit(sideName(g), cw - 28, 12, 600), { size: 12, weight: 600, fill: ink });
+    });
+    y += 9;
+    p.line(x0, y + 0.5, x1, y + 0.5, grid, 1);
+    const rows = [
+      { label: 'Valid measured runs', cell: function (grp) { return { text: grp.summary.runs_valid + ' / ' + grp.summary.runs_completed, cls: null }; } },
+      {
+        label: 'Seal',
+        cell: function (grp, g) {
+          const b = behind(g);
+          return {
+            text: common(b, 'seal', 'n/a', function (k) { return k + ' different seals'; }),
+            cls: common(b, 'seal_class', 'muted', function () { return 'muted'; })
+          };
+        }
+      },
+      {
+        label: 'Game settings',
+        cell: function (grp) { return { text: (grp.settings.class === 'good' ? '✔ ' : '') + grp.settings.verdict, cls: grp.settings.class }; },
+        vs: function (grp) { const s = grp.settings_vs_a; return s ? { text: (s.class === 'good' ? '✔ ' : '') + s.verdict, cls: s.class } : null; }
+      }
+    ];
+    for (const m of METRICS) {
+      if (GKEYS.indexOf(m[0]) < 0) continue;
+      rows.push({
+        label: m[1],
+        cell: function (grp) {
+          const s = grp.summary.metrics[m[0]];
+          return { text: s ? fmt(s.mean, m[2]) + (s.n > 1 ? ' ±' + fmt(s.spread_pct, 1) + '%' : '') : 'n/a', cls: null };
+        },
+        vs: function (grp) { return verdictText(grp.compare ? grp.compare.metrics[m[0]] : null); }
+      });
+    }
+    for (const row of rows) {
+      const vs = two && row.vs;
+      const base = y + 18;
+      p.text(x0, base, fit(row.label, lab - 12, 13), { size: 13, fill: ink });
+      GROUPS.forEach(function (grp, g) {
+        const cx = x0 + lab + g * cw;
+        const c = row.cell(grp, g);
+        p.text(cx, base, fit(c.text, cw - 12, 14, 500), { size: 14, weight: 500, fill: c.cls ? inkOf(c.cls) : ink });
+        if (vs && g > 0) {
+          const v = row.vs(grp);
+          if (v) p.text(cx, base + 16, fit((n > 2 ? LETTERS[g] + ' vs A: ' : 'vs A: ') + v.text, cw - 12, 11), { size: 11, fill: inkOf(v.cls) });
+        }
+      });
+      y += vs ? 40 : 26;
+      p.line(x0, y + 0.5, x1, y + 0.5, grid, 1);
+    }
+    // The settings of the runs behind each side's numbers.
+    y += 4;
+    GROUPS.forEach(function (grp, g) {
+      y += 18;
+      const label = common(behind(g), 'settings_label', 'no valid measured run', function (k) { return k + ' different settings'; });
+      p.text(x0, y, fit(sideName(g) + ': ' + label, x1 - x0, 12), { size: 12, fill: ink2 });
+    });
+    return y;
+  }
+  // Draws the whole graphic; returns its height.
+  function drawGraphic(p) {
+    const ink = cssVar('--text-primary'), ink2 = cssVar('--text-secondary'), x0 = GPAD, x1 = GW - GPAD, w = x1 - x0;
+    let y = GPAD + 20;
+    p.text(x0, y, fit('BenchFlight · ' + first.route, w, 22, 650), { size: 22, weight: 650, fill: ink });
+    y += 22;
+    p.text(x0, y, fit('Route sha256 ' + first.route_sha.slice(0, 12) + '… · ' + RUNS.length + ' run files · generated ' + DATA.generated, w, 13), { size: 13, fill: ink2 });
+    // Legend: one entry per run shown, wrapped.
+    const list = selected().filter(function (q) { return q.r.dt.length; });
+    y += 28;
+    let lx = x0;
+    for (const q of list) {
+      const label = fit(sideName(q.g) + ' · ' + (q.r.prewarm ? 'prewarm' : 'run ' + q.r.index), 360, 13);
+      const step = 22 + measure(label, 13) + 24;
+      if (lx > x0 && lx + step > x1) { lx = x0; y += 20; }
+      p.line(lx, y - 4, lx + 16, y - 4, color(q.g), 2);
+      p.text(lx + 22, y, label, { size: 13, fill: ink });
+      lx += step;
+    }
+    y = drawFrames(p, list, x0, y + 14, w, 300);
+    y = drawTable(p, y + 10);
+    // The datasheet line, bottom right: plain type, no outline, no effects.
+    y += 30;
+    p.textRun(x1, y, [{ text: MARK, fill: ink2 }, { text: PROJECT_URL, fill: ink, weight: 500, gap: 18 }], 12);
+    return y + GPAD - 8;
+  }
+  let GRAPHIC_REC = null;
+  function graphicTitle() {
+    return 'BenchFlight comparison · ' + first.route + ' · ' + GROUPS.map(function (grp, g) { return sideName(g); }).join(' vs ');
+  }
+  function renderGraphic() {
+    const rec = new Recorder();
+    const h = Math.ceil(drawGraphic(rec));
+    rec.ops.unshift(['rect', [0, 0, GW, h, cssVar('--surface-1')]]);
+    GRAPHIC_REC = { rec: rec, h: h };
+    rec.replay(new SvgPainter(GRAPHIC, GW, h, graphicTitle()));
+  }
+  function fileStem() {
+    const slug = function (s) { return String(s).replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 40).replace(/^[._-]+|[._-]+$/g, '') || 'side'; };
+    return ('benchflight_' + slug(first.route) + '_' + GROUPS.map(function (grp) { return slug(grp.name); }).join('_vs_')).slice(0, 160);
+  }
+  function save(name, blob) {
+    const link = URL.createObjectURL(blob);
+    const a = el('a', { href: link, download: name, hidden: true });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(link); }, 60000);
+  }
+  document.getElementById('export-svg').addEventListener('click', function () {
+    const svg = GRAPHIC.cloneNode(true);
+    for (const k of ['id', 'role', 'aria-label']) svg.removeAttribute(k);
+    const text = '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(svg) + '\n';
+    save(fileStem() + '.svg', new Blob([text], { type: 'image/svg+xml' }));
+  });
+  document.getElementById('export-png').addEventListener('click', function () {
+    if (!GRAPHIC_REC) return;
+    const c = document.createElement('canvas');
+    GRAPHIC_REC.rec.replay(new CanvasPainter(c, GW, GRAPHIC_REC.h, PNG_SCALE));
+    c.toBlob(function (b) { if (b) save(fileStem() + '.png', b); else fail('the PNG could not be made'); }, 'image/png');
+  });
 
   let charts = [];
   function renderCharts() {
@@ -918,6 +1274,7 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
     renderMemory();
     buildSpikes();
     buildCompare();
+    renderGraphic();
     // Sizes are final once every element is in place: draw again at that size.
     requestAnimationFrame(function () { for (const c of charts) c.draw(); });
   }
@@ -934,6 +1291,7 @@ footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; }
   buildControls();
   buildRuns();
   buildDefs();
+  buildFooter();
   renderCharts();
   document.body.setAttribute('data-rendered', 'true');
 })();

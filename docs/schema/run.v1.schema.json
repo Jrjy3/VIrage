@@ -320,7 +320,7 @@
         },
         "verified": {
           "type": "boolean",
-          "description": "identity anchors and every site the benchmark uses matched (the settings: sites only switch the settings reader on or off)"
+          "description": "identity anchors and every site the benchmark uses matched (the settings: sites only switch the settings reader on or off, the startup: sites only the harness start-up skip)"
         },
         "image_base": {
           "type": "string",
@@ -358,7 +358,7 @@
               }
             }
           },
-          "description": "every verified code site with its state (ok, bytes differ, hooked by another tool, unreadable); names starting with settings: belong to the settings reader"
+          "description": "every verified code site with its state (ok, bytes differ, hooked by another tool, unreadable); names starting with settings: belong to the settings reader, names starting with startup: to the harness start-up skip"
         }
       }
     },

@@ -123,6 +123,8 @@ pub enum Order {
     None,
     Run {
         run_id: u64,
+        /// The run's kind (its name in log lines); `None` only without a plan.
+        kind: Option<RunKind>,
         env: EnvTarget,
         /// Player target (player flight) or `None` (camera flight).
         follow: Option<Vec3>,
@@ -693,6 +695,7 @@ impl Engine {
         match self.phase() {
             Phase::Warmup | Phase::Measuring => Order::Run {
                 run_id: self.run_id,
+                kind: self.plan.as_ref().map(|p| p.kind),
                 env: self.plan.as_ref().map(|p| p.env.clone()).unwrap_or_default(),
                 follow: self.follow,
             },
@@ -755,6 +758,7 @@ pub(crate) mod tests {
     use crate::envlock::tests::FakeEnv;
     use crate::player::tests::FakeWorld;
     use crate::script::ScriptSide;
+    use crate::startup::tests::FakeScripts;
     use benchflight_model::route::SHIPPED_ROUTES;
 
     pub(crate) const FREQ: u64 = 10_000_000;
@@ -784,6 +788,8 @@ pub(crate) mod tests {
         pub script: ScriptSide,
         pub world: FakeWorld,
         pub env: FakeEnv,
+        /// The title's script threads (none of the start-up scripts).
+        pub scripts: FakeScripts,
         pub qpc: u64,
         pub cameras: Vec<CameraWrite>,
     }
@@ -795,6 +801,7 @@ pub(crate) mod tests {
                 script: ScriptSide::default(),
                 world: FakeWorld::new(Vec3::new(120.0, -40.0, 7.0)),
                 env: FakeEnv::new(),
+                scripts: FakeScripts::new(Vec::new()),
                 qpc: 1_000_000_000,
                 cameras: Vec::new(),
             }
@@ -817,7 +824,7 @@ pub(crate) mod tests {
                 }
             }
             let order = self.engine.order();
-            if let Some(ack) = self.script.tick(&order, &self.world, &self.env) {
+            if let Some(ack) = self.script.tick(&order, &self.world, &self.env, &self.scripts) {
                 self.engine.ack(ack);
             }
         }

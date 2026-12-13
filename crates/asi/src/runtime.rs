@@ -16,7 +16,7 @@
 //! preempted worker cannot stall the render thread inside the hook.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use windows_sys::Win32::System::Performance::QueryPerformanceFrequency;
@@ -44,11 +44,18 @@ pub struct Runtime {
     /// The script side has work outside any run (a player collision owed
     /// by a failed restore): keep ticking it without an order.
     script_idle_work: AtomicBool,
+    /// Harness start-up skip (see [`crate::startup`]): [`STARTUP_OFF`],
+    /// [`STARTUP_REQUESTED`] (the script hook works on it) or [`STARTUP_DONE`].
+    startup: AtomicU8,
     pub frame_calls: AtomicU64,
     pub script_calls: AtomicU64,
 }
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+
+pub const STARTUP_OFF: u8 = 0;
+pub const STARTUP_REQUESTED: u8 = 1;
+pub const STARTUP_DONE: u8 = 2;
 
 /// Test builds only: the next camera-hook call panics inside the callback,
 /// to prove the fault path end to end. Not compiled into the mod.
@@ -93,9 +100,21 @@ impl Runtime {
             script_faulted: AtomicBool::new(false),
             disabled: AtomicBool::new(false),
             script_idle_work: AtomicBool::new(false),
+            startup: AtomicU8::new(STARTUP_OFF),
             frame_calls: AtomicU64::new(0),
             script_calls: AtomicU64::new(0),
         }
+    }
+
+    /// Worker: the script hook ends the title's start-up scripts from now
+    /// on (harness mode with exit; see [`crate::startup`]).
+    pub fn request_startup_skip(&self) {
+        self.startup.store(STARTUP_REQUESTED, Ordering::Release);
+    }
+
+    /// The start-up skip ran to its end (clean or given up).
+    pub fn startup_done(&self) -> bool {
+        self.startup.load(Ordering::Acquire) == STARTUP_DONE
     }
 
     fn engine_guard(&self) -> MutexGuard<'_, Engine> {
@@ -161,13 +180,17 @@ impl Runtime {
     fn script_tick(&self) {
         self.script_calls.fetch_add(1, Ordering::Relaxed);
         let order = self.engine_guard().order();
-        if order == Order::None && !self.script_idle_work.load(Ordering::Relaxed) {
+        let startup = self.startup.load(Ordering::Acquire) == STARTUP_REQUESTED;
+        if order == Order::None && !startup && !self.script_idle_work.load(Ordering::Relaxed) {
             return;
         }
         let Ok(mut side) = self.script.try_lock() else {
             return;
         };
-        let ack = side.tick(&order, &self.title, &self.title);
+        if startup && side.startup_tick(&self.title) {
+            self.startup.store(STARTUP_DONE, Ordering::Release);
+        }
+        let ack = side.tick(&order, &self.title, &self.title, &self.title);
         self.script_idle_work.store(side.idle_work(), Ordering::Relaxed);
         drop(side);
         if let Some(a) = ack {
@@ -271,9 +294,9 @@ mod tests {
         let base = synthetic_title();
         // SAFETY: every global is committed; the called functions are `ret`
         // stubs, and a camera route with an untouched environment calls none.
-        let rt = init(unsafe { Title::new(base) }).expect("the only runtime of this test process");
+        let rt = init(unsafe { Title::new(base, false) }).expect("the only runtime of this test process");
         // SAFETY: as above, for the second (refused) runtime.
-        assert_eq!(init(unsafe { Title::new(base) }).err(), Some("runtime already initialized"));
+        assert_eq!(init(unsafe { Title::new(base, false) }).err(), Some("runtime already initialized"));
         let put = |rva: usize, v: u64| {
             // SAFETY: committed 8-byte global of the synthetic image.
             unsafe { ((base + rva) as *mut u64).write_volatile(v) }
