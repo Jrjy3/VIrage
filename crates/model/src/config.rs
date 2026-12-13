@@ -1,0 +1,609 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `BenchFlight.ini` parser and environment overrides.
+//!
+//! A missing file or bad value never stops the mod: defaults apply and every
+//! problem is reported as a warning in the log and in the result notes.
+
+use std::path::{Path, PathBuf};
+
+use crate::route::{parse_bool, parse_hhmm, valid_weather};
+
+/// `Route` = use the route file's value, `Keep` = leave the title alone.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Override<T> {
+    Route,
+    Keep,
+    Set(T),
+}
+
+impl<T: Clone> Override<T> {
+    pub fn resolve(&self, route: Option<T>) -> Option<T> {
+        match self {
+            Self::Route => route,
+            Self::Keep => None,
+            Self::Set(v) => Some(v.clone()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    pub hotkey_vk: u16,
+    pub hotkey_name: String,
+    pub auto_start: bool,
+    pub auto_start_delay_s: f64,
+    pub exit_after_run: bool,
+    pub route: PathBuf,
+    pub output_dir: PathBuf,
+    pub label: String,
+    pub time_of_day: Override<(u8, u8)>,
+    pub weather: Override<String>,
+    pub disable_dof: Override<bool>,
+    pub strict_sys_pause: bool,
+    /// Longest single streaming pause tolerated in the default mode (ms);
+    /// `0` = no limit.
+    pub max_streaming_pause_ms: f64,
+    pub beep: bool,
+    /// How long the worker looks for the title image before giving up.
+    pub image_wait_s: f64,
+    /// Measured runs per series (1..=100) in one game session. `0` is only
+    /// accepted from `BENCHFLIGHT_RUNS` together with a prewarm run (the
+    /// runner's prewarm-only process before a restart).
+    pub measured_runs: u32,
+    /// Prewarm runs (0 or 1) flown before the measured runs and never
+    /// aggregated; `None` = auto: one for a series (`measured_runs > 1`),
+    /// none for a single run.
+    pub warmup_runs: Option<u32>,
+    /// Settle time between two runs of a series (player is already back).
+    pub between_runs_pause_s: f64,
+    /// Environment only (`BENCHFLIGHT_SERIES_DIR`): write runs straight into
+    /// this folder and leave the series summary to the runner (used by the
+    /// runner's "fresh process per run" mode).
+    pub series_dir: Option<PathBuf>,
+    /// Environment only (`BENCHFLIGHT_RUN_INDEX`): number of the first run
+    /// written by this process (1-based).
+    pub first_run_index: u32,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            hotkey_vk: 0x77,
+            hotkey_name: "F8".to_owned(),
+            auto_start: false,
+            auto_start_delay_s: 10.0,
+            exit_after_run: false,
+            route: PathBuf::from(r"routes\city_60s.flight"),
+            output_dir: PathBuf::from(r"BenchFlight\results"),
+            label: String::new(),
+            time_of_day: Override::Route,
+            weather: Override::Route,
+            disable_dof: Override::Route,
+            strict_sys_pause: false,
+            max_streaming_pause_ms: 2000.0,
+            beep: true,
+            image_wait_s: 900.0,
+            measured_runs: 1,
+            warmup_runs: None,
+            between_runs_pause_s: 5.0,
+            series_dir: None,
+            first_run_index: 1,
+        }
+    }
+}
+
+/// Virtual-key code for `F1`..`F24`, a letter/digit, or `0x..` hex.
+pub fn parse_hotkey(v: &str) -> Option<u16> {
+    let u = v.trim().to_ascii_uppercase();
+    if let Some(n) = u.strip_prefix('F').and_then(|n| n.parse::<u16>().ok()) {
+        return (1..=24).contains(&n).then_some(0x70 + n - 1);
+    }
+    if let Some(hex) = u.strip_prefix("0X") {
+        return u16::from_str_radix(hex, 16)
+            .ok()
+            .filter(|k| (1..=0xFE).contains(k));
+    }
+    match u.as_bytes() {
+        [c] if c.is_ascii_alphanumeric() => Some(u16::from(*c)),
+        _ => match u.as_str() {
+            "PAUSE" => Some(0x13),
+            "SCROLLLOCK" => Some(0x91),
+            "INSERT" => Some(0x2D),
+            "HOME" => Some(0x24),
+            "END" => Some(0x23),
+            _ => None,
+        },
+    }
+}
+
+fn set<T>(slot: &mut T, v: T) -> Option<()> {
+    *slot = v;
+    Some(())
+}
+
+fn parse_secs(v: &str, max: f64) -> Option<f64> {
+    v.parse::<f64>()
+        .ok()
+        .filter(|s| s.is_finite() && (0.0..=max).contains(s))
+}
+
+/// Relative paths are resolved against the folder of the `.asi`.
+/// Paths may not climb out of it with `..` (keeps output where users look).
+fn sane_rel_path(v: &str) -> Option<PathBuf> {
+    let p = PathBuf::from(v.trim().trim_matches('"'));
+    if v.trim().is_empty()
+        || p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        None
+    } else {
+        Some(p)
+    }
+}
+
+impl Config {
+    /// Parses INI text. Unknown keys and invalid values become warnings.
+    pub fn parse(text: &str, warnings: &mut Vec<String>) -> Self {
+        let mut c = Self::default();
+        let mut section = String::new();
+        for (idx, raw) in text.trim_start_matches('\u{FEFF}').lines().enumerate() {
+            let n = idx + 1;
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+                continue;
+            }
+            if let Some(s) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                section = s.trim().to_ascii_lowercase();
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                warnings.push(format!("ini line {n}: expected `key = value`"));
+                continue;
+            };
+            let key = key.trim().to_ascii_lowercase();
+            // Inline comments: `value ; comment`.
+            let value = value.split([';', '#']).next().unwrap_or_default().trim();
+            if !section.is_empty() && section != "benchflight" {
+                warnings.push(format!("ini line {n}: unknown section [{section}]"));
+                continue;
+            }
+            if !c.apply(&key, value) {
+                warnings.push(format!(
+                    "ini line {n}: invalid or unknown setting `{key} = {value}`"
+                ));
+            }
+        }
+        c
+    }
+
+    /// Applies one setting; `false` if the key or value is invalid.
+    pub fn apply(&mut self, key: &str, value: &str) -> bool {
+        let lower = value.to_ascii_lowercase();
+        match key {
+            "hotkey" => parse_hotkey(value).map(|vk| {
+                self.hotkey_vk = vk;
+                self.hotkey_name = value.trim().to_ascii_uppercase();
+            }),
+            "auto_start" => parse_bool(value).map(|v| self.auto_start = v),
+            "auto_start_delay_s" => parse_secs(value, 600.0).map(|v| self.auto_start_delay_s = v),
+            "exit_after_run" => parse_bool(value).map(|v| self.exit_after_run = v),
+            "route" => sane_rel_path(value).map(|v| self.route = v),
+            "output_dir" => sane_rel_path(value).map(|v| self.output_dir = v),
+            "label" => {
+                let ok = value.len() <= 48
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+                ok.then(|| self.label = value.to_owned())
+            }
+            "time_of_day" => match lower.as_str() {
+                "route" => set(&mut self.time_of_day, Override::Route),
+                "keep" => set(&mut self.time_of_day, Override::Keep),
+                _ => parse_hhmm(value).map(|hm| self.time_of_day = Override::Set(hm)),
+            },
+            "weather" => match lower.as_str() {
+                "route" => set(&mut self.weather, Override::Route),
+                "keep" => set(&mut self.weather, Override::Keep),
+                w if valid_weather(w) => set(&mut self.weather, Override::Set(w.to_owned())),
+                _ => None,
+            },
+            "disable_dof" => match lower.as_str() {
+                "route" => set(&mut self.disable_dof, Override::Route),
+                _ => parse_bool(value).map(|v| self.disable_dof = Override::Set(v)),
+            },
+            "strict_sys_pause" => parse_bool(value).map(|v| self.strict_sys_pause = v),
+            "max_streaming_pause_ms" => {
+                parse_secs(value, 600_000.0).map(|v| self.max_streaming_pause_ms = v)
+            }
+            "beep" => parse_bool(value).map(|v| self.beep = v),
+            "image_wait_s" => parse_secs(value, 86_400.0).map(|v| self.image_wait_s = v),
+            // `runs` is the older name of `measured_runs`.
+            "measured_runs" | "runs" => value
+                .parse::<u32>()
+                .ok()
+                .filter(|n| (1..=MAX_RUNS).contains(n))
+                .map(|n| self.measured_runs = n),
+            "warmup_runs" => match lower.as_str() {
+                "auto" => set(&mut self.warmup_runs, None),
+                v => v
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n <= MAX_WARMUP_RUNS)
+                    .map(|n| self.warmup_runs = Some(n)),
+            },
+            "between_runs_pause_s" => {
+                parse_secs(value, 600.0).map(|v| self.between_runs_pause_s = v)
+            }
+            _ => None,
+        }
+        .is_some()
+    }
+
+    /// `BENCHFLIGHT_AUTO=1`, `BENCHFLIGHT_EXIT=1`, `BENCHFLIGHT_ROUTE`,
+    /// `BENCHFLIGHT_OUTPUT`, `BENCHFLIGHT_LABEL`, `BENCHFLIGHT_RUNS` (measured
+    /// runs, 0 = prewarm only) and `BENCHFLIGHT_WARMUP_RUNS` override the INI;
+    /// `BENCHFLIGHT_SERIES_DIR` (absolute) and `BENCHFLIGHT_RUN_INDEX` exist
+    /// only as environment variables (set by the runner).
+    pub fn apply_env(&mut self, get: impl Fn(&str) -> Option<String>, warnings: &mut Vec<String>) {
+        if let Some(v) = get("BENCHFLIGHT_SERIES_DIR").filter(|v| !v.trim().is_empty()) {
+            let p = PathBuf::from(v.trim());
+            if p.is_absolute()
+                && !p
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                self.series_dir = Some(p);
+            } else {
+                warnings.push(format!(
+                    "environment BENCHFLIGHT_SERIES_DIR={v} ignored (must be absolute)"
+                ));
+            }
+        }
+        if let Some(v) = get("BENCHFLIGHT_RUN_INDEX").filter(|v| !v.trim().is_empty()) {
+            match v.trim().parse::<u32>() {
+                Ok(n) if (1..=9999).contains(&n) => self.first_run_index = n,
+                _ => warnings.push(format!("environment BENCHFLIGHT_RUN_INDEX={v} ignored")),
+            }
+        }
+        if let Some(v) = get("BENCHFLIGHT_RUNS").filter(|v| !v.trim().is_empty()) {
+            match v.trim().parse::<u32>() {
+                Ok(n) if n <= MAX_RUNS => self.measured_runs = n,
+                _ => warnings.push(format!("environment BENCHFLIGHT_RUNS={v} ignored (invalid)")),
+            }
+        }
+        for (var, key) in [
+            ("BENCHFLIGHT_WARMUP_RUNS", "warmup_runs"),
+            ("BENCHFLIGHT_AUTO", "auto_start"),
+            ("BENCHFLIGHT_EXIT", "exit_after_run"),
+            ("BENCHFLIGHT_ROUTE", "route"),
+            ("BENCHFLIGHT_OUTPUT", "output_dir"),
+            ("BENCHFLIGHT_LABEL", "label"),
+        ] {
+            if let Some(v) = get(var).filter(|v| !v.trim().is_empty())
+                && !self.apply(key, v.trim())
+            {
+                warnings.push(format!("environment {var}={v} ignored (invalid)"));
+            }
+        }
+        if self.measured_runs == 0 && self.warmup_runs_effective() == 0 {
+            warnings.push("BENCHFLIGHT_RUNS=0 needs BENCHFLIGHT_WARMUP_RUNS=1; flying one measured run".into());
+            self.measured_runs = 1;
+        }
+    }
+
+    /// Prewarm runs actually flown (`auto` resolved).
+    pub fn warmup_runs_effective(&self) -> u32 {
+        self.warmup_runs.unwrap_or(u32::from(self.measured_runs > 1))
+    }
+
+    /// The runs this process flies, in order: the prewarm run (if any), then
+    /// the measured runs numbered from `first_run_index`.
+    pub fn run_plan(&self) -> Vec<RunKind> {
+        let mut plan: Vec<RunKind> = (0..self.warmup_runs_effective())
+            .map(|_| RunKind::Prewarm)
+            .collect();
+        plan.extend((0..self.measured_runs).map(|i| RunKind::Measured(self.first_run_index + i)));
+        plan
+    }
+
+    pub fn resolve(&self, root: &Path, p: &Path) -> PathBuf {
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        }
+    }
+
+    /// Renders an INI that [`Config::parse`] reads back to the same values
+    /// (environment-only fields excluded). Used by the runner.
+    pub fn to_ini(&self) -> String {
+        fn ov<T>(o: &Override<T>, f: impl Fn(&T) -> String) -> String {
+            match o {
+                Override::Route => "route".to_owned(),
+                Override::Keep => "keep".to_owned(),
+                Override::Set(v) => f(v),
+            }
+        }
+        let b = |v: bool| if v { "true" } else { "false" };
+        let mut out = String::from(
+            "; BenchFlight.ini - written by BenchFlight Runner. See the shipped\n\
+             ; BenchFlight.ini for a description of every setting.\n\n[BenchFlight]\n",
+        );
+        let lines = [
+            ("hotkey", self.hotkey_name.clone()),
+            ("auto_start", b(self.auto_start).to_owned()),
+            ("auto_start_delay_s", fmt_num(self.auto_start_delay_s)),
+            ("exit_after_run", b(self.exit_after_run).to_owned()),
+            ("measured_runs", self.measured_runs.to_string()),
+            (
+                "warmup_runs",
+                self.warmup_runs.map_or("auto".to_owned(), |n| n.to_string()),
+            ),
+            ("between_runs_pause_s", fmt_num(self.between_runs_pause_s)),
+            ("route", self.route.display().to_string()),
+            ("output_dir", self.output_dir.display().to_string()),
+            ("label", self.label.clone()),
+            (
+                "time_of_day",
+                ov(&self.time_of_day, |(h, m)| format!("{h:02}:{m:02}")),
+            ),
+            ("weather", ov(&self.weather, Clone::clone)),
+            ("disable_dof", ov(&self.disable_dof, |v| b(*v).to_owned())),
+            ("strict_sys_pause", b(self.strict_sys_pause).to_owned()),
+            (
+                "max_streaming_pause_ms",
+                fmt_num(self.max_streaming_pause_ms),
+            ),
+            ("beep", b(self.beep).to_owned()),
+            ("image_wait_s", fmt_num(self.image_wait_s)),
+        ];
+        for (k, v) in lines {
+            out.push_str(&format!("{k} = {v}\n"));
+        }
+        out
+    }
+}
+
+/// Upper bound for `measured_runs`.
+pub const MAX_RUNS: u32 = 100;
+/// Upper bound for `warmup_runs`.
+pub const MAX_WARMUP_RUNS: u32 = 1;
+
+/// One entry of [`Config::run_plan`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunKind {
+    /// Flies the whole route to fill shader/PSO/asset caches; written as
+    /// `prewarm.*` with `"is_warmup_run": true` and never aggregated.
+    Prewarm,
+    /// Measured run with its 1-based index.
+    Measured(u32),
+}
+
+impl RunKind {
+    /// File stem of the run's result files.
+    pub fn stem(self) -> String {
+        match self {
+            Self::Prewarm => "prewarm".to_owned(),
+            Self::Measured(i) => crate::report::run_stem(i),
+        }
+    }
+
+    /// `run.index` in the run document (0 for the prewarm run).
+    pub fn index(self) -> u32 {
+        match self {
+            Self::Prewarm => 0,
+            Self::Measured(i) => i,
+        }
+    }
+}
+
+/// The `BenchFlight.ini` shipped next to the `.asi` (all defaults).
+pub const SHIPPED_INI: &str = include_str!("../../../BenchFlight.ini");
+
+fn fmt_num(v: f64) -> String {
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shipped_ini_parses_cleanly_to_the_defaults() {
+        let mut w = Vec::new();
+        let c = Config::parse(SHIPPED_INI, &mut w);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(c, Config::default());
+    }
+
+    #[test]
+    fn generated_ini_round_trips_every_setting() {
+        let mut w = Vec::new();
+        let mut c = Config::default();
+        assert_eq!(Config::parse(&c.to_ini(), &mut w), c);
+        c.hotkey_vk = 0x79;
+        c.hotkey_name = "F10".into();
+        c.auto_start = true;
+        c.exit_after_run = true;
+        c.measured_runs = 7;
+        c.warmup_runs = Some(0);
+        c.between_runs_pause_s = 2.5;
+        c.route = PathBuf::from(r"routes\city_60s_reverse.flight");
+        c.label = "legend-fac.1".into();
+        c.time_of_day = Override::Set((6, 5));
+        c.weather = Override::Keep;
+        c.disable_dof = Override::Set(false);
+        c.strict_sys_pause = true;
+        c.max_streaming_pause_ms = 0.0;
+        c.beep = false;
+        assert_eq!(Config::parse(&c.to_ini(), &mut w), c);
+        assert!(w.is_empty(), "{w:?}");
+    }
+
+    #[test]
+    fn runs_and_series_environment() {
+        let mut w = Vec::new();
+        let c = Config::parse("runs = 10\nbetween_runs_pause_s = 0\n", &mut w);
+        assert_eq!((c.measured_runs, c.between_runs_pause_s), (10, 0.0), "old key name");
+        let c = Config::parse("measured_runs = 4\n", &mut w);
+        assert_eq!(c.measured_runs, 4);
+        let bad = Config::parse("measured_runs = 0\nruns = 101\nbetween_runs_pause_s = -1\n", &mut w);
+        assert_eq!((bad.measured_runs, w.len()), (1, 3));
+        let mut c = Config::default();
+        let mut w = Vec::new();
+        c.apply_env(
+            |k| match k {
+                "BENCHFLIGHT_SERIES_DIR" => Some(r"D:\Runs\ab-01".into()),
+                "BENCHFLIGHT_RUN_INDEX" => Some("3".into()),
+                "BENCHFLIGHT_RUNS" => Some("2".into()),
+                _ => None,
+            },
+            &mut w,
+        );
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(c.series_dir, Some(PathBuf::from(r"D:\Runs\ab-01")));
+        assert_eq!((c.first_run_index, c.measured_runs), (3, 2));
+        let mut c = Config::default();
+        c.apply_env(
+            |k| match k {
+                "BENCHFLIGHT_SERIES_DIR" => Some(r"relative\dir".into()),
+                "BENCHFLIGHT_RUN_INDEX" => Some("0".into()),
+                _ => None,
+            },
+            &mut w,
+        );
+        assert_eq!((c.series_dir, w.len()), (None, 2));
+    }
+
+    #[test]
+    fn prewarm_runs_and_run_plan() {
+        use RunKind::{Measured, Prewarm};
+        let mut w = Vec::new();
+        let series = Config::parse("measured_runs = 3\n", &mut w);
+        assert_eq!(series.warmup_runs_effective(), 1, "auto: a series gets one prewarm run");
+        assert_eq!(series.run_plan(), vec![Prewarm, Measured(1), Measured(2), Measured(3)]);
+        assert_eq!(Config::default().run_plan(), vec![Measured(1)], "auto: single run, no prewarm");
+        let forced = Config::parse("warmup_runs = 1\n", &mut w);
+        assert_eq!(forced.run_plan(), vec![Prewarm, Measured(1)]);
+        let off = Config::parse("measured_runs = 3\nwarmup_runs = 0\n", &mut w);
+        assert_eq!(off.run_plan(), vec![Measured(1), Measured(2), Measured(3)]);
+        let auto = Config::parse("warmup_runs = AUTO\n", &mut w);
+        assert_eq!(auto.warmup_runs, None);
+        assert!(w.is_empty(), "{w:?}");
+        let bad = Config::parse("warmup_runs = 2\nwarmup_runs = x\n", &mut w);
+        assert_eq!((bad.warmup_runs, w.len()), (None, 2));
+        // The runner's restart-after-warm-up: a prewarm-only process first ...
+        let (mut c, mut w) = (Config::default(), Vec::new());
+        c.apply_env(
+            |k| match k {
+                "BENCHFLIGHT_RUNS" => Some("0".into()),
+                "BENCHFLIGHT_WARMUP_RUNS" => Some("1".into()),
+                _ => None,
+            },
+            &mut w,
+        );
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(c.run_plan(), vec![Prewarm]);
+        // ... then measured runs in fresh processes, without another prewarm.
+        let mut c = Config::default();
+        c.apply_env(
+            |k| match k {
+                "BENCHFLIGHT_RUNS" => Some("2".into()),
+                "BENCHFLIGHT_RUN_INDEX" => Some("1".into()),
+                "BENCHFLIGHT_WARMUP_RUNS" => Some("0".into()),
+                _ => None,
+            },
+            &mut w,
+        );
+        assert_eq!(c.run_plan(), vec![Measured(1), Measured(2)]);
+        // Nothing to fly is corrected to one measured run, with a warning.
+        let mut c = Config::default();
+        c.apply_env(|k| (k == "BENCHFLIGHT_RUNS").then(|| "0".into()), &mut w);
+        assert_eq!((c.measured_runs, w.len()), (1, 1));
+        assert_eq!((Prewarm.stem(), Prewarm.index()), ("prewarm".to_owned(), 0));
+        assert_eq!((Measured(2).stem(), Measured(2).index()), ("run_02".to_owned(), 2));
+    }
+
+    #[test]
+    fn missing_or_empty_ini_gives_defaults() {
+        let mut w = Vec::new();
+        assert_eq!(Config::parse("", &mut w), Config::default());
+        assert!(w.is_empty());
+    }
+
+    #[test]
+    fn values_sections_comments_and_overrides() {
+        let mut w = Vec::new();
+        let c = Config::parse(
+            "\u{FEFF}; comment\n[BenchFlight]\nhotkey = F10\nauto_start = yes ; harness\n\
+             time_of_day = 06:30\nweather = KEEP\ndisable_dof = false\nstrict_sys_pause=1\n\
+             max_streaming_pause_ms = 0\nlabel = larpcity-0.9\nroute = routes\\city_60s_reverse.flight\n",
+            &mut w,
+        );
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!((c.hotkey_vk, c.hotkey_name.as_str()), (0x79, "F10"));
+        assert!(c.auto_start && c.strict_sys_pause);
+        assert_eq!(c.time_of_day, Override::Set((6, 30)));
+        assert_eq!(c.weather, Override::Keep);
+        assert_eq!(c.disable_dof, Override::Set(false));
+        assert_eq!(c.max_streaming_pause_ms, 0.0);
+        assert_eq!(c.label, "larpcity-0.9");
+        assert_eq!(c.route, PathBuf::from(r"routes\city_60s_reverse.flight"));
+    }
+
+    #[test]
+    fn bad_values_keep_defaults_and_warn() {
+        let mut w = Vec::new();
+        let c = Config::parse(
+            "hotkey = F99\nauto_start = maybe\ntime_of_day = 25:00\nweather = rain!\n\
+             output_dir = ..\\..\\Windows\nlabel = a b\nnope = 1\n[other]\nx = 1\njunk line\n",
+            &mut w,
+        );
+        assert_eq!(c, Config::default());
+        assert_eq!(w.len(), 9, "{w:?}");
+    }
+
+    #[test]
+    fn environment_overrides_win_and_bad_ones_warn() {
+        let mut c = Config::default();
+        let mut w = Vec::new();
+        c.apply_env(
+            |k| match k {
+                "BENCHFLIGHT_AUTO" => Some("1".into()),
+                "BENCHFLIGHT_EXIT" => Some("true".into()),
+                "BENCHFLIGHT_LABEL" => Some("bad label!".into()),
+                "BENCHFLIGHT_OUTPUT" => Some("  ".into()),
+                _ => None,
+            },
+            &mut w,
+        );
+        assert!(c.auto_start && c.exit_after_run);
+        assert_eq!(w.len(), 1);
+        assert_eq!(c.output_dir, Config::default().output_dir);
+    }
+
+    #[test]
+    fn hotkeys_and_override_resolution() {
+        assert_eq!(parse_hotkey("f8"), Some(0x77));
+        assert_eq!(parse_hotkey("F24"), Some(0x87));
+        assert_eq!(parse_hotkey("0x7A"), Some(0x7A));
+        assert_eq!(parse_hotkey("k"), Some(u16::from(b'K')));
+        assert_eq!(parse_hotkey("Pause"), Some(0x13));
+        assert_eq!(parse_hotkey("F0"), None);
+        assert_eq!(parse_hotkey("0x0"), None);
+        assert_eq!(parse_hotkey("ctrl+f8"), None);
+        assert_eq!(Override::Route.resolve(Some(3)), Some(3));
+        assert_eq!(Override::Keep.resolve(Some(3)), None);
+        assert_eq!(Override::Set(4).resolve(None), Some(4));
+        let root = Path::new(r"C:\Game\mods");
+        let c = Config::default();
+        assert_eq!(
+            c.resolve(root, &c.route),
+            PathBuf::from(r"C:\Game\mods\routes\city_60s.flight")
+        );
+    }
+}

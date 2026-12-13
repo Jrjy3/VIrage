@@ -1,0 +1,1078 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/fixafail/BenchFlight/docs/schema/run.v1.schema.json",
+  "title": "BenchFlight run result (run_NN.json), schema_version 1",
+  "description": "One benchmark run. Additive changes keep schema_version 1; any renamed, removed or re-typed member bumps it. Frame times are native engine frames measured with QueryPerformanceCounter at the title's camera commit (one sample per engine frame; frames added by frame generation are not counted). All frame-derived members are computed from the rows of run_NN.csv and can be recomputed with `BenchFlightRunner verify`. Metric members are null when no frame was measured. The member `definitions` repeats every definition in plain language.",
+  "type": "object",
+  "required": [
+    "schema",
+    "schema_version",
+    "mod",
+    "run",
+    "route",
+    "build",
+    "system",
+    "config",
+    "measurement",
+    "is_warmup_run",
+    "valid",
+    "invalid_reason",
+    "frames",
+    "duration_s",
+    "avg_fps",
+    "native_engine_fps",
+    "avg_ms",
+    "best_ms",
+    "p50_ms",
+    "p95_ms",
+    "p99_ms",
+    "p99_9_ms",
+    "worst_ms",
+    "low_1pct_avg_fps",
+    "low_0_1pct_avg_fps",
+    "p99_fps",
+    "p99_9_fps",
+    "delta_p95_ms",
+    "stutter_pct",
+    "stutter_frames",
+    "hitches_50ms",
+    "hitches_100ms",
+    "hitches_250ms",
+    "top_spikes",
+    "suspected_cold_cache",
+    "cold_cache",
+    "warmup",
+    "route_time_s",
+    "streaming_pauses",
+    "streaming_pause_frames",
+    "streaming_pause_ms",
+    "longest_streaming_pause_ms",
+    "duplicate_camera_commits",
+    "restore_error_m",
+    "restore",
+    "vram_peak_mb",
+    "shared_vram_peak_mb",
+    "process_ram_peak_mb",
+    "commit_peak_mb",
+    "telemetry",
+    "frame_generation",
+    "background",
+    "definitions",
+    "notes",
+    "integrity"
+  ],
+  "$defs": {
+    "ms": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "fps": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "count": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "mb": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0
+    }
+  },
+  "properties": {
+    "schema": {
+      "const": "benchflight.run"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "mod": {
+      "type": "object",
+      "required": [
+        "name",
+        "version"
+      ],
+      "properties": {
+        "name": {
+          "const": "BenchFlight"
+        },
+        "version": {
+          "type": "string"
+        }
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": [
+        "index",
+        "of",
+        "series_id",
+        "started_utc",
+        "label"
+      ],
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "1-based measured run number within the series; 0 for the prewarm run"
+        },
+        "of": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "runs planned for the series"
+        },
+        "series_id": {
+          "type": "string",
+          "description": "series folder name, e.g. 20261213-101500Z_city_60s"
+        },
+        "started_utc": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "label": {
+          "type": "string",
+          "description": "free tag from the INI (port name / version)"
+        }
+      }
+    },
+    "route": {
+      "type": "object",
+      "required": [
+        "name",
+        "file",
+        "sha256",
+        "mode",
+        "warmup_s",
+        "duration_s",
+        "speed_kmh",
+        "length_m",
+        "waypoints",
+        "time_of_day",
+        "weather",
+        "disable_dof"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "SHA-256 of the route file bytes: equal hash = identical route"
+        },
+        "mode": {
+          "enum": [
+            "player_flight",
+            "camera"
+          ]
+        },
+        "warmup_s": {
+          "type": "number"
+        },
+        "duration_s": {
+          "type": "number"
+        },
+        "speed_kmh": {
+          "type": "number"
+        },
+        "length_m": {
+          "type": "number",
+          "description": "spline arc length"
+        },
+        "waypoints": {
+          "type": "integer"
+        },
+        "time_of_day": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "effective pinned time HH:MM, null = untouched"
+        },
+        "weather": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "effective pinned weather, null = untouched"
+        },
+        "disable_dof": {
+          "type": "boolean"
+        }
+      }
+    },
+    "build": {
+      "type": "object",
+      "required": [
+        "title_build",
+        "verified",
+        "image_base",
+        "base_source",
+        "pe_timestamp",
+        "sites"
+      ],
+      "properties": {
+        "title_build": {
+          "type": "string"
+        },
+        "verified": {
+          "type": "boolean",
+          "description": "identity anchors and all used code sites matched"
+        },
+        "image_base": {
+          "type": "string",
+          "description": "hex, where the port mapped the title"
+        },
+        "base_source": {
+          "enum": [
+            "preferred",
+            "region_scan",
+            "anchor_scan"
+          ]
+        },
+        "pe_timestamp": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sites": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "status"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "system": {
+      "type": "object",
+      "required": [
+        "os",
+        "os_build",
+        "cpu",
+        "logical_cores",
+        "ram_mb",
+        "gpus",
+        "host_exe"
+      ],
+      "properties": {
+        "os": {
+          "type": "string"
+        },
+        "os_build": {
+          "type": "string",
+          "description": "Windows build and update revision, e.g. 19045.5737"
+        },
+        "cpu": {
+          "type": "string",
+          "description": "CPUID brand string"
+        },
+        "logical_cores": {
+          "type": "integer"
+        },
+        "ram_mb": {
+          "type": "integer",
+          "description": "installed physical memory"
+        },
+        "gpus": {
+          "type": "array",
+          "description": "hardware adapters as DXGI enumerates them (software adapters omitted)",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "vendor",
+              "vendor_id",
+              "device_id",
+              "driver_version",
+              "driver_version_vendor",
+              "dedicated_vram_mb",
+              "shared_memory_mb"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "vendor": {
+                "type": "string"
+              },
+              "vendor_id": {
+                "type": "string",
+                "description": "PCI vendor id, hex"
+              },
+              "device_id": {
+                "type": "string",
+                "description": "PCI device id, hex"
+              },
+              "driver_version": {
+                "type": "string",
+                "description": "Windows driver version a.b.c.d of the user-mode driver (empty if unknown)"
+              },
+              "driver_version_vendor": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "NVIDIA's own driver number (e.g. 552.22), null for other vendors"
+              },
+              "dedicated_vram_mb": {
+                "type": "integer"
+              },
+              "shared_memory_mb": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "host_exe": {
+          "type": "string",
+          "description": "file name of the port executable"
+        }
+      }
+    },
+    "config": {
+      "type": "object",
+      "description": "effective BenchFlight.ini settings"
+    },
+    "measurement": {
+      "type": "object",
+      "description": "How frames are measured (constant per BenchFlight version).",
+      "required": [
+        "frame_source",
+        "frame_generation_counted",
+        "clock",
+        "sync_point",
+        "dt_resolution_ms",
+        "warmup_excluded",
+        "frame_generation_check"
+      ],
+      "properties": {
+        "frame_source": {
+          "const": "native_engine_frames"
+        },
+        "frame_generation_counted": {
+          "const": false
+        },
+        "clock": {
+          "const": "QueryPerformanceCounter"
+        },
+        "sync_point": {
+          "type": "string"
+        },
+        "dt_resolution_ms": {
+          "type": "number"
+        },
+        "warmup_excluded": {
+          "const": true
+        },
+        "frame_generation_check": {
+          "const": "etw_dxgi_present_events",
+          "description": "how the frame-generation check counts (see frame_generation)"
+        }
+      }
+    },
+    "is_warmup_run": {
+      "type": "boolean",
+      "description": "true for the prewarm run (prewarm.json): flown to fill shader/PSO/asset caches, never part of series_summary"
+    },
+    "valid": {
+      "type": "boolean"
+    },
+    "invalid_reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "user_abort, hard_pause:<flag>, strict_sys_pause, streaming_pause_too_long, player_follow_failed, world_not_live, arm_timeout, frame_buffer_full, restore_failed, restore_timeout, ..."
+    },
+    "frames": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "duration_s": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "sum of measured frame times"
+    },
+    "avg_fps": {
+      "$ref": "#/$defs/fps",
+      "description": "frames / duration_s"
+    },
+    "native_engine_fps": {
+      "$ref": "#/$defs/fps",
+      "description": "same value as avg_fps, named to make clear that only native engine frames are counted (frame generation cannot inflate it)"
+    },
+    "avg_ms": {
+      "$ref": "#/$defs/ms"
+    },
+    "best_ms": {
+      "$ref": "#/$defs/ms"
+    },
+    "p50_ms": {
+      "$ref": "#/$defs/ms",
+      "description": "nearest-rank percentile sorted[round((n-1)*0.50)]"
+    },
+    "p95_ms": {
+      "$ref": "#/$defs/ms"
+    },
+    "p99_ms": {
+      "$ref": "#/$defs/ms"
+    },
+    "p99_9_ms": {
+      "$ref": "#/$defs/ms"
+    },
+    "worst_ms": {
+      "$ref": "#/$defs/ms"
+    },
+    "low_1pct_avg_fps": {
+      "$ref": "#/$defs/fps",
+      "description": "average definition of the 1% low: count / summed time of the slowest ceil(n*0.01) frames"
+    },
+    "low_0_1pct_avg_fps": {
+      "$ref": "#/$defs/fps",
+      "description": "average definition of the 0.1% low: slowest ceil(n*0.001) frames"
+    },
+    "p99_fps": {
+      "$ref": "#/$defs/fps",
+      "description": "percentile definition of the 1% low: 1000 / p99_ms"
+    },
+    "p99_9_fps": {
+      "$ref": "#/$defs/fps",
+      "description": "percentile definition of the 0.1% low: 1000 / p99_9_ms"
+    },
+    "delta_p95_ms": {
+      "$ref": "#/$defs/ms",
+      "description": "P95 of |dt[i] - dt[i-1]| (pacing jitter)"
+    },
+    "stutter_pct": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 100,
+      "description": "share of measured time in frames longer than 2 x the lower median of the 31 surrounding frames"
+    },
+    "stutter_frames": {
+      "$ref": "#/$defs/count"
+    },
+    "hitches_50ms": {
+      "$ref": "#/$defs/count",
+      "description": "frames strictly longer than 50 ms"
+    },
+    "hitches_100ms": {
+      "$ref": "#/$defs/count",
+      "description": "frames strictly longer than 100 ms"
+    },
+    "hitches_250ms": {
+      "$ref": "#/$defs/count",
+      "description": "frames strictly longer than 250 ms"
+    },
+    "top_spikes": {
+      "type": "array",
+      "maxItems": 3,
+      "description": "the longest frames, at least 1 s apart, worst first",
+      "items": {
+        "type": "object",
+        "required": [
+          "rank",
+          "frame_idx",
+          "t_s",
+          "dt_ms",
+          "local_median_ms",
+          "x",
+          "y",
+          "z",
+          "sys_pause",
+          "streaming"
+        ],
+        "properties": {
+          "rank": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "frame_idx": {
+            "type": "integer",
+            "description": "row in run_NN.csv"
+          },
+          "t_s": {
+            "type": "number",
+            "description": "flight second: elapsed_ms / 1000 of that row (end of the frame)"
+          },
+          "dt_ms": {
+            "type": "number"
+          },
+          "local_median_ms": {
+            "type": "number"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "z": {
+            "type": "number"
+          },
+          "sys_pause": {
+            "type": "integer"
+          },
+          "streaming": {
+            "type": "boolean",
+            "description": "the title was waiting for streaming during the frame"
+          }
+        }
+      }
+    },
+    "suspected_cold_cache": {
+      "type": "boolean",
+      "description": "a compile-scale spike (> 250 ms, not a streaming wait) early in the measurement or in the settled warm-up; repeat the run"
+    },
+    "cold_cache": {
+      "type": "object",
+      "required": [
+        "suspected",
+        "spike_ms",
+        "early_window_s",
+        "early_spikes",
+        "warmup_settle_s",
+        "warmup_spikes"
+      ],
+      "properties": {
+        "suspected": {
+          "type": "boolean"
+        },
+        "spike_ms": {
+          "type": "number"
+        },
+        "early_window_s": {
+          "type": "number"
+        },
+        "early_spikes": {
+          "type": "integer",
+          "description": "from the CSV: spikes starting in the early window"
+        },
+        "warmup_settle_s": {
+          "type": "number",
+          "description": "start of the warm-up that is ignored (teleport streaming)"
+        },
+        "warmup_spikes": {
+          "type": "integer",
+          "description": "spikes in the warm-up after the settle time"
+        }
+      }
+    },
+    "warmup": {
+      "type": "object",
+      "description": "quarantine between teleport and measurement; never part of any statistic",
+      "required": [
+        "frames",
+        "duration_s",
+        "worst_ms",
+        "excluded_from_stats"
+      ],
+      "properties": {
+        "frames": {
+          "type": "integer"
+        },
+        "duration_s": {
+          "type": "number"
+        },
+        "worst_ms": {
+          "type": "number"
+        },
+        "excluded_from_stats": {
+          "const": true
+        }
+      }
+    },
+    "route_time_s": {
+      "type": "number",
+      "description": "route time flown; frozen during streaming pauses"
+    },
+    "streaming_pauses": {
+      "type": "integer",
+      "description": "episodes of the title's streaming pause (sys_pause 0x02)"
+    },
+    "streaming_pause_frames": {
+      "type": "integer"
+    },
+    "streaming_pause_ms": {
+      "type": "number"
+    },
+    "longest_streaming_pause_ms": {
+      "type": "number"
+    },
+    "duplicate_camera_commits": {
+      "type": "integer",
+      "description": "extra camera commits inside one engine frame (not counted as frames)"
+    },
+    "restore_error_m": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "distance between the player's start position and restored position; null for camera-only routes or when unknown"
+    },
+    "restore": {
+      "type": "object",
+      "required": [
+        "player",
+        "environment"
+      ],
+      "properties": {
+        "player": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "environment": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "vram_peak_mb": {
+      "$ref": "#/$defs/mb",
+      "description": "max of telemetry vram_mb (DXGI local segment usage of the process); null without DXGI"
+    },
+    "shared_vram_peak_mb": {
+      "$ref": "#/$defs/mb",
+      "description": "max of telemetry shared_vram_mb (DXGI non-local segment usage)"
+    },
+    "process_ram_peak_mb": {
+      "$ref": "#/$defs/mb",
+      "description": "max of the sampled working set"
+    },
+    "commit_peak_mb": {
+      "$ref": "#/$defs/mb",
+      "description": "max of the sampled private commit"
+    },
+    "telemetry": {
+      "type": "object",
+      "required": [
+        "source",
+        "interval_s",
+        "adapter",
+        "vram_budget_mb",
+        "shared_vram_budget_mb",
+        "samples",
+        "columns",
+        "series"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "dxgi+psapi",
+            "psapi",
+            ""
+          ]
+        },
+        "interval_s": {
+          "type": "number"
+        },
+        "adapter": {
+          "type": "string",
+          "description": "adapter the VRAM values belong to"
+        },
+        "vram_budget_mb": {
+          "$ref": "#/$defs/mb",
+          "description": "DXGI local budget at the first sample"
+        },
+        "shared_vram_budget_mb": {
+          "$ref": "#/$defs/mb"
+        },
+        "samples": {
+          "type": "integer"
+        },
+        "columns": {
+          "const": [
+            "t_s",
+            "vram_mb",
+            "shared_vram_mb",
+            "process_ram_mb",
+            "commit_mb"
+          ]
+        },
+        "series": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 5,
+            "maxItems": 5,
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "frame_generation": {
+      "type": "object",
+      "description": "Frame-generation check: pictures the process presented per title frame in the measured window, from the DXGI runtime's own ETW events (Present_Start 42 / PresentMultiplaneOverlay_Start 55, this process only). No hook and no DXGI object of the title is touched. Recomputed by the verifier from its own counts; title_frames must equal the CSV rows.",
+      "required": [
+        "method",
+        "status",
+        "presented_frames",
+        "swap_chains",
+        "title_frames",
+        "ratio",
+        "multiplier_est",
+        "fg_detected",
+        "threshold"
+      ],
+      "properties": {
+        "method": {
+          "const": "etw_dxgi_present_events"
+        },
+        "status": {
+          "type": "string",
+          "description": "ok, or unavailable: <why> (no ETW rights, events lost, no presents seen, not measured)"
+        },
+        "presented_frames": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "presents of the busiest swap chain in (measure_start, measure_end]"
+        },
+        "swap_chains": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "title_frames": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "title frames of the window = CSV rows"
+        },
+        "ratio": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "presented_frames / title_frames, 4 decimals; null unless status is ok"
+        },
+        "multiplier_est": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "description": "1 without generated pictures, else round(ratio) (at least 2)"
+        },
+        "fg_detected": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "ratio >= threshold"
+        },
+        "threshold": {
+          "type": "number"
+        }
+      }
+    },
+    "background": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Load of every other process during the run, numbers only: no process name, window title, path or user name is read or stored. null = not sampled. Every aggregate and the verdict are recomputed by the verifier from the series.",
+      "required": [
+        "privacy",
+        "excluded",
+        "interval_s",
+        "baseline",
+        "background_process_count",
+        "background_process_count_avg",
+        "ram_total_mib",
+        "ram_other_processes_avg_mib",
+        "ram_other_processes_peak_mib",
+        "ram_game_peak_mib",
+        "ram_available_min_mib",
+        "cpu_other_processes_avg_pct",
+        "cpu_other_processes_peak_pct",
+        "cpu_game_avg_pct",
+        "vram_total_mib",
+        "vram_status",
+        "vram_other_processes_avg_mib",
+        "vram_other_processes_peak_mib",
+        "gpu_status",
+        "gpu_other_processes_avg_pct",
+        "gpu_other_processes_peak_pct",
+        "sampling_cost_ms_avg",
+        "sampling_cost_ms_max",
+        "system_cleanliness",
+        "cleanliness_reasons",
+        "thresholds",
+        "samples",
+        "columns",
+        "series"
+      ],
+      "properties": {
+        "privacy": {
+          "type": "string"
+        },
+        "excluded": {
+          "type": "string"
+        },
+        "interval_s": {
+          "type": "number"
+        },
+        "baseline": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "one sample over the second before the run (shown before the start)"
+        },
+        "background_process_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "peak count of other processes (count only)"
+        },
+        "background_process_count_avg": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "ram_total_mib": {
+          "type": "number"
+        },
+        "ram_other_processes_avg_mib": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "ram_other_processes_peak_mib": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "ram_game_peak_mib": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "ram_available_min_mib": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "cpu_other_processes_avg_pct": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "cpu_other_processes_peak_pct": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "cpu_game_avg_pct": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "vram_total_mib": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "vram_status": {
+          "type": "string",
+          "description": "ok or unavailable: <why> (PDH missing)"
+        },
+        "vram_other_processes_avg_mib": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "vram_other_processes_peak_mib": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_status": {
+          "type": "string"
+        },
+        "gpu_other_processes_avg_pct": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_other_processes_peak_pct": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "sampling_cost_ms_avg": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "sampling_cost_ms_max": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "system_cleanliness": {
+          "enum": [
+            "CLEAN",
+            "ELEVATED_BACKGROUND_LOAD",
+            null
+          ]
+        },
+        "cleanliness_reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "numeric reasons, e.g. background_cpu_avg=18.5%"
+        },
+        "thresholds": {
+          "type": "object"
+        },
+        "samples": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "columns": {
+          "const": [
+            "t_s",
+            "background_process_count",
+            "ram_other_processes_mib",
+            "ram_game_mib",
+            "ram_available_mib",
+            "cpu_other_processes_pct",
+            "cpu_game_pct",
+            "vram_other_processes_mib",
+            "gpu_other_processes_pct"
+          ]
+        },
+        "series": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 9,
+            "maxItems": 9,
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "definitions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "plain-language definitions of the derived numbers"
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "free-form annotations; the only member not covered by report_sha256"
+    },
+    "integrity": {
+      "type": "object",
+      "description": "Transparent SHA-256 values (no secret keys). report_sha256 = SHA-256 of 'benchflight.run.v1\\n' + the whole document without `notes` and without integrity.report_sha256, serialised compactly with object keys sorted by their UTF-8 bytes. Check with `BenchFlightRunner verify`.",
+      "required": [
+        "mod_sha256",
+        "port_binary_sha256",
+        "route_sha256",
+        "csv_sha256",
+        "report_sha256"
+      ],
+      "properties": {
+        "mod_sha256": {
+          "type": "string",
+          "description": "BenchFlight.asi that produced the run (empty if unreadable); compare with the GitHub release hashes"
+        },
+        "port_binary_sha256": {
+          "type": "string",
+          "description": "host port executable (empty if unreadable)"
+        },
+        "route_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "csv_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "exact bytes of run_NN.csv"
+        },
+        "report_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,7 @@
+/target/
+/dist/
+*.pdb
+*.log
+/BenchFlight/
+# Local port installations (third-party binaries, never part of the repo)
+/ports/

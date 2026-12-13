@@ -1,0 +1,700 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Finding and verifying the title image (build 1.0.2.1) in the address
+//! space, without trusting any port-specific API.
+//!
+//! Search order:
+//! 1. the preferred base `0x140000000`,
+//! 2. the process module handle (some ports return the game, some their own
+//!    executable, some `NULL`),
+//! 3. every allocation start (`VirtualQuery` walk) whose PE header carries the
+//!    exact identity of the build (machine, timestamp, `SizeOfImage`,
+//!    checksum, entry point),
+//! 4. if no header matches (headers wiped or never mapped): the two code
+//!    anchors at their fixed page offsets inside executable memory.
+//!
+//! A header alone is not enough: the code anchors must match too, otherwise
+//! the image is mapped but not yet decrypted/relocated and the caller keeps
+//! polling (roadmap A1, patient polling).
+
+use std::time::Duration;
+
+use crate::hook::{self, Collision};
+use crate::mem::{self, Region};
+use crate::title::{self, CodeSite};
+
+/// Bytes read for a PE header probe.
+const HEADER_BYTES: usize = 0x400;
+const PAGE: usize = 0x1000;
+
+/// Read access to an address space: the real process or a synthetic one.
+pub trait Memory {
+    fn read(&self, addr: usize, buf: &mut [u8]) -> bool;
+    /// All regions in address order.
+    fn regions(&self) -> Vec<Region>;
+    fn writable(&self, addr: usize, len: usize) -> bool;
+}
+
+/// The running process.
+pub struct Process;
+
+impl Memory for Process {
+    fn read(&self, addr: usize, buf: &mut [u8]) -> bool {
+        mem::read_into(addr, buf)
+    }
+    fn regions(&self) -> Vec<Region> {
+        mem::regions()
+    }
+    fn writable(&self, addr: usize, len: usize) -> bool {
+        mem::range_writable(addr, len)
+    }
+}
+
+/// Where the image base was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BaseSource {
+    Preferred,
+    ModuleHandle,
+    AllocationScan,
+    AnchorScan,
+}
+
+impl BaseSource {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Preferred => "preferred",
+            Self::ModuleHandle => "module_handle",
+            Self::AllocationScan => "allocation_scan",
+            Self::AnchorScan => "anchor_scan",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub base: usize,
+    pub source: BaseSource,
+    /// Header identity if the PE header is present.
+    pub pe: Option<PeHeader>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeHeader {
+    pub machine: u16,
+    pub timestamp: u32,
+    pub size_of_image: u32,
+    pub checksum: u32,
+    pub entry_rva: u32,
+}
+
+impl PeHeader {
+    /// Exactly title build 1.0.2.1.
+    pub fn is_title(&self) -> bool {
+        self.machine == title::PE_MACHINE_AMD64
+            && self.timestamp == title::PE_TIMESTAMP
+            && self.size_of_image == title::PE_SIZE_OF_IMAGE
+            && self.checksum == title::PE_CHECKSUM
+            && self.entry_rva == title::PE_ENTRY_RVA
+    }
+}
+
+fn u16_at(b: &[u8], o: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(b.get(o..o + 2)?.try_into().ok()?))
+}
+
+fn u32_at(b: &[u8], o: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?))
+}
+
+/// Parses the identity fields of a PE32+ header (`None` for anything else).
+pub fn parse_pe(h: &[u8]) -> Option<PeHeader> {
+    if h.get(0..2)? != b"MZ" {
+        return None;
+    }
+    let nt = u32_at(h, 0x3C)? as usize;
+    if !(0x40..=0x300).contains(&nt) || h.get(nt..nt + 4)? != b"PE\0\0" {
+        return None;
+    }
+    let coff = nt + 4;
+    let opt = coff + 20;
+    if u16_at(h, opt)? != 0x20B {
+        return None;
+    }
+    Some(PeHeader {
+        machine: u16_at(h, coff)?,
+        timestamp: u32_at(h, coff + 4)?,
+        entry_rva: u32_at(h, opt + 16)?,
+        size_of_image: u32_at(h, opt + 56)?,
+        checksum: u32_at(h, opt + 64)?,
+    })
+}
+
+fn read_vec(m: &impl Memory, addr: usize, len: usize) -> Option<Vec<u8>> {
+    let mut b = vec![0u8; len];
+    m.read(addr, &mut b).then_some(b)
+}
+
+fn site_matches(m: &impl Memory, base: usize, s: &CodeSite) -> bool {
+    base.checked_add(s.rva)
+        .and_then(|a| read_vec(m, a, s.bytes.len()))
+        .is_some_and(|b| b == s.bytes)
+}
+
+/// Both code anchors match at `base`.
+pub fn anchors_match(m: &impl Memory, base: usize) -> bool {
+    title::ANCHORS.iter().all(|a| site_matches(m, base, a))
+}
+
+fn header_at(m: &impl Memory, base: usize) -> Option<PeHeader> {
+    read_vec(m, base, HEADER_BYTES)
+        .and_then(|h| parse_pe(&h))
+        .filter(PeHeader::is_title)
+}
+
+/// Result of one discovery pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Probe {
+    Found(Image),
+    /// The build's header is mapped but its code does not match (yet).
+    HeaderOnly(usize),
+    NotFound,
+}
+
+/// One discovery pass over the address space.
+pub fn discover(m: &impl Memory, module_handle: Option<usize>, anchor_scan: bool) -> Probe {
+    let mut header_only = None;
+    let mut try_base = |base: usize, source: BaseSource| -> Option<Image> {
+        let pe = header_at(m, base)?;
+        if anchors_match(m, base) {
+            Some(Image { base, source, pe: Some(pe) })
+        } else {
+            header_only.get_or_insert(base);
+            None
+        }
+    };
+    if let Some(img) = try_base(title::PREFERRED_BASE, BaseSource::Preferred) {
+        return Probe::Found(img);
+    }
+    if let Some(h) = module_handle.filter(|&h| h != 0 && h != title::PREFERRED_BASE)
+        && let Some(img) = try_base(h, BaseSource::ModuleHandle)
+    {
+        return Probe::Found(img);
+    }
+    let regions = m.regions();
+    for r in regions.iter().filter(|r| r.readable && r.base == r.alloc_base) {
+        if r.base == title::PREFERRED_BASE || Some(r.base) == module_handle {
+            continue;
+        }
+        if let Some(img) = try_base(r.base, BaseSource::AllocationScan) {
+            return Probe::Found(img);
+        }
+    }
+    if anchor_scan && let Some(base) = scan_anchors(m, &regions) {
+        return Probe::Found(Image {
+            base,
+            source: BaseSource::AnchorScan,
+            pe: header_at(m, base),
+        });
+    }
+    header_only.map_or(Probe::NotFound, Probe::HeaderOnly)
+}
+
+/// A mapped image is at least page aligned, so the first anchor can only sit
+/// at its fixed page offset: one short read per executable page.
+fn scan_anchors(m: &impl Memory, regions: &[Region]) -> Option<usize> {
+    let first = &title::ANCHORS[0];
+    let page_off = first.rva % PAGE;
+    let mut buf = vec![0u8; first.bytes.len()];
+    for r in regions.iter().filter(|r| r.executable && r.readable) {
+        let mut page = r.base & !(PAGE - 1);
+        while page < r.base + r.size {
+            let at = page + page_off;
+            if at >= r.base
+                && at + buf.len() <= r.base + r.size
+                && at >= first.rva
+                && m.read(at, &mut buf)
+                && buf == first.bytes
+            {
+                let base = at - first.rva;
+                if anchors_match(m, base) {
+                    return Some(base);
+                }
+            }
+            page += PAGE;
+        }
+    }
+    None
+}
+
+/// State of one verified code site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SiteState {
+    Ok,
+    /// Another tool patched the entry.
+    Hooked(Collision),
+    /// Different bytes: not build 1.0.2.1 or modified code.
+    Mismatch,
+    Unreadable,
+}
+
+impl SiteState {
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Ok => "ok".to_owned(),
+            Self::Hooked(c) => format!("hooked by another tool ({c})"),
+            Self::Mismatch => "bytes differ".to_owned(),
+            Self::Unreadable => "unreadable".to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SiteCheck {
+    pub name: &'static str,
+    pub rva: usize,
+    pub state: SiteState,
+}
+
+/// Everything known about the image before any hook is installed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildCheck {
+    pub image: Image,
+    pub anchors: bool,
+    pub sites: Vec<SiteCheck>,
+    /// Every `.data` global BenchFlight touches is committed and writable.
+    pub data_ok: bool,
+}
+
+impl BuildCheck {
+    pub fn verified(&self) -> bool {
+        let identity = self.image.pe.is_none_or(|p| p.is_title());
+        identity && self.anchors && self.data_ok && self.sites.iter().all(|s| s.state == SiteState::Ok)
+    }
+
+    /// Human-readable problems (empty when verified).
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.anchors {
+            out.push("code anchors do not match build 1.0.2.1".to_owned());
+        }
+        if !self.data_ok {
+            out.push(".data globals are not writable".to_owned());
+        }
+        for s in self.sites.iter().filter(|s| s.state != SiteState::Ok) {
+            out.push(format!("{} (rva {:#x}): {}", s.name, s.rva, s.state.describe()));
+        }
+        out
+    }
+
+    /// `(name, status)` pairs for the run document.
+    pub fn site_list(&self) -> Vec<(String, String)> {
+        self.sites
+            .iter()
+            .map(|s| (s.name.to_owned(), s.state.describe()))
+            .collect()
+    }
+}
+
+/// Every hooked and called site of the build.
+pub fn all_sites() -> impl Iterator<Item = CodeSite> {
+    [title::COMMIT_RENDERED_FRAME, title::SCR_THREAD_UPDATE_ALL]
+        .into_iter()
+        .chain(title::CALLED_SITES)
+}
+
+pub fn verify_build(m: &impl Memory, image: Image) -> BuildCheck {
+    let base = image.base;
+    let sites = all_sites()
+        .map(|s| {
+            let state = match read_vec(m, base + s.rva, s.bytes.len()) {
+                None => SiteState::Unreadable,
+                Some(b) if b == s.bytes => SiteState::Ok,
+                Some(b) => match hook::classify(base + s.rva, &b) {
+                    Collision::Unknown => SiteState::Mismatch,
+                    c => SiteState::Hooked(c),
+                },
+            };
+            SiteCheck {
+                name: s.name,
+                rva: s.rva,
+                state,
+            }
+        })
+        .collect();
+    let data_ok = title::DATA_GLOBALS
+        .iter()
+        .all(|&(rva, width)| m.writable(base + rva, width));
+    BuildCheck {
+        image,
+        anchors: anchors_match(m, base),
+        sites,
+        data_ok,
+    }
+}
+
+/// Patient polling (roadmap A1): repeats [`discover`] with a growing pause
+/// (0.25 s up to 2 s) until the image is found, `wait_s` elapses (`0` =
+/// forever) or `stop()` is set. The full anchor scan runs on every fourth
+/// pass only. `now_s` and `sleep` are injected for tests.
+pub fn wait_for_image(
+    m: &impl Memory,
+    module_handle: impl Fn() -> Option<usize>,
+    wait_s: f64,
+    stop: impl Fn() -> bool,
+    mut now_s: impl FnMut() -> f64,
+    mut sleep: impl FnMut(Duration),
+    mut on_status: impl FnMut(&str),
+) -> Result<Image, String> {
+    let start = now_s();
+    let mut delay = 0.25f64;
+    let mut pass = 0u32;
+    let mut last = Probe::NotFound;
+    loop {
+        let probe = discover(m, module_handle(), pass.is_multiple_of(4));
+        match probe {
+            Probe::Found(img) => return Ok(img),
+            p if p != last => {
+                on_status(&match p {
+                    Probe::HeaderOnly(b) => format!(
+                        "title header found at {b:#x}, code not ready yet: waiting"
+                    ),
+                    _ => "title image not found yet: waiting".to_owned(),
+                });
+                last = p;
+            }
+            _ => {}
+        }
+        let waited = now_s() - start;
+        if stop() {
+            return Err("stopped while waiting for the title image".to_owned());
+        }
+        if wait_s > 0.0 && waited >= wait_s {
+            return Err(match last {
+                Probe::HeaderOnly(b) => format!(
+                    "title header at {b:#x} but its code never matched build {} within {wait_s:.0} s",
+                    title::BUILD_NAME
+                ),
+                _ => format!(
+                    "title build {} not found in memory within {wait_s:.0} s",
+                    title::BUILD_NAME
+                ),
+            });
+        }
+        sleep(Duration::from_secs_f64(delay));
+        delay = (delay * 1.5).min(2.0);
+        pass += 1;
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
+
+    /// Sparse synthetic address space: page-granular chunks.
+    #[derive(Default)]
+    pub(crate) struct FakeMemory {
+        pub chunks: BTreeMap<usize, Vec<u8>>,
+        pub regions: Vec<Region>,
+    }
+
+    impl FakeMemory {
+        pub(crate) fn map(&mut self, addr: usize, bytes: &[u8]) {
+            for (i, b) in bytes.iter().enumerate() {
+                let a = addr + i;
+                let page = a & !(PAGE - 1);
+                self.chunks.entry(page).or_insert_with(|| vec![0; PAGE])[a - page] = *b;
+            }
+        }
+
+        pub(crate) fn region(&mut self, base: usize, alloc_base: usize, size: usize, exec: bool, write: bool) {
+            self.regions.push(Region {
+                base,
+                alloc_base,
+                size,
+                readable: true,
+                writable: write,
+                executable: exec,
+                free: false,
+            });
+            self.regions.sort_by_key(|r| r.base);
+        }
+
+        fn mapped(&self, a: usize) -> bool {
+            self.regions.iter().any(|r| a >= r.base && a < r.base + r.size)
+        }
+
+        /// A complete synthetic copy of the build at `base`: header, both
+        /// anchors, every verified site and writable `.data`.
+        pub(crate) fn title_at(base: usize, with_header: bool) -> Self {
+            let mut m = Self::default();
+            m.region(base, base, PAGE, false, false);
+            m.region(base + title::TEXT.0, base, title::TEXT.1 - title::TEXT.0, true, false);
+            m.region(base + title::DATA.0, base, title::DATA.1 - title::DATA.0, false, true);
+            if with_header {
+                m.map(base, &synthetic_header());
+            }
+            for s in all_sites().chain(title::ANCHORS) {
+                m.map(base + s.rva, s.bytes);
+            }
+            m
+        }
+    }
+
+    impl Memory for FakeMemory {
+        fn read(&self, addr: usize, buf: &mut [u8]) -> bool {
+            for (i, b) in buf.iter_mut().enumerate() {
+                let a = addr + i;
+                if !self.mapped(a) {
+                    return false;
+                }
+                let page = a & !(PAGE - 1);
+                *b = self.chunks.get(&page).map_or(0, |c| c[a - page]);
+            }
+            true
+        }
+        fn regions(&self) -> Vec<Region> {
+            self.regions.clone()
+        }
+        fn writable(&self, addr: usize, len: usize) -> bool {
+            self.regions
+                .iter()
+                .any(|r| r.writable && addr >= r.base && addr + len <= r.base + r.size)
+        }
+    }
+
+    pub(crate) fn synthetic_header() -> Vec<u8> {
+        let mut h = vec![0u8; HEADER_BYTES];
+        h[0..2].copy_from_slice(b"MZ");
+        h[0x3C..0x40].copy_from_slice(&0x78u32.to_le_bytes());
+        h[0x78..0x7C].copy_from_slice(b"PE\0\0");
+        let coff = 0x7C;
+        h[coff..coff + 2].copy_from_slice(&title::PE_MACHINE_AMD64.to_le_bytes());
+        h[coff + 4..coff + 8].copy_from_slice(&title::PE_TIMESTAMP.to_le_bytes());
+        let opt = coff + 20;
+        h[opt..opt + 2].copy_from_slice(&0x20Bu16.to_le_bytes());
+        h[opt + 16..opt + 20].copy_from_slice(&title::PE_ENTRY_RVA.to_le_bytes());
+        h[opt + 56..opt + 60].copy_from_slice(&title::PE_SIZE_OF_IMAGE.to_le_bytes());
+        h[opt + 64..opt + 68].copy_from_slice(&title::PE_CHECKSUM.to_le_bytes());
+        h
+    }
+
+    #[test]
+    fn pe_identity_parser_accepts_only_the_exact_build() {
+        let h = synthetic_header();
+        let pe = parse_pe(&h).unwrap();
+        assert!(pe.is_title());
+        assert_eq!(pe.timestamp, 0x6AF7_83D4);
+        let mut other = h.clone();
+        other[0x7C + 4] ^= 1; // timestamp
+        assert!(!parse_pe(&other).unwrap().is_title());
+        let mut pe32 = h.clone();
+        pe32[0x7C + 20] = 0x0B; // PE32 magic 0x10B
+        pe32[0x7C + 21] = 0x01;
+        assert_eq!(parse_pe(&pe32), None);
+        assert_eq!(parse_pe(&h[..0x80]), None, "truncated");
+        assert_eq!(parse_pe(b"NOTAPE"), None);
+        let mut bad_nt = h.clone();
+        bad_nt[0x3C..0x40].copy_from_slice(&0x9000u32.to_le_bytes());
+        assert_eq!(parse_pe(&bad_nt), None);
+    }
+
+    #[test]
+    fn discovery_prefers_the_preferred_base_then_scans_allocations() {
+        let m = FakeMemory::title_at(title::PREFERRED_BASE, true);
+        let Probe::Found(img) = discover(&m, None, false) else { panic!() };
+        assert_eq!((img.base, img.source), (title::PREFERRED_BASE, BaseSource::Preferred));
+
+        // Relocated by the port: found by the allocation walk...
+        let moved = 0x7FF6_1000_0000usize;
+        let m = FakeMemory::title_at(moved, true);
+        let Probe::Found(img) = discover(&m, None, false) else { panic!() };
+        assert_eq!((img.base, img.source), (moved, BaseSource::AllocationScan));
+        // ...or directly through the module handle.
+        let Probe::Found(img) = discover(&m, Some(moved), false) else { panic!() };
+        assert_eq!(img.source, BaseSource::ModuleHandle);
+        // A module handle of some other executable is ignored.
+        let Probe::Found(img) = discover(&m, Some(0x7FF7_0000_0000), false) else { panic!() };
+        assert_eq!(img.source, BaseSource::AllocationScan);
+    }
+
+    #[test]
+    fn wiped_headers_are_found_by_the_code_anchors_only() {
+        let base = 0x2_3450_0000usize;
+        let m = FakeMemory::title_at(base, false);
+        assert_eq!(discover(&m, None, false), Probe::NotFound);
+        let Probe::Found(img) = discover(&m, None, true) else { panic!() };
+        assert_eq!((img.base, img.source, img.pe), (base, BaseSource::AnchorScan, None));
+        // One anchor alone is not enough.
+        let mut half = FakeMemory::title_at(base, false);
+        half.map(base + title::ANCHOR_WEATHER.rva, &[0u8; 8]);
+        assert_eq!(discover(&half, None, true), Probe::NotFound);
+    }
+
+    #[test]
+    fn header_without_matching_code_keeps_waiting() {
+        let mut m = FakeMemory::title_at(title::PREFERRED_BASE, true);
+        m.map(title::PREFERRED_BASE + title::ANCHOR_SCR_BODY.rva, &[0u8; 34]);
+        assert_eq!(discover(&m, None, true), Probe::HeaderOnly(title::PREFERRED_BASE));
+    }
+
+    #[test]
+    fn build_check_reports_every_site_and_foreign_hooks() {
+        let base = title::PREFERRED_BASE;
+        let m = FakeMemory::title_at(base, true);
+        let Probe::Found(img) = discover(&m, None, false) else { panic!() };
+        let check = verify_build(&m, img);
+        assert!(check.verified(), "{:?}", check.problems());
+        assert_eq!(check.sites.len(), 8);
+        assert!(check.problems().is_empty());
+
+        // Another tool detoured the camera commit with `jmp rel32`.
+        let mut hooked = FakeMemory::title_at(base, true);
+        let at = base + title::COMMIT_RENDERED_FRAME.rva;
+        hooked.map(at, &[0xE9, 0x00, 0x10, 0x00, 0x00]);
+        let check = verify_build(&hooked, img);
+        assert!(!check.verified());
+        assert_eq!(
+            check.sites[0].state,
+            SiteState::Hooked(Collision::JmpRel32 { target: at + 5 + 0x1000 })
+        );
+        assert!(check.problems()[0].contains("hooked by another tool (jmp rel32"), "{:?}", check.problems());
+
+        // A different build: plain mismatch.
+        let mut other = FakeMemory::title_at(base, true);
+        other.map(base + title::PED_TELEPORT.rva, &[0x48, 0x89, 0x5C, 0x24, 0x08]);
+        let check = verify_build(&other, img);
+        assert_eq!(check.sites[3].state, SiteState::Mismatch);
+        assert_eq!(check.site_list()[3], ("CPed::Teleport".to_owned(), "bytes differ".to_owned()));
+
+        // Read-only .data (e.g. a dump mapped for analysis) is refused.
+        let mut ro = FakeMemory::title_at(base, true);
+        for r in &mut ro.regions {
+            r.writable = false;
+        }
+        assert!(!verify_build(&ro, img).verified());
+    }
+
+    #[test]
+    fn patient_polling_waits_for_late_code_and_times_out_cleanly() {
+        // The code appears on the fifth pass.
+        let ready = FakeMemory::title_at(title::PREFERRED_BASE, true);
+        let mut late = FakeMemory::title_at(title::PREFERRED_BASE, true);
+        late.map(title::PREFERRED_BASE + title::ANCHOR_SCR_BODY.rva, &[0u8; 34]);
+        let clock = Cell::new(0.0f64);
+        let passes = Cell::new(0u32);
+        let memory = std::cell::RefCell::new(late);
+        struct Swap<'a>(&'a std::cell::RefCell<FakeMemory>);
+        impl Memory for Swap<'_> {
+            fn read(&self, a: usize, b: &mut [u8]) -> bool {
+                self.0.borrow().read(a, b)
+            }
+            fn regions(&self) -> Vec<Region> {
+                self.0.borrow().regions()
+            }
+            fn writable(&self, a: usize, l: usize) -> bool {
+                self.0.borrow().writable(a, l)
+            }
+        }
+        let mut statuses = Vec::new();
+        let img = wait_for_image(
+            &Swap(&memory),
+            || None,
+            900.0,
+            || false,
+            || clock.get(),
+            |d| {
+                clock.set(clock.get() + d.as_secs_f64());
+                passes.set(passes.get() + 1);
+                if passes.get() == 4 {
+                    *memory.borrow_mut() = FakeMemory::title_at(title::PREFERRED_BASE, true);
+                }
+            },
+            |s| statuses.push(s.to_owned()),
+        )
+        .unwrap();
+        assert_eq!(img.source, BaseSource::Preferred);
+        assert_eq!(passes.get(), 4);
+        assert_eq!(statuses.len(), 1, "status is logged once per change: {statuses:?}");
+        assert!(statuses[0].contains("code not ready"));
+        // Backoff: 0.25 + 0.375 + 0.5625 + 0.84375 s.
+        assert!((clock.get() - 2.03125).abs() < 1e-9);
+        drop(ready);
+
+        // Nothing there: a clear error after `wait_s`, with backoff capped at 2 s.
+        let empty = FakeMemory::default();
+        let clock = Cell::new(0.0f64);
+        let sleeps = Cell::new(0u32);
+        let err = wait_for_image(
+            &empty,
+            || None,
+            30.0,
+            || false,
+            || clock.get(),
+            |d| {
+                assert!(d.as_secs_f64() <= 2.0);
+                clock.set(clock.get() + d.as_secs_f64());
+                sleeps.set(sleeps.get() + 1);
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(err.contains("not found in memory within 30 s"), "{err}");
+        assert!(sleeps.get() > 10);
+        // A stop request ends the wait at once.
+        let err = wait_for_image(&empty, || None, 0.0, || true, || 0.0, |_| {}, |_| {}).unwrap_err();
+        assert!(err.contains("stopped"));
+    }
+
+    #[test]
+    fn real_process_scan_finds_a_synthetic_title_in_reserved_memory() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
+            VirtualAlloc, VirtualFree, VirtualProtect,
+        };
+        // Reserve the full SizeOfImage and commit only the pages that hold
+        // the header, the code sites and the .data globals.
+        let size = title::PE_SIZE_OF_IMAGE as usize;
+        // SAFETY: plain reservation, released at the end of the test.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), size, MEM_RESERVE, PAGE_NOACCESS) } as usize;
+        assert_ne!(base, 0);
+        let commit = |addr: usize, len: usize| {
+            let start = addr & !(PAGE - 1);
+            let end = (addr + len + PAGE - 1) & !(PAGE - 1);
+            // SAFETY: inside our own reservation.
+            let p = unsafe { VirtualAlloc(start as _, end - start, MEM_COMMIT, PAGE_READWRITE) };
+            assert!(!p.is_null());
+        };
+        let write = |addr: usize, bytes: &[u8]| {
+            commit(addr, bytes.len());
+            // SAFETY: committed read-write above.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len()) };
+        };
+        write(base, &synthetic_header());
+        for s in all_sites().chain(title::ANCHORS) {
+            write(base + s.rva, s.bytes);
+        }
+        for (rva, width) in title::DATA_GLOBALS {
+            commit(base + rva, width);
+        }
+        let protect = |addr: usize, len: usize, prot| {
+            let mut old = 0;
+            // SAFETY: committed pages of our reservation.
+            assert_ne!(unsafe { VirtualProtect(addr as _, len, prot, &mut old) }, 0);
+        };
+        protect(base, PAGE, PAGE_READONLY);
+        for s in all_sites().chain(title::ANCHORS) {
+            let start = (base + s.rva) & !(PAGE - 1);
+            let end = (base + s.rva + s.bytes.len() + PAGE - 1) & !(PAGE - 1);
+            protect(start, end - start, PAGE_EXECUTE_READ);
+        }
+        let found = discover(&Process, None, false);
+        let anchors = discover(&Process, None, true);
+        // SAFETY: release our own reservation.
+        let freed = unsafe { VirtualFree(base as _, 0, MEM_RELEASE) };
+        assert_ne!(freed, 0);
+        let Probe::Found(img) = found else { panic!("{found:?}") };
+        assert_eq!((img.base, img.source), (base, BaseSource::AllocationScan));
+        assert!(matches!(anchors, Probe::Found(i) if i.base == base));
+    }
+}

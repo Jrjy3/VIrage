@@ -1,0 +1,390 @@
+# BenchFlight self-audit
+
+Scope: the whole workspace (`crates/model`, `crates/asi`; `crates/gui` is not
+implemented yet) as of 2026-12-13, before the first commit. The game was not
+started for any of this; every result below comes from offline tests, the
+release build and read-only Ghidra work.
+
+## Method
+
+1. **Independent review.** A reviewer with a fresh context read the `.asi`
+   crate and reported 14 findings. Each one was checked against the code
+   before it was accepted.
+2. **Own review** of the changes that followed. It found eight more issues
+   (#15–#22). Three of them showed up only because a test hung or failed.
+3. **Build gates:**
+   - `cargo test --workspace` (143 tests: 74 in `asi`, 69 in `model`);
+   - `cargo clippy --workspace --all-targets -- -D warnings` (zero
+     findings, with `undocumented_unsafe_blocks` on);
+   - the release package checks of `tools/package.ps1`.
+4. **Hardware test, run by hand.** The ignored test
+   `presents::dxgi_events_count_the_presents_of_this_process` uses BenchFlight's
+   own test window on a real GPU, not the game. Result: 120 of 120 presents
+   counted, 0 events lost, and 2× frame generation detected as ×2.
+5. **Ghidra re-read.** The PE identity and every code site were read again,
+   read-only (`docs/ARCHITECTURE.md`, section 12).
+
+Severity:
+
+- **major**: wrong results, a stuck player, a privacy breach, or a mod that
+  does not work;
+- **minor**: diagnostics, robustness, documentation or tests.
+
+## Findings
+
+| # | Severity | Area | Finding | Status |
+|---|---|---|---|---|
+| 1 | major | player restore | the restore was tried once | fixed |
+| 2 | major | series | a hook fault did not stop the series | fixed |
+| 3 | minor | series | a cancel press could be lost | fixed |
+| 4 | minor | watchdog | the watchdog invalidated finished measurements | fixed |
+| 5 | major | locks | the worker polled the engine lock | fixed |
+| 6 | major | environment | DoF and wetness were not restored exactly | fixed |
+| 7 | minor | docs | the INI documented wrong exit codes | fixed |
+| 8 | minor | harness | a setup failure could quit an interactive session; hooks stayed live | fixed |
+| 9 | minor | files | atomic writes were not durable | fixed |
+| 10 | minor | hooks | check and write of the entry were not atomic | fixed |
+| 11 | minor | loading | a failed module pin was ignored | fixed |
+| 12 | minor | diagnostics | panics and hook activity were invisible | fixed |
+| 13 | minor | timing | the previous run's frame time leaked into the next warm-up | fixed |
+| 14 | minor | resources | a DXGI module reference was missing; samplers started late | fixed |
+| 15 | major | hooks | `CONTEXT` was only 8-byte aligned | fixed |
+| 16 | minor | hooks | two concurrent patchers could suspend each other | fixed |
+| 17 | major | privacy | an absolute route path went into every report | fixed |
+| 18 | minor | privacy | the TXT summary used unredacted notes | fixed |
+| 19 | major | privacy | the release DLL contained the builder's profile path | fixed |
+| 20 | minor | tests | the process-memory test was flaky | fixed |
+| 21 | minor | build | code above the declared MSRV | fixed |
+| 22 | minor | diagnostics | unreadable thread state was reported as "busy" | fixed |
+
+### 1. Player restore was tried once (major)
+
+**Problem.** A player who sits in a vehicle at the end of a run cannot be
+teleported. The restore gave up after one attempt and left the player
+without collision.
+
+**Fix.**
+
+- The restore is retried for up to 90 script ticks.
+- Collision that cannot be switched back on stays owed and is repaired as
+  soon as the player is on foot. Repair attempts are logged.
+- While the debt is open, no new run binds the player. The run is
+  `INVALID (restore_failed)`.
+
+**Proof.**
+
+- `player::a_seated_player_is_retried_then_its_collision_is_owed_until_it_is_on_foot`
+- `script::a_player_seated_at_the_restore_gets_its_collision_back_later_and_blocks_new_binds`
+
+The reference implementation this logic was ported from has the same
+one-shot restore. That code is a read-only reference and was not changed.
+
+### 2. Hook faults did not stop a series (major)
+
+**Problem.** A panic inside a hook callback disabled that hook, but the
+series went on with runs that could not succeed.
+
+**Fix.**
+
+- `worker::runtime_fault` is checked before every run.
+- `internal_error` and `previous_run_not_restored` abort the series.
+- Skipped runs are written as invalid documents.
+
+**Proof.** `runtime::hook_callbacks_drive_a_whole_run_through_the_runtime`
+(last part). A fault injected into the camera hook (test builds only):
+
+- is caught;
+- ends the run as `internal_error`;
+- keeps the hook off;
+- still lets the script hook restore;
+- makes `runtime_fault` report it.
+
+Also: `worker::skipped_runs_are_written_as_invalid_documents`.
+
+### 3. Cancel could be lost (minor)
+
+**Problem.** A hotkey press during a wait loop could be consumed without
+stopping the series.
+
+**Fix.** The cancel flag is sticky for the whole series and is checked
+again after the files are written.
+
+**Proof.** Code review only (`worker::run_series`, `worker::fly`). The hotkey
+needs a desktop window.
+
+### 4. Watchdog invalidated finished measurements (minor)
+
+**Problem.** If the title stopped committing frames during the camera
+release (for example, a minimized window), the watchdog marked a complete
+measurement invalid.
+
+**Fix.** `force_finish` invalidates only during warm-up and measuring. Its
+note says "run ended early during <phase>".
+
+**Proof.**
+
+- `engine::the_watchdog_keeps_a_complete_measurement_valid`
+- `engine::watchdog_finish_keeps_the_restore_ordered_until_the_script_returns`
+
+### 5. The worker polled the engine lock (major)
+
+**Problem.** The render thread takes the engine lock once per frame. A
+worker that was preempted while holding it could stall a frame inside the
+hook.
+
+**Fix.**
+
+- Every engine caller refreshes a status copy while it holds the lock. Title
+  threads use `try_lock` and never wait.
+- The worker reads only the copy.
+- The worker takes the engine lock only for start (with a plan built
+  beforehand), cancel, the watchdog and taking the result.
+- The samplers run on their own below-normal-priority thread and also read
+  only the copy.
+
+**Proof.** `runtime::hook_callbacks_drive_a_whole_run_through_the_runtime`.
+While the test holds the status copy, ten more frames run through the real
+callbacks without waiting. The engine advances, the copy stays behind, and
+it catches up with the next frame.
+
+### 6. Environment restore was not exact (major)
+
+**Problems.**
+
+- A depth-of-field manager that the title replaced during the run got the
+  first manager's original mode.
+- Drying the world (weather lock with `dry = 1`) was never undone.
+
+**Fix.**
+
+- Every changed manager is recorded with its own original mode.
+- The two wetness accumulators are saved and written back. They are only
+  touched if the run dried the world.
+- The accumulators were verified in Ghidra: zeroed by `SET_WEATHER_TYPE` at
+  `0x143E9514E`, stepped by `FUN_140D74BF0` / `FUN_140D74D60`.
+
+**Proof.**
+
+- `envlock::dof_managers_created_or_replaced_during_the_run_get_their_own_mode_back`
+- `envlock::wetness_is_only_touched_when_the_run_dried_the_world`
+
+### 7. INI documented wrong exit codes (minor)
+
+**Problem.** The INI said `3 = player/world restore failed`. The code uses 3
+for "setup failed", and a failed restore is an invalid run (2).
+
+**Fix.** The INI text was corrected.
+
+**Proof.** `worker::the_shipped_ini_documents_the_exit_codes_in_use` compares
+the INI text with the exit-code constants.
+
+### 8. A setup failure could quit an interactive session; hooks stayed live (minor)
+
+**Fix.**
+
+- The process exits on a setup failure only in harness mode
+  (`auto_start && exit_after_run`).
+- A setup failure after the hooks were installed sets `disabled`. Both
+  callbacks then return at once.
+
+**Proof.** `runtime::hook_callbacks_drive_a_whole_run_through_the_runtime`
+(disabled callbacks do nothing).
+
+### 9. Atomic writes were not durable (minor)
+
+**Fix.** The temp file is synced before the rename and removed if the rename
+fails.
+
+**Proof.** `worker::atomic_writes_replace_and_hashes_stream`: a rename onto a
+folder fails and leaves no temp file.
+
+### 10. Check and write of a hook entry were not atomic (minor)
+
+**Problem.** Another tool could patch the entry between BenchFlight's byte
+comparison and its write.
+
+**Fix.** `patch_code` compares the entry again while every other thread is
+suspended. A changed entry gives `HookError::Changed`, and nothing is
+written.
+
+**Proof.** `hook::the_entry_is_compared_again_while_the_threads_are_stopped`
+
+### 11. A failed module pin was ignored (minor)
+
+**Fix.** `DllMain` records the result. Setup refuses to install hooks into a
+module that could be unloaded: a thunk would jump into freed code.
+
+**Proof.** Code review (`lib::pin_module`, `worker::setup`). The loader
+behaviour itself cannot be provoked in a test.
+
+### 12. Panics and hook activity were invisible (minor)
+
+**Problem.** A game process has no stderr.
+
+**Fix.**
+
+- A panic hook writes the message and `file:line` (file name only) into
+  the log, without blocking.
+- The hook call counters are logged at every run start.
+
+**Proof.** `log::panics_are_logged_with_message_and_file_name_only`
+
+### 13. Previous run's frame time leaked into the next warm-up (minor)
+
+**Fix.** `start()` no longer carries the last frame stamp over. The first
+warm-up frame is only the time origin.
+
+**Proof.** `engine::a_long_gap_without_frames_before_the_start_is_not_warm_up_time`
+
+### 14. DXGI module reference and sampler start order (minor)
+
+**Fix.**
+
+- Adapter objects hold their own reference on `dxgi.dll`
+  (`GetModuleHandleExW` + `FreeLibrary` on drop).
+- The telemetry, background and ETW samplers are created before the run
+  starts, so their one-time setup cost never lands in the warm-up or the
+  measurement.
+
+**Proof.**
+
+- `sysinfo::this_machine_reports_real_values`
+- `telemetry::sampler_follows_the_half_second_grid`
+- code review of `worker::fly`
+
+### 15. `CONTEXT` was only 8-byte aligned (major, found by a failing test)
+
+**Problem.**
+
+- `GetThreadContext` needs a 16-byte aligned `CONTEXT`. `windows-sys`
+  declares the struct `repr(C)` only, so its alignment is 8.
+- The old code worked because the stack slot happened to be aligned. A
+  change of the stack frame made every hook installation fail with "busy".
+  A release build with a different layout could have done the same.
+- It failed safe: no hook, BenchFlight inactive.
+
+**Fix.** A `Context16` wrapper with `repr(C, align(16))`, used for
+`GetThreadContext` and `RtlCaptureContext`.
+
+**Proof.**
+
+- `hook::thread_contexts_are_16_byte_aligned`
+- every hook test in debug and release builds
+
+### 16. Concurrent patchers could suspend each other (minor, found by a hanging test run)
+
+**Problem.** Two threads in `patch_code` at the same moment each suspend
+the other, and both stop for good. The mod installs its hooks from one
+thread; parallel tests do not. The hung test process was ended.
+
+**Fix.** A process-wide lock, taken before any thread is suspended.
+
+**Proof.** All hook tests pass in parallel, repeatedly. Another tool that
+suspends threads at the same instant is outside BenchFlight's control; this
+is inherent to every detour library.
+
+### 17. Absolute route path in every report (major, privacy)
+
+**Problem.** A shipped route missing on disk produced a note with the
+absolute path. That note went into every run document. A game folder under
+`C:\Users\<name>` would have published the account name.
+
+**Fix.**
+
+- The note now names the file only.
+- Independent of the source, every run and series document is redacted
+  before hashing (`model::privacy`).
+- The verifier fails a document that still contains a profile path.
+
+**Proof.**
+
+- `privacy::*`
+- `verify::profile_paths_are_redacted_by_the_writer_and_rejected_when_added`
+- `verify::series_summary_verification`
+- `worker::simulated_series_writes_files_that_pass_the_verifier`, which
+  writes under the user's temp folder and checks that no file names that
+  path or the account
+
+### 18. TXT summary used unredacted notes (minor, privacy)
+
+**Fix.** The TXT goes through the same redaction.
+
+**Proof.** `verify::profile_paths_are_redacted_by_the_writer_and_rejected_when_added`
+
+### 19. Release DLL contained the builder's profile path (major, privacy)
+
+**Problem.**
+
+- Panic locations of crates from the Cargo registry are compiled in with
+  absolute paths, here `C:\Users\<account>\.cargo\registry\...`.
+- `trim-paths` is not stable in Cargo 1.98.1.
+
+**Fix.**
+
+- `tools/package.ps1` builds the release with `--remap-path-prefix` for the
+  Cargo home and the repository.
+- It scans every binary for the profile path, the Cargo home, the
+  repository path and the account name, as ASCII and UTF-16, and stops on
+  any hit.
+
+**Proof.** The old build has 3 hits and the packaged build 0. The script's
+scan flags the old DLL and passes the new one.
+
+### 20. Process-memory test was flaky (minor)
+
+**Problem.** Other test threads allocate and free at the same time.
+
+**Fix.** Up to five tries with a 128 MiB allocation.
+
+### 21. Code above the declared MSRV (minor)
+
+**Problem.** `PanicHookInfo::payload_as_str` needs Rust 1.91; the MSRV is
+1.88.
+
+**Fix.** The payload is downcast instead. Clippy's `incompatible_msrv` lint
+reports any new case.
+
+### 22. Unreadable thread state was reported as "busy" (minor)
+
+**Fix.** A separate error, `ThreadState`: "could not read the registers of
+a stopped thread".
+
+## Checklist
+
+| Item | Result |
+|---|---|
+| `DllMain` and the loader lock | `DllMain` only calls `DisableThreadLibraryCalls`, pins the module and creates the worker thread, which starts after the loader lock is released. No file I/O, no waiting, no `LoadLibrary`. `InitializeASI` shares the one start (`lib::dllmain_and_initialize_asi_start_one_worker`). |
+| Races | Lock discipline in `runtime.rs`, see `docs/ARCHITECTURE.md` section 7. Title threads never wait for the worker (#5). The script side runs under `try_lock`. Hook installation happens with every other thread suspended (#10, #16). |
+| `unsafe` and SEH | Every `unsafe` block carries a `SAFETY` comment (clippy gate). Title heap objects are read and written through `ReadProcessMemory` / `WriteProcessMemory`, so a stale pointer fails instead of faulting. `.data` globals are accessed directly only after the build check. Thunks have unwind data (`hook::thunk_layout_and_unwind_data`). Callbacks catch panics (#2). |
+| Hook collisions | Foreign patches are classified and never chained (`hook::foreign_or_different_code_is_refused_untouched`, `image::build_check_reports_every_site_and_foreign_hooks`). Entries are re-checked inside the write window (#10). |
+| Leaks over repeated runs | Hooks are installed once per process. Per-run objects (plan, frames, ETW session, PDH query, DXGI adapter, sampler threads) are owned values, dropped after the run and outside the engine lock. The previous plan is handed out by `start` and freed by the worker. |
+| Missing INI or route | A missing INI gives the defaults and a note. A missing shipped route flies the identical built-in copy, with a note that names the file only. A missing custom route, a broken route or an oversized route stops setup with the reason (`worker::missing_ini_and_missing_shipped_route_fall_back_with_notes`). |
+| Unicode paths | Module, INI, log and result paths are wide-character paths throughout (`worker::paths_follow_the_module_name_including_unicode_folders`, with `Größe 端末`). |
+| Warnings | `cargo build`, `cargo test` and `cargo clippy -D warnings` produce no warnings. The localized linker message of a German Visual Studio is avoided with `/NOIMPLIB /NOEXP` (`crates/asi/build.rs`) instead of silencing the lint. |
+| Privacy | No API that returns process, module, window or user names is called (`privacy::no_source_reads_foreign_process_window_or_user_names`). Documents and logs are redacted (#17, #18). Release binaries are scanned (#19). |
+| Static CRT and imports | `tools/package.ps1` reads the PE import table. Imports: `kernel32`, `user32`, `advapi32`, `ntdll`, `pdh`, `api-ms-win-core-synch-l1-2-0`. No C runtime DLL, no graphics DLL. Exports exactly `DllMain` and `InitializeASI`. |
+
+## Known limits
+
+- **No live test yet.** The mod has never run inside the title: the
+  developer does not start the game. The first live run is done by
+  testers. Everything title-specific rests on the Ghidra verification and
+  the simulated title of the tests.
+- **MSRV.** 1.88 is declared and linted, but the workspace has only been
+  built with Rust 1.98.1. A CI job with 1.88 is open.
+- **ETW rights and cost.** The frame-generation check needs an
+  administrator or a member of "Performance Log Users". Without that it
+  reports `unavailable`, and a run cannot earn the validated seal (roadmap
+  F6). The real-time session and its consumer thread cost some CPU during
+  the run. That cost has not been measured inside the title yet. The
+  background sampler records its own cost per sample (`cost_ms`).
+- **Collision with other tools.** A tool that patches the same entries
+  after BenchFlight, or that suspends threads at the same instant as
+  BenchFlight's installer, is outside BenchFlight's control. It is detected
+  where possible (#10, the build check) but cannot be prevented.
+- **Not implemented yet**, see `docs/ROADMAP.md`:
+  - the runner GUI;
+  - the overlay;
+  - the settings reader, presets, seal and proof snapshots (F6);
+  - the series and HTML parts of the background load (F7);
+  - weather and time-of-day extensions (F8).

@@ -1,0 +1,27 @@
+[package]
+name = "benchflight-gui"
+description = "BenchFlight Runner: companion GUI to install BenchFlight.asi into port mods folders, run series / A/B comparisons and browse results"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "BenchFlightRunner"
+path = "src/main.rs"
+
+[dependencies]
+benchflight-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow"] }
+rfd = { version = "=0.15.4", default-features = false }
+
+[dependencies.windows-sys]
+workspace = true
+features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_Shell"]
+
+[lints]
+workspace = true
