@@ -233,7 +233,9 @@ three more variables, which exist only in the environment:
 | `BENCHFLIGHT_SERIES_RUNS` | the measured runs of the whole series (1 to 100) |
 
 A value that is out of range is ignored with a warning in the log and in
-the run's notes.
+the run's notes. A process that flies only the prewarm run gets
+`BENCHFLIGHT_SERIES_DIR` and `BENCHFLIGHT_SERIES_RUNS` as well: every
+document of a series names the same planned run count.
 
 **The story introduction.** After a fresh start the game runs its story
 introduction: the script `story000` and a second script beside it (name
@@ -369,6 +371,15 @@ BenchFlightRunner check-ini <BenchFlight.ini>
   on a whole result folder including its series summary. `--official`
   names the `mod_sha256` of an official release build (repeatable);
   without it, the mod's hash is shown for a manual comparison.
+  A folder is also checked as one series, before and without its summary:
+  every file holds the run its name says (`prewarm.json` the prewarm run,
+  `run_NN.json` run NN); no two runs share a report, a CSV, a measurement
+  start or a run number; all runs come from one `series_id`; no run number
+  is missing before the last one or lies beyond the planned count; a
+  complete series has its `series_summary.json`. A copied, renamed,
+  foreign or deleted run file fails the folder. Runs missing at the end
+  of a series are reported as a cancelled or unfinished series (`INFO`),
+  because a cancelled series looks exactly like that.
 - `report` writes one offline `report.html` that compares result folders.
   Each folder is one side, named after the folder, and every run is
   verified first. Every series writes the same page as its own
@@ -389,9 +400,11 @@ BenchFlight v0.1.0 · verified against raw CSV & SHA-256    github.com/fixafail/
 ```
 
 The words "verified against raw CSV & SHA-256" appear only when every run
-file of the page passed the verifier. Otherwise the line says how many did
-not, for example `NOT verified: 1 of 4 run files failed the check against
-raw CSV & SHA-256`.
+file of the page passed the verifier and every folder passed the series
+check. Otherwise the line says what did not, for example `NOT verified: 1
+of 4 run files failed the check against raw CSV & SHA-256` or `NOT
+verified: the series check failed for 1 of 2 sides`, and the page's
+warnings name every problem (`SERIES CHECK FAILED: ...`).
 - `check-ini` reads a `BenchFlight.ini` as BenchFlight would and names
   every line it would not accept.
 

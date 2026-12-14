@@ -392,8 +392,28 @@ fn settings_vs_a(runs: &[ReportRun], groups: &[&str], b: usize) -> Value {
     cmp
 }
 
-/// Renders the report. Groups keep the order in which they first appear.
+/// What the folder check found wrong with one side
+/// ([`crate::folder::series_problems`]: unreadable run files, run files
+/// copied, missing, renamed or from another series, the summary check).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SideCheck {
+    /// The side (`ReportRun::group`).
+    pub group: String,
+    /// One line per failed check; empty when the folder is one intact series.
+    pub problems: Vec<String>,
+}
+
+/// Renders the report without folder checks: every side is marked "series
+/// not checked", so the page never claims a verified series.
 pub fn render(runs: &[ReportRun], generated_utc: &str) -> Result<String, String> {
+    render_checked(runs, &[], generated_utc)
+}
+
+/// Renders the report with the folder check of each side. The page names
+/// every problem, and its "verified" line stands only when every side was
+/// checked, has no problem and every run file passed the verifier. Groups
+/// keep the order in which they first appear.
+pub fn render_checked(runs: &[ReportRun], sides: &[SideCheck], generated_utc: &str) -> Result<String, String> {
     if runs.is_empty() {
         return Err("no runs to report".into());
     }
@@ -419,12 +439,18 @@ pub fn render(runs: &[ReportRun], generated_utc: &str) -> Result<String, String>
                 .iter()
                 .filter(|r| r.doc.get("is_warmup_run") != Some(&Value::Bool(true)))
                 .count();
+            // The planned runs as the documents state them (`run.of`), not the
+            // files found: a missing run then shows as missing.
+            let planned = side
+                .iter()
+                .find_map(|r| r.doc.pointer("/run/of").and_then(Value::as_u64))
+                .map_or(measured, |of| usize::try_from(of).unwrap_or(usize::MAX).max(measured));
             let docs: Vec<(String, Value)> = side
                 .iter()
                 .filter(|r| r.verified != Some(false))
                 .map(|r| (r.file.clone(), r.doc.clone()))
                 .collect();
-            let mut sum = series::series_summary(&docs, u32::try_from(measured).unwrap_or(u32::MAX), Vec::new());
+            let mut sum = series::series_summary(&docs, u32::try_from(planned).unwrap_or(u32::MAX), Vec::new());
             let failed: Vec<Value> = side
                 .iter()
                 .filter(|r| r.verified == Some(false))
@@ -442,8 +468,11 @@ pub fn render(runs: &[ReportRun], generated_utc: &str) -> Result<String, String>
         .map(|(i, name)| {
             let own = summaries[i]["comparability"]["settings"].as_str().unwrap_or(settings::UNKNOWN);
             let (side, other) = (letter(i).to_string(), i > 0);
+            let check = sides.iter().find(|s| s.group == *name);
             json!({
                 "name": name,
+                "series_checked": check.is_some(),
+                "problems": check.map_or(&[][..], |c| c.problems.as_slice()),
                 "summary": summaries[i],
                 "compare": if other { series::compare_sides(&summaries[0], &summaries[i], ("A", &side)) } else { Value::Null },
                 "settings": {
@@ -805,7 +834,10 @@ mod tests {
             "const PROJECT_URL = 'github.com/fixafail/BenchFlight';",
             "return head + 'verified against raw CSV & SHA-256';",
             "return head + 'NOT verified: '",
-            "if (n > 0 && failed === 0 && unchecked === 0)",
+            "if (n > 0 && failed === 0 && unchecked === 0 && broken === 0 && unseen === 0)",
+            "return head + 'NOT verified: the series check failed for ' + sides(broken);",
+            "return head + 'not verified: the series folder of ' + sides(unseen) + ' was not checked';",
+            "warn(sideName(g) + ': SERIES CHECK FAILED: ' + x);",
             "rec.replay(new SvgPainter(GRAPHIC",
             "GRAPHIC_REC.rec.replay(new CanvasPainter(",
             "new XMLSerializer().serializeToString(svg)",
@@ -813,9 +845,19 @@ mod tests {
         ] {
             assert!(TEMPLATE.contains(part), "{part}");
         }
-        // The claim follows every run's verdict, which every run carries.
+        // The claim follows every run's verdict, which every run carries,
+        // and every side's folder check.
         let d = data_of(&render(&two_sides(), "2026-12-13T12:00:00Z").unwrap());
         assert!(d["runs"].as_array().unwrap().iter().all(|r| r["verified"] == json!(true)));
+        assert!(d["groups"].as_array().unwrap().iter().all(|g| g["series_checked"] == json!(false)), "render alone checks no folder");
+        let sides = [
+            SideCheck { group: "Legend-1.2".into(), problems: Vec::new() },
+            SideCheck { group: "LarpCity-0.9".into(), problems: vec!["file_names: run_01.json holds run 2".into()] },
+        ];
+        let d = data_of(&render_checked(&two_sides(), &sides, "x").unwrap());
+        let groups = d["groups"].as_array().unwrap();
+        assert_eq!((&groups[0]["series_checked"], &groups[0]["problems"]), (&json!(true), &json!([])));
+        assert_eq!(groups[1]["problems"], json!(["file_names: run_01.json holds run 2"]));
     }
 
     #[test]

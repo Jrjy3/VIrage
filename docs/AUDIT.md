@@ -789,6 +789,97 @@ sites do not match, the setup log line says the same. Test:
 `script::every_run_during_the_story_introduction_gets_one_note`, which also
 covers a camera flight and a run without the introduction.
 
+### 96 and later. Six independent audits after the live retest
+
+After the live retest (#95), six reviewers with fresh contexts audited
+commit `cf3a804`, each in its own read-only copy. Each finding needed
+evidence: a failing test, a tampered folder that passes, or the line of
+code. The audits covered:
+
+- **V**, the verifier and the runner (CR-1, MJ-1 to MJ-4, MN-1 to MN-9);
+- **R**, the report page (M1 to M5, m1 to m15);
+- **L**, the binary, privacy and the legal side (F1 to F8, I1 to I3);
+- **S**, the statistics (F-M1, F-m1 to F-m5);
+- **D**, the documentation against the features (M1 to M3, m1 to m12);
+- **A**, the core of the `.asi` (AC-1 to AC-10).
+
+Every finding is checked against the code before it is fixed. Entries
+follow as the fixes land. Audit V's tampered folders are verified again
+with the runner of each fix.
+
+### 96. The run files of a folder were not checked as one series (critical, V CR-1, V MN-1, R M1)
+
+The verifier checked each run document on its own and the summary against
+the run documents. A summary rebuilt from tampered files agrees with them,
+and a deleted summary was not checked at all. So a folder whose worst runs
+were replaced by copies of its best run passed `verify`, and `report`
+called the page "verified against raw CSV & SHA-256".
+
+**Fix:** `verify::verify_membership` checks the run files as one series,
+with or without a summary: file names against the documents, no report,
+CSV (with frames), measurement start or run number twice, one series ID,
+no gap in the run numbers and none beyond `run.of`, the same `run.of` in
+every document, the summary of a complete series, and the prewarm
+reference of every run (before, it was checked only next to a summary: V
+MN-1). `BenchFlightRunner verify` runs it on every folder, and `report`
+and the series' own `report.html` show each failure as `SERIES CHECK
+FAILED` and claim "verified" only when every series check passed. Runs
+missing at the end stay an `INFO`, because a cancelled series looks the
+same (see Known limits).
+
+Tests: `verify::copied_missing_renamed_and_foreign_run_files_break_the_series`,
+`gui::tests::a_copied_run_fails_the_folder_and_the_page_names_it`,
+`html::the_comparison_graphic_and_the_footer_carry_the_verification_line`,
+`worker::simulated_series_writes_files_that_pass_the_verifier` (an honest
+series still passes).
+
+Audit V's folders, with `--official` set to the release hash (exit code of
+`verify`, 0 = all passed):
+
+| Case | Before | Now | Failing check |
+|---|---|---|---|
+| C01: run 1 and run 3 replaced by copies of run 2, summary rebuilt | 0 | 1 | `file_names`, `no_duplicates`, `run_numbers` |
+| C01b: the same, summary deleted | 0 | 1 | the same |
+| C05: run 2 from another series, summary rebuilt | 0 | 1 | `one_series` |
+| C06b: run 2 and the summary deleted | 0 | 1 | `run_numbers` ("run(s) 2 missing before run 3") |
+| C07: prewarm run and run 1 swapped, summary rebuilt | 0 | 1 | `file_names` |
+| C09b: prewarm run and summary deleted | 0 | 1 | `summary_present`, `prewarm_reference` (3 runs) |
+| S01: run 1 alone, sealed `VALIDATED` | 0 | 1 | `prewarm_reference` |
+| T33: summary deleted | 0 | 1 | `summary_present` |
+| C06: run 3 deleted, summary rebuilt | 0 | 0 | `INFO` "2 of 3 planned measured run(s) present: a cancelled or unfinished series" |
+
+The four real folders of the live runs still pass; the oldest one
+(`20261213-143325Z`, a pre-release format) fails as before.
+
+### 97. One unreadable argument hid every other result (minor, V MN-9, R m13)
+
+`verify <good folder> missing.json` printed only a usage error. An
+unreadable file is now a failed `readable` check next to the results of
+every other argument. `report .` named the side `.`; the folder is now
+resolved first, so the side carries its folder name. Tests:
+`gui::tests::*` (the verify test expects `[FAIL] readable`).
+
+### 98. A new definition failed every older document (minor, found while fixing #96)
+
+The overlay record (#99) added a member and its text to `definitions`.
+The verifier compared the stored texts with its own list, so every
+document written before failed `constants: definitions differ`. Now every
+stored text must equal the verifier's text, and a text may be missing only
+when its member is missing from the document too. Test:
+`verify::a_document_without_a_later_member_keeps_its_definitions_valid`;
+the live folders pass again.
+
+### 99. A failed setup gave no answer to the hotkey (major, D M3)
+
+When setup failed (no matching game build, a broken route), BenchFlight
+went silent: the hotkey did nothing, and the reason was only in the log.
+Now the overlay shows the failure, and the hotkey answers with the failure
+sound, a log line and the panel. While BenchFlight is still looking for
+the game build, a press says so. Done with the overlay (stage C, commit
+`5211600`): `worker::inactive_loop`, `worker::sleep_answering`,
+`overlay::tests::every_stage_says_what_happens_and_what_comes_next`. A
+live check in the game is open.
+
 ## Checklist
 
 | Item | Result |
@@ -804,7 +895,7 @@ covers a camera flight and a run without the introduction.
 | Privacy | No source file of any crate calls an API that returns process, module, window, user or computer names or the user's folders (`privacy::no_source_reads_foreign_process_window_or_user_names`, #82). Every absolute path in documents and logs keeps only its last part, and the verifier fails a document with one (#17, #18, #64). Release binaries are scanned byte for byte (#19, #83). Every file of a series, `report.html` included, is scanned for the profile path and the account (`worker::simulated_series_writes_files_that_pass_the_verifier`, #25). |
 | Settings reader | It only reads, through `ReadProcessMemory`: no title call, no write, the settings file is never touched. It runs only when its twelve code sites, the two manager vtable slots and the six globals match. Otherwise only the reader goes off, never the benchmark (`image::a_settings_mismatch_switches_off_only_the_settings_reader`). Pointers and both vtables are checked on every read (`settings::refuses_anything_but_this_builds_settings_manager`). A copy counts only when two reads in a row agree (`settings::a_change_during_the_copy_is_read_again`). The reader is tested on the memory of the test process (`settings::reads_real_memory_of_this_process`). The worker reads exactly at the start and at the end of the measurement (`worker::settings_are_read_at_the_edges_of_the_measurement`). |
 | Comparison graphic and verification line | Requested on 2026-12-13. `html::the_comparison_graphic_and_the_footer_carry_the_verification_line` pins its parts. **Browser check:** three reports of the live series were opened in headless Edge through the DevTools protocol: one side, two sides, and one side with a CSV changed by a single digit. Both download buttons were clicked, and the browser saved both files. Results: no script error. The line is the last of the graphic and ends 28 px from its right edge (x 1172 of 1200, y 729 of 749); on the page it ends at the footer's right edge. In the SVG the line has no stroke, filter or shadow attribute; on the page `text-shadow`, `outline` and `text-decoration` are `none`. The claim is printed on the two honest reports; the changed one reads "NOT verified: 1 of 4 run files failed the check against raw CSV & SHA-256". The SVG file parses as XML in the SVG namespace, holds no script, image or link, and renders on its own like the PNG. |
-| Static CRT and imports | `tools/package.ps1` reads the PE import table. Imports: `kernel32`, `user32`, `advapi32`, `ntdll`, `api-ms-win-core-synch-l1-2-0`. No C runtime DLL, no graphics DLL, no `pdh.dll` (DXGI and PDH come from `System32` at run time, #87). Exports exactly `DllMain` and `InitializeASI`. |
+| Static CRT and imports | `tools/package.ps1` reads the PE import table. Imports: `kernel32`, `user32`, `gdi32` (the overlay's text, since #99), `advapi32`, `ntdll`, `api-ms-win-core-synch-l1-2-0`. No C runtime DLL, no graphics DLL, no `pdh.dll` (DXGI and PDH come from `System32` at run time, #87). Exports exactly `DllMain` and `InitializeASI`. |
 
 ## Known limits
 
@@ -859,10 +950,15 @@ covers a camera flight and a run without the introduction.
   it never triggered in the reference's logs. The seven start-up sites were
   verified with `objdump` because the Ghidra server was offline; a Ghidra
   re-read is open.
+- **A deleted last run.** A series whose last runs were deleted and whose
+  summary was rebuilt looks like a cancelled series: the verifier names it
+  (`INFO`, "2 of 3 planned measured run(s) present") but cannot tell the
+  two apart (#96).
+- **The overlay** is done in code and tested off screen; a live check in
+  the game and an A/B of `on` against `between_runs` are open.
 - **Not implemented yet**, see `docs/ROADMAP.md`:
   - the graphical runner (the command-line runner is done);
-  - the overlay;
-  - the proof snapshots and the runner and overlay parts of F6;
-  - the overlay and runner parts of the background load (F7);
+  - the proof snapshots and the runner part of F6;
+  - the runner part of the background load (F7);
   - weather and time-of-day extensions (F8);
   - the port's upscaler in the record (F9).

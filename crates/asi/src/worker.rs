@@ -486,7 +486,15 @@ pub fn write_report(dir: &Path, docs: &[(String, Value)], group: &str, route_fil
         };
         runs.push(html::report_run(group, &files)?);
     }
-    let page = html::render(&runs, &now_utc())?;
+    // The folder as one series: the page names any problem and then does
+    // not claim a verified series.
+    let (_, unreadable) = folder_docs(dir);
+    let problems = benchflight_model::folder::series_problems(dir, docs, &unreadable);
+    for p in &problems {
+        warn!("report.html: {p}");
+    }
+    let side = html::SideCheck { group: group.to_owned(), problems };
+    let page = html::render_checked(&runs, &[side], &now_utc())?;
     write_atomic(&dir.join("report.html"), page.as_bytes()).map_err(|e| format!("cannot write report.html: {e}"))?;
     Ok(runs.iter().filter(|r| r.verified == Some(true)).count())
 }
@@ -1754,7 +1762,8 @@ mod tests {
                 frame_generation: FrameGenCheck::measured(frames, 1, frames),
                 settings: reads.record(),
                 first_flight_in_process: kind == RunKind::Prewarm,
-                measurement_start_utc: utc_of_qpc(1_000, 61_000, 1_000, 1_797_154_860_000),
+                // Every run starts its measurement at its own time (100 s apart).
+                measurement_start_utc: utc_of_qpc(1_000, 61_000, 1_000, 1_797_154_860_000 + 100_000 * i as u64),
                 overlay: Some(OverlayRecord { mode: OverlayMode::BetweenRuns, shown_while_measuring: false }),
             };
             if kind != RunKind::Prewarm {
@@ -1785,7 +1794,8 @@ mod tests {
                 serde_json::json!({ "mode": "between_runs", "shown_while_measuring": false }),
                 "run {i}"
             );
-            assert_eq!(doc["run"]["measurement_start_utc"], Value::String("2026-12-13T09:40:00.000Z".into()));
+            let start = ["2026-12-13T09:40:00.000Z", "2026-12-13T09:41:40.000Z", "2026-12-13T09:43:20.000Z"][i];
+            assert_eq!(doc["run"]["measurement_start_utc"], Value::String(start.into()));
             validate_run(&doc).unwrap();
             // Re-read from disk and verify independently.
             let json = std::fs::read_to_string(dir.join(&file)).unwrap();
@@ -1815,7 +1825,9 @@ mod tests {
         let text = std::fs::read_to_string(dir.join("series_summary.json")).unwrap();
         let v = verify::verify_series(&text, &docs);
         assert!(v.passed(), "{}", v.to_text());
-        assert_eq!(v.checks.iter().filter(|c| c.name == "prewarm_reference" && c.ok == Some(true)).count(), 2);
+        let m = verify::verify_membership(&docs, true);
+        assert!(m.passed(), "{}", m.to_text());
+        assert_eq!(m.checks.iter().filter(|c| c.name == "prewarm_reference" && c.ok == Some(true)).count(), 2);
         // The runner's fresh-process mode: a later process in the same
         // folder, without a prewarm run of its own, follows this prewarm run.
         let mut fresh = ctx.config.clone();

@@ -43,6 +43,24 @@ pub fn run_documents(dir: &Path) -> (Vec<(String, Value)>, Vec<String>) {
     (docs, problems)
 }
 
+/// Everything that keeps the run documents of a folder from being one
+/// verified series: the unreadable run files, the membership checks
+/// ([`crate::verify::verify_membership`]) and, when it exists, the summary
+/// check ([`crate::verify::verify_series`]). One line per failed check; an
+/// empty list means the folder holds one intact series.
+pub fn series_problems(dir: &Path, docs: &[(String, Value)], unreadable: &[String]) -> Vec<String> {
+    let mut problems = unreadable.to_vec();
+    let summary = std::fs::read_to_string(dir.join("series_summary.json")).ok();
+    let failed = |v: &crate::verify::Verification| -> Vec<String> {
+        v.failures().iter().map(|c| format!("{}: {}", c.name, c.detail)).collect()
+    };
+    problems.extend(failed(&crate::verify::verify_membership(docs, summary.is_some())));
+    if let Some(s) = summary {
+        problems.extend(failed(&crate::verify::verify_series(&s, docs)).into_iter().map(|p| format!("series_summary.json {p}")));
+    }
+    problems
+}
+
 /// The route file a run document names (`route.file`) when it lies in
 /// `dir`: a plain file name only, never a path out of the folder.
 pub fn route_file_of(dir: &Path, doc: &Value) -> Option<Vec<u8>> {

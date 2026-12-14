@@ -253,7 +253,9 @@ folder), `BENCHFLIGHT_RUN_INDEX` (its first run number) and
 all run files of the folder, so the last one leaves the summary of the
 whole series. A process that flies only the prewarm run
 (`BENCHFLIGHT_RUNS=0` + `BENCHFLIGHT_WARMUP_RUNS=1`) exits by that run's
-validity.
+validity; it gets `BENCHFLIGHT_SERIES_DIR` and `BENCHFLIGHT_SERIES_RUNS`
+too, because every document of a series names the same `run.of` and the
+verifier fails a folder whose documents disagree.
 
 ### Start-up scripts (`startup.rs`)
 
@@ -556,10 +558,33 @@ the hashes do not claim to be a signature.
   - The verifier recomputes the block (`comparability_recomputed`) and
     every other member of the summary from its run documents
     (`summary_recomputed`); `runs_planned` must equal every run's `run.of`.
+- The run files of a folder are checked as one series
+  (`verify::verify_membership`), with or without a summary, because a
+  summary rebuilt from tampered files would agree with them:
+  - `file_names`: `prewarm.json` holds the prewarm run and `run_NN.json`
+    run NN;
+  - `no_duplicates`: no two runs share `report_sha256`,
+    `measurement_start_utc` or a run number, no two runs with frames share
+    `csv_sha256` (skipped runs write identical header-only CSVs), at most
+    one prewarm run;
+  - `one_series`: one `run.series_id`;
+  - `run_numbers`: no gap before the last run, none beyond `run.of`; runs
+    missing at the end are an `INFO` (a cancelled series looks the same);
+  - `summary_present`: a complete series has its summary;
+  - `prewarm_reference`: every `prewarm_ref` names the prewarm document of
+    the folder.
+
+  `folder::series_problems` collects these failures, the failures of the
+  summary check and the unreadable files for the report page.
 - Then `report.html` (`html::render`): every run is read back from disk
   (JSON, CSV, the route file of the folder) and checked by
   `verify::verify_run` first, so the page shows exactly what a reader
-  receives, with the verdict per run. The page is one file: no network,
+  receives, with the verdict per run. Every folder is checked as one series
+  too (`html::render_checked` with one `SideCheck` per side); each problem
+  is a `SERIES CHECK FAILED` warning, and the verification line of the
+  footer and the graphic claims "verified" only when every run and every
+  series check passed. A page rendered without series checks says that the
+  series folder was not checked. The page is one file: no network,
   no external resource (Content-Security-Policy `default-src 'none'`).
   - The run table shows each run's seal, with the settings label as
     tooltip.

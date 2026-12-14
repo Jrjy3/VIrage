@@ -27,6 +27,7 @@ use serde_json::json;
 
 use crate::analysis;
 use crate::background;
+use crate::folder;
 use crate::framegen::FrameGenCheck;
 use crate::report::{self, CSV_HEADER, FrameSample, RouteInfo, canonical_report, sha256_hex, validate_run};
 use crate::route::{ArcSpline, FlightRoute, SHIPPED_ROUTES};
@@ -53,7 +54,7 @@ pub struct Verification {
 }
 
 impl Verification {
-    fn add(&mut self, name: &'static str, ok: bool, detail: impl Into<String>) {
+    pub fn add(&mut self, name: &'static str, ok: bool, detail: impl Into<String>) {
         self.checks.push(Check {
             name,
             ok: Some(ok),
@@ -61,7 +62,7 @@ impl Verification {
         });
     }
 
-    fn info(&mut self, name: &'static str, detail: impl Into<String>) {
+    pub fn info(&mut self, name: &'static str, detail: impl Into<String>) {
         self.checks.push(Check {
             name,
             ok: None,
@@ -751,6 +752,17 @@ fn check_route_members(v: &mut Verification, doc: &Value, r: &FlightRoute, lengt
     );
 }
 
+/// The document carries this version's definitions: every definition in it
+/// has this version's text, and it lacks only the definitions of members it
+/// does not have either (members added later in the same version, such as
+/// `overlay`: an older document has neither).
+fn definitions_match(stored: &Value, want: &Value, doc: &Value) -> bool {
+    let (Some(s), Some(w)) = (stored.as_object(), want.as_object()) else {
+        return false;
+    };
+    s.iter().all(|(k, text)| w.get(k) == Some(text)) && w.keys().all(|k| s.contains_key(k) || doc.get(k).is_none())
+}
+
 /// Members that are the same in every document of one BenchFlight version
 /// (how frames are measured, the definitions, the thresholds): compared
 /// when the document comes from this version.
@@ -763,9 +775,12 @@ fn check_constants(v: &mut Verification, doc: &Value) {
         );
         return;
     }
-    let bad: Vec<&str> = [
+    let mut bad: Vec<&str> = Vec::new();
+    if !definitions_match(&doc["definitions"], &report::definitions_json(), doc) {
+        bad.push("definitions");
+    }
+    bad.extend([
         ("measurement", &doc["measurement"], report::measurement_json()),
-        ("definitions", &doc["definitions"], report::definitions_json()),
         ("cold_cache.spike_ms", &doc["cold_cache"]["spike_ms"], json!(analysis::COMPILE_SPIKE_MS)),
         ("cold_cache.early_window_s", &doc["cold_cache"]["early_window_s"], json!(analysis::EARLY_WINDOW_MS / 1000.0)),
         ("cold_cache.warmup_settle_s", &doc["cold_cache"]["warmup_settle_s"], json!(analysis::WARMUP_SETTLE_MS / 1000.0)),
@@ -776,8 +791,7 @@ fn check_constants(v: &mut Verification, doc: &Value) {
     ]
     .into_iter()
     .filter(|(_, stored, want)| !json_close(stored, want))
-    .map(|(name, _, _)| name)
-    .collect();
+    .map(|(name, _, _)| name));
     v.add(
         "constants",
         bad.is_empty(),
@@ -989,6 +1003,140 @@ pub fn verify_series(summary_json: &str, runs: &[(String, Value)]) -> Verificati
             == Some(report::report_sha256(doc).as_str());
         v.add("run_report_sha256", ok, file.clone());
     }
+    v
+}
+
+/// The checks that bind the run documents of one folder into one series,
+/// whatever its summary says (they run with and without one):
+///
+/// - every file name matches its document (`prewarm.json` holds the
+///   prewarm run, `run_NN.json` run NN);
+/// - no run is there twice (the same report, CSV with frames or
+///   measurement start, or the same run number);
+/// - every run belongs to the same series (`run.series_id`);
+/// - the measured runs are numbered from 1 without a gap and not beyond
+///   `run.of`; fewer than `run.of` is named (a cancelled or unfinished
+///   series) but does not fail;
+/// - `series_summary.json` exists once every planned run is there;
+/// - every prewarm run a measured run names is in the folder, with the
+///   named hash, validity and settings.
+///
+/// A series whose last runs were deleted and whose summary was rebuilt
+/// still looks like a cancelled one; the page and the summary name how
+/// many of the planned runs are there.
+pub fn verify_membership(runs: &[(String, Value)], summary_present: bool) -> Verification {
+    let mut v = Verification::default();
+    let is_prewarm = |d: &Value| d.get("is_warmup_run") == Some(&Value::Bool(true));
+    let index = |d: &Value| d.pointer("/run/index").and_then(Value::as_u64);
+    let text = |d: &Value, ptr: &str| d.pointer(ptr).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+
+    let wrong: Vec<String> = runs
+        .iter()
+        .filter(|(f, d)| {
+            let expected = if is_prewarm(d) { Some(0) } else { index(d).filter(|i| *i > 0) };
+            folder::run_number(f).map(u64::from) != expected
+        })
+        .map(|(f, d)| match (is_prewarm(d), index(d)) {
+            (true, _) => format!("{f} holds the prewarm run"),
+            (false, Some(i)) => format!("{f} holds run {i}"),
+            (false, None) => format!("{f} holds a run without a number"),
+        })
+        .collect();
+    v.add(
+        "file_names",
+        wrong.is_empty(),
+        if wrong.is_empty() { "every file name matches its document".to_owned() } else { wrong.join("; ") },
+    );
+
+    let mut twice: Vec<String> = Vec::new();
+    for (what, ptr) in [
+        ("report", "/integrity/report_sha256"),
+        ("CSV", "/integrity/csv_sha256"),
+        ("measurement start", "/run/measurement_start_utc"),
+    ] {
+        let mut seen: Vec<(String, &str)> = Vec::new();
+        for (f, d) in runs {
+            // Runs without frames (skipped runs) share the CSV of an empty
+            // run: only CSVs with frames must differ.
+            if what == "CSV" && d.get("frames").and_then(Value::as_u64).unwrap_or(0) == 0 {
+                continue;
+            }
+            let Some(value) = text(d, ptr) else { continue };
+            match seen.iter().find(|(x, _)| *x == value) {
+                Some((_, first)) => twice.push(format!("{f} has the same {what} as {first}")),
+                None => seen.push((value, f)),
+            }
+        }
+    }
+    let mut numbers: Vec<(u64, &str)> = Vec::new();
+    for (f, d) in runs.iter().filter(|(_, d)| !is_prewarm(d)) {
+        let Some(i) = index(d) else { continue };
+        match numbers.iter().find(|(n, _)| *n == i) {
+            Some((_, first)) => twice.push(format!("{f} is run {i} like {first}")),
+            None => numbers.push((i, f)),
+        }
+    }
+    if runs.iter().filter(|(_, d)| is_prewarm(d)).count() > 1 {
+        twice.push("more than one prewarm run".to_owned());
+    }
+    v.add(
+        "no_duplicates",
+        twice.is_empty(),
+        if twice.is_empty() { "no run is in the folder twice".to_owned() } else { twice.join("; ") },
+    );
+
+    let mut ids: Vec<String> = runs.iter().map(|(_, d)| text(d, "/run/series_id").unwrap_or_else(|| "(none)".into())).collect();
+    ids.sort();
+    ids.dedup();
+    v.add(
+        "one_series",
+        ids.len() <= 1,
+        if ids.len() <= 1 { ids.first().cloned().unwrap_or_default() } else { format!("the runs come from {} series: {}", ids.len(), ids.join(", ")) },
+    );
+
+    let mut idx: Vec<u64> = numbers.iter().map(|(n, _)| *n).collect();
+    idx.sort_unstable();
+    // Every document of a series names the same planned count, the prewarm
+    // run's included (a fresh-process prewarm gets BENCHFLIGHT_SERIES_RUNS too).
+    let mut ofs: Vec<u64> = runs.iter().filter_map(|(_, d)| d.pointer("/run/of").and_then(Value::as_u64)).collect();
+    ofs.sort_unstable();
+    ofs.dedup();
+    let planned = ofs.last().copied().unwrap_or(0);
+    let last = idx.last().copied().unwrap_or(0);
+    let missing: Vec<String> = (1..=last).filter(|i| !idx.contains(i)).map(|i| i.to_string()).collect();
+    let beyond: Vec<String> = idx.iter().filter(|i| **i > planned).map(u64::to_string).collect();
+    let mut problems = Vec::new();
+    if ofs.len() > 1 {
+        let list: Vec<String> = ofs.iter().map(u64::to_string).collect();
+        problems.push(format!("the run documents disagree on the planned runs (run.of {})", list.join(", ")));
+    }
+    if !missing.is_empty() {
+        problems.push(format!("run(s) {} missing before run {last}", missing.join(", ")));
+    }
+    if !beyond.is_empty() {
+        problems.push(format!("run(s) {} beyond the {planned} planned", beyond.join(", ")));
+    }
+    let present = idx.len() as u64;
+    let complete = planned > 0 && present >= planned;
+    if problems.is_empty() {
+        let detail = format!("{present} of {planned} planned measured run(s) present");
+        if complete {
+            v.add("run_numbers", true, detail);
+        } else {
+            v.info("run_numbers", format!("{detail}: a cancelled or unfinished series"));
+        }
+    } else {
+        v.add("run_numbers", false, problems.join("; "));
+    }
+
+    if !summary_present {
+        if complete {
+            v.add("summary_present", false, format!("series_summary.json is missing although all {planned} planned runs are present"));
+        } else {
+            v.info("summary_present", "no series_summary.json (a cancelled or unfinished series): the summary is not checked");
+        }
+    }
+
     // A measured run that names its prewarm run: that prewarm document is
     // part of the series, with the referenced hash, validity and settings.
     for (file, doc) in runs {
@@ -996,7 +1144,7 @@ pub fn verify_series(summary_json: &str, runs: &[(String, Value)]) -> Verificati
             continue;
         };
         let found = runs.iter().any(|(_, d)| {
-            d.get("is_warmup_run") == Some(&Value::Bool(true))
+            is_prewarm(d)
                 && d.pointer("/integrity/report_sha256").and_then(Value::as_str) == Some(p.report_sha256.as_str())
                 && d.pointer("/settings/fingerprint").and_then(Value::as_str) == p.fingerprint.as_deref()
                 && (d.get("valid") == Some(&Value::Bool(true))) == p.valid
@@ -1022,6 +1170,144 @@ pub(crate) mod tests {
     use crate::report::tests::sample_report;
     use crate::report::{RunReport, finish_run};
     use crate::route::FlightRoute;
+
+    /// A finished series as the mod names its files: prewarm + runs 1..=3,
+    /// every run with its own CSV and measurement start.
+    fn series_files() -> Vec<(String, Value)> {
+        let c = Config::default();
+        (0..=3u32)
+            .map(|i| {
+                let mut r = sample_report(i, 60.0 + f64::from(i), true);
+                r.is_warmup_run = i == 0;
+                r.integrity.csv_sha256 = format!("{:064x}", 0xC5F0 + i);
+                r.measurement_start_utc = Some(format!("2026-12-13T10:1{i}:00.000Z"));
+                let name = if i == 0 { "prewarm.json".to_owned() } else { format!("run_{i:02}.json") };
+                (name, r.to_json(&c))
+            })
+            .collect()
+    }
+
+    fn failed_checks(v: &Verification) -> Vec<&'static str> {
+        let mut f: Vec<&str> = v.failures().iter().map(|c| c.name).collect();
+        f.dedup();
+        f
+    }
+
+    fn detail<'a>(v: &'a Verification, name: &str) -> &'a str {
+        v.checks.iter().find(|c| c.name == name).map_or("", |c| c.detail.as_str())
+    }
+
+    #[test]
+    fn a_document_without_a_later_member_keeps_its_definitions_valid() {
+        let doc = sample_report(1, 60.0, true).to_json(&Config::default());
+        let want = report::definitions_json();
+        assert!(definitions_match(&doc["definitions"], &want, &doc));
+        // Written before `overlay` existed: neither the member nor its definition.
+        let mut older = doc.clone();
+        older.as_object_mut().unwrap().remove("overlay");
+        older["definitions"].as_object_mut().unwrap().remove("overlay");
+        assert!(definitions_match(&older["definitions"], &want, &older));
+        // The member without its definition, an edited text or a definition
+        // this version does not have: not this version's definitions.
+        let mut missing = doc.clone();
+        missing["definitions"].as_object_mut().unwrap().remove("overlay");
+        let mut edited = doc.clone();
+        assert!(doc["definitions"]["low_1pct_avg_fps"].is_string() && doc["low_1pct_avg_fps"].is_number());
+        edited["definitions"]["low_1pct_avg_fps"] = json!("the slow frames, roughly");
+        let mut extra = doc.clone();
+        extra["definitions"]["bonus_fps"] = json!("x");
+        let mut gone = doc.clone();
+        gone["definitions"].as_object_mut().unwrap().remove("low_1pct_avg_fps");
+        for d in [missing, edited, extra, gone] {
+            assert!(!definitions_match(&d["definitions"], &want, &d));
+        }
+    }
+
+    #[test]
+    fn copied_missing_renamed_and_foreign_run_files_break_the_series() {
+        let good = series_files();
+        let v = verify_membership(&good, true);
+        assert!(v.passed(), "{}", v.to_text());
+        assert_eq!(detail(&v, "run_numbers"), "3 of 3 planned measured run(s) present");
+
+        // Audit C01b: run_01 and run_03 replaced by byte copies of run_02.
+        let mut copies = good.clone();
+        copies[1].1 = good[2].1.clone();
+        copies[3].1 = good[2].1.clone();
+        let v = verify_membership(&copies, false);
+        assert_eq!(failed_checks(&v), ["file_names", "no_duplicates", "run_numbers"], "{}", v.to_text());
+        assert_eq!(detail(&v, "run_numbers"), "run(s) 1 missing before run 2");
+        assert!(detail(&v, "file_names").contains("run_01.json holds run 2"), "{}", v.to_text());
+        assert!(detail(&v, "no_duplicates").contains("run_02.json has the same report as run_01.json"), "{}", v.to_text());
+
+        // Audit C06b: run_02 and the summary deleted.
+        let gap: Vec<_> = good.iter().filter(|(f, _)| f != "run_02.json").cloned().collect();
+        let v = verify_membership(&gap, false);
+        assert_eq!(failed_checks(&v), ["run_numbers"], "{}", v.to_text());
+        assert_eq!(detail(&v, "run_numbers"), "run(s) 2 missing before run 3");
+
+        // Audit C07: the prewarm and run_01 files swapped.
+        let mut swapped = good.clone();
+        swapped.swap(0, 1);
+        (swapped[0].0, swapped[1].0) = ("prewarm.json".into(), "run_01.json".into());
+        let v = verify_membership(&swapped, true);
+        assert_eq!(failed_checks(&v), ["file_names"], "{}", v.to_text());
+
+        // Audit C05: run_02 from another series.
+        let mut foreign = good.clone();
+        foreign[2].1["run"]["series_id"] = json!("20261212-090000Z_city_60s");
+        let v = verify_membership(&foreign, true);
+        assert_eq!(failed_checks(&v), ["one_series"], "{}", v.to_text());
+
+        // The report audit's 40 runs: run_04.. made of run_01 with its number
+        // changed (and every public hash recomputed) still repeat its CSV and
+        // its measurement start, and lie beyond run.of.
+        let mut many = good.clone();
+        for i in 4..=40u64 {
+            let mut d = good[1].1.clone();
+            d["run"]["index"] = json!(i);
+            many.push((format!("run_{i:02}.json"), d));
+        }
+        let v = verify_membership(&many, true);
+        assert_eq!(failed_checks(&v), ["no_duplicates", "run_numbers"], "{}", v.to_text());
+        assert!(detail(&v, "run_numbers").starts_with("run(s) 4, 5, 6"), "{}", v.to_text());
+
+        // A prewarm run flown in a process of its own without
+        // BENCHFLIGHT_SERIES_RUNS: the planned count is named, not a
+        // phantom "beyond" error.
+        let mut prewarm_of = good.clone();
+        prewarm_of[0].1["run"]["of"] = json!(0);
+        let v = verify_membership(&prewarm_of, true);
+        assert_eq!(failed_checks(&v), ["run_numbers"], "{}", v.to_text());
+        assert_eq!(detail(&v, "run_numbers"), "the run documents disagree on the planned runs (run.of 0, 3)");
+
+        // The same measurement start twice, with different CSVs.
+        let mut start = good.clone();
+        start[3].1["run"]["measurement_start_utc"] = good[2].1["run"]["measurement_start_utc"].clone();
+        assert_eq!(failed_checks(&verify_membership(&start, true)), ["no_duplicates"]);
+
+        // A finished series without its summary.
+        let v = verify_membership(&good, false);
+        assert_eq!(failed_checks(&v), ["summary_present"], "{}", v.to_text());
+
+        // A cancelled or unfinished series (runs 1 and 2 of 3, no summary yet)
+        // is named but passes.
+        let cancelled: Vec<_> = good.iter().filter(|(f, _)| f != "run_03.json").cloned().collect();
+        let v = verify_membership(&cancelled, false);
+        assert!(v.passed(), "{}", v.to_text());
+        let infos: Vec<&str> = v.checks.iter().filter(|c| c.ok.is_none()).map(|c| c.name).collect();
+        assert_eq!(infos, ["run_numbers", "summary_present"]);
+        assert_eq!(detail(&v, "run_numbers"), "2 of 3 planned measured run(s) present: a cancelled or unfinished series");
+
+        // Two skipped runs share the CSV of an empty run: not a duplicate.
+        let mut skipped = good.clone();
+        for i in [2, 3] {
+            skipped[i].1["frames"] = json!(0);
+            skipped[i].1["integrity"]["csv_sha256"] = json!("e".repeat(64));
+            skipped[i].1["run"]["measurement_start_utc"] = Value::Null;
+        }
+        assert!(verify_membership(&skipped, true).passed());
+    }
 
     /// The route member as the `.asi` writes it: the route file's members,
     /// its hash, and the environment the INI and the route give.

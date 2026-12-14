@@ -136,27 +136,42 @@ fn check_ini(text: &str) -> (String, Vec<String>) {
     (config.to_ini(), warnings)
 }
 
+/// The last part of a path as shown; `.` and `..` are resolved first, so
+/// a folder given as `.` is named by its own name.
 fn name_of(p: &Path) -> String {
-    p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
+    let full = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    full.file_name()
+        .or_else(|| p.file_name())
+        .map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 /// Checks one run document with the CSV of the same name and the route
-/// file it names, both next to it.
-fn verify_run_file(path: &Path, a: &VerifyArgs) -> Result<verify::Verification, UsageError> {
-    let json = std::fs::read_to_string(path).map_err(|e| UsageError(format!("cannot read {}: {e}", path.display())))?;
+/// file it names, both next to it. An unreadable document is a failed
+/// check, so the other paths are still checked and reported.
+fn verify_run_file(path: &Path, a: &VerifyArgs) -> verify::Verification {
+    let json = match std::fs::read_to_string(path) {
+        Ok(j) => j,
+        Err(e) => {
+            let mut v = verify::Verification::default();
+            v.add("readable", false, format!("cannot read {}: {e}", path.display()));
+            return v;
+        }
+    };
     let csv = std::fs::read(path.with_extension("csv")).ok();
     let dir = path.parent().unwrap_or(Path::new("."));
     let route = serde_json::from_str::<Value>(&json).ok().and_then(|doc| folder::route_file_of(dir, &doc));
-    Ok(verify::verify_run(&RunInputs {
+    verify::verify_run(&RunInputs {
         json: &json,
         csv: csv.as_deref(),
         route: route.as_deref(),
         official_mod_sha256: &a.official,
         restore_tolerance_m: a.restore_tolerance_m,
-    }))
+    })
 }
 
-/// Checks every run document of a series folder, then its summary.
+/// Checks every run document of a series folder, then the folder as one
+/// series (file names, duplicates, one series, run numbers, the prewarm
+/// run, the summary's presence) and the summary when there is one.
 /// Returns the report text and whether everything passed.
 fn verify_folder(dir: &Path, a: &VerifyArgs) -> Result<(String, bool), UsageError> {
     let (docs, problems) = folder::run_documents(dir);
@@ -169,17 +184,18 @@ fn verify_folder(dir: &Path, a: &VerifyArgs) -> Result<(String, bool), UsageErro
         text += &format!("[FAIL] {p}\n");
     }
     for (file, _) in &docs {
-        let v = verify_run_file(&dir.join(file), a)?;
+        let v = verify_run_file(&dir.join(file), a);
         ok &= v.passed();
         text += &format!("== {file}\n{}", v.to_text());
     }
-    match std::fs::read_to_string(dir.join("series_summary.json")) {
-        Ok(sum) => {
-            let v = verify::verify_series(&sum, &docs);
-            ok &= v.passed();
-            text += &format!("== series_summary.json\n{}", v.to_text());
-        }
-        Err(_) => text += "== series_summary.json not found (a single run or a series still in progress)\n",
+    let summary = std::fs::read_to_string(dir.join("series_summary.json")).ok();
+    let m = verify::verify_membership(&docs, summary.is_some());
+    ok &= m.passed();
+    text += &format!("== the run files as one series\n{}", m.to_text());
+    if let Some(sum) = summary {
+        let v = verify::verify_series(&sum, &docs);
+        ok &= v.passed();
+        text += &format!("== series_summary.json\n{}", v.to_text());
     }
     Ok((text, ok))
 }
@@ -192,7 +208,14 @@ fn verify_paths(a: &VerifyArgs) -> Result<(String, bool), UsageError> {
         } else if name_of(p) == "series_summary.json" {
             verify_folder(p.parent().unwrap_or(Path::new(".")), a)?
         } else {
-            let v = verify_run_file(p, a)?;
+            let mut v = verify_run_file(p, a);
+            let names_prewarm = std::fs::read_to_string(p)
+                .ok()
+                .and_then(|j| serde_json::from_str::<Value>(&j).ok())
+                .is_some_and(|d| d.pointer("/settings/prewarm").is_some_and(|x| !x.is_null()));
+            if names_prewarm {
+                v.info("prewarm_reference", "not checked for a single file: verify its folder to check the prewarm run and the series");
+            }
             (format!("== {}\n{}", name_of(p), v.to_text()), v.passed())
         };
         text += &format!("#### {}\n{t}", p.display());
@@ -218,18 +241,22 @@ fn side_names(folders: &[PathBuf]) -> Vec<String> {
     names
 }
 
-/// The report page over the series folders and how many runs passed the
-/// verifier of how many.
-fn build_report(a: &ReportArgs, generated_utc: &str) -> Result<(String, usize, usize), UsageError> {
+/// The report page over the series folders, how many runs passed the
+/// verifier of how many, and how many series problems the folders have
+/// (each is named on the page and on stderr).
+fn build_report(a: &ReportArgs, generated_utc: &str) -> Result<(String, usize, usize, usize), UsageError> {
     let mut runs = Vec::new();
+    let mut sides = Vec::new();
     for (dir, side) in a.folders.iter().zip(side_names(&a.folders)) {
-        let (docs, problems) = folder::run_documents(dir);
-        for p in problems {
-            eprintln!("{}: {p}", dir.display());
-        }
+        let (docs, unreadable) = folder::run_documents(dir);
         if docs.is_empty() {
             return Err(UsageError(format!("no run documents in {}", dir.display())));
         }
+        let problems = folder::series_problems(dir, &docs, &unreadable);
+        for p in &problems {
+            eprintln!("{}: {p}", dir.display());
+        }
+        sides.push(html::SideCheck { group: side.clone(), problems });
         for (file, doc) in &docs {
             let json = std::fs::read_to_string(dir.join(file)).map_err(|e| UsageError(format!("cannot read {file}: {e}")))?;
             let csv = std::fs::read(dir.join(file).with_extension("csv")).ok();
@@ -239,8 +266,9 @@ fn build_report(a: &ReportArgs, generated_utc: &str) -> Result<(String, usize, u
         }
     }
     let passed = runs.iter().filter(|r| r.verified == Some(true)).count();
-    let page = html::render(&runs, generated_utc).map_err(UsageError)?;
-    Ok((page, passed, runs.len()))
+    let problems = sides.iter().map(|s| s.problems.len()).sum();
+    let page = html::render_checked(&runs, &sides, generated_utc).map_err(UsageError)?;
+    Ok((page, passed, runs.len(), problems))
 }
 
 fn now_utc() -> String {
@@ -268,10 +296,15 @@ fn run(args: &[String]) -> Result<bool, UsageError> {
             Ok(warnings.is_empty())
         }
         Command::Report(a) => {
-            let (page, passed, total) = build_report(&a, &now_utc())?;
+            let (page, passed, total, problems) = build_report(&a, &now_utc())?;
             let out = a.out.clone().unwrap_or_else(|| PathBuf::from("report.html"));
             std::fs::write(&out, page).map_err(|e| UsageError(format!("cannot write {}: {e}", out.display())))?;
-            println!("{} written: {passed} of {total} run(s) pass the verifier", out.display());
+            let series = if problems == 0 {
+                "every folder is one intact series".to_owned()
+            } else {
+                format!("{problems} series problem(s), named above and on the page, which says NOT verified")
+            };
+            println!("{} written: {passed} of {total} run(s) pass the verifier; {series}", out.display());
             Ok(true)
         }
     }
@@ -320,7 +353,8 @@ mod tests {
         let speed = route.speed_mps(spline.total_len());
         let mut docs = Vec::new();
         for index in 1..=2u32 {
-            let dt = ((1000.0 / fps) * 1e4f64).round() / 1e4;
+            // Two real runs never have the same frame times.
+            let dt = ((1000.0 / (fps + f64::from(index - 1) * 0.5)) * 1e4f64).round() / 1e4;
             let (mut t, mut route_t, mut frames) = (0.0f64, 0.0f64, Vec::new());
             while route_t < route.duration_s {
                 t += dt;
@@ -425,8 +459,43 @@ mod tests {
         // Nothing to verify: a usage error (exit code 2).
         let empty = temp_dir("verify-empty");
         assert!(verify_paths(&VerifyArgs { paths: vec![empty.clone()], ..VerifyArgs::default() }).is_err());
-        assert!(verify_paths(&VerifyArgs { paths: vec![empty.join("run_01.json")], ..VerifyArgs::default() }).is_err());
+        // A file that cannot be read fails, and the other paths are still checked.
+        let (text, ok) = verify_paths(&VerifyArgs { paths: vec![empty.join("run_01.json")], ..VerifyArgs::default() }).unwrap();
+        assert!(!ok && text.contains("[FAIL] readable"), "{text}");
         std::fs::remove_dir_all(&empty).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copied_run_fails_the_folder_and_the_page_names_it() {
+        let dir = temp_dir("copied");
+        write_series(&dir, 60.0);
+        let a = VerifyArgs { paths: vec![dir.clone()], ..VerifyArgs::default() };
+        let (text, ok) = verify_paths(&a).unwrap();
+        assert!(ok && text.contains("== the run files as one series\n[PASS] file_names"), "{text}");
+        // Audit C01b: a genuine run copied over another one, byte for byte.
+        for ext in ["json", "csv"] {
+            std::fs::copy(dir.join(format!("run_02.{ext}")), dir.join(format!("run_01.{ext}"))).unwrap();
+        }
+        let (text, ok) = verify_paths(&a).unwrap();
+        assert!(!ok, "{text}");
+        for f in ["[FAIL] file_names           run_01.json holds run 2", "[FAIL] no_duplicates", "[FAIL] run_numbers"] {
+            assert!(text.contains(f), "{f}\n{text}");
+        }
+        // Each copy passes on its own; the page still names the series problem.
+        let (page, passed, total, problems) =
+            build_report(&ReportArgs { folders: vec![dir.clone()], out: None }, "2026-12-13T12:00:00Z").unwrap();
+        assert_eq!((passed, total), (2, 2));
+        assert!(problems >= 3, "{problems}");
+        let open = r#"<script type="application/json" id="bf-data">"#;
+        let start = page.find(open).unwrap() + open.len();
+        let data: Value = serde_json::from_str(&page[start..start + page[start..].find("</script>").unwrap()]).unwrap();
+        let named: Vec<&str> = data["groups"][0]["problems"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(named.iter().any(|p| p.starts_with("file_names: run_01.json holds run 2")), "{named:?}");
+        // A folder given as `.` or through `..` is named by its own name.
+        assert_eq!(name_of(&dir.join(".")), name_of(&dir));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        assert_eq!(name_of(&dir.join("sub").join("..")), name_of(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -436,8 +505,8 @@ mod tests {
         write_series(&a, 60.0);
         write_series(&b, 50.0);
         let args = ReportArgs { folders: vec![a.clone(), b.clone(), a.clone()], out: None };
-        let (page, passed, total) = build_report(&args, "2026-12-13T12:00:00Z").unwrap();
-        assert_eq!((passed, total), (6, 6));
+        let (page, passed, total, problems) = build_report(&args, "2026-12-13T12:00:00Z").unwrap();
+        assert_eq!((passed, total, problems), (6, 6, 0));
         let open = r#"<script type="application/json" id="bf-data">"#;
         let start = page.find(open).unwrap() + open.len();
         let data: Value = serde_json::from_str(&page[start..start + page[start..].find("</script>").unwrap()]).unwrap();
@@ -445,6 +514,9 @@ mod tests {
         let (na, nb) = (name_of(&a), name_of(&b));
         assert_eq!(groups, [na.clone(), nb, format!("{na} (2)")]);
         assert!(data["runs"].as_array().unwrap().iter().all(|r| r["verified"] == Value::Bool(true)));
+        for grp in data["groups"].as_array().unwrap() {
+            assert_eq!((&grp["series_checked"], &grp["problems"]), (&Value::Bool(true), &serde_json::json!([])));
+        }
         // The page names folders, never the machine's paths.
         let temp = std::env::temp_dir();
         assert!(!page.contains(&*temp.to_string_lossy()), "absolute path in the page");
