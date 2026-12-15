@@ -63,6 +63,21 @@ pub struct ScriptThread {
     pub name_hash: u32,
 }
 
+/// Result of scanning the title's script thread list (`scrThread` array).
+///
+/// Distinguishes a complete scan (every slot read cleanly) from a partial scan
+/// (one or more slots failed to read) and an unavailable list, so read errors
+/// can never be mistaken for "no start-up script is running".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThreadScan {
+    /// Every slot in `0..count` was read cleanly.
+    Complete(Vec<ScriptThread>),
+    /// The list header was readable, but at least one slot read failed.
+    Partial(Vec<ScriptThread>),
+    /// The script thread list header could not be read.
+    Unavailable,
+}
+
 /// Title access for the start-up scripts (implemented by `game::Title`;
 /// called on the script thread only).
 pub trait ScriptThreads {
@@ -71,9 +86,8 @@ pub trait ScriptThreads {
     /// The screen is faded out (loading screen or a fade): no script is
     /// ended then (the reference: the loading screen would stall).
     fn screen_faded_out(&self) -> bool;
-    /// The title's script threads; `None` when the list cannot be read (the
-    /// start-up sites did not check out, or the list itself is not sane).
-    fn threads(&self) -> Option<Vec<ScriptThread>>;
+    /// The title's script threads, preserving completeness vs. read failures.
+    fn threads(&self) -> ThreadScan;
     /// Ends `t` through the title's kill entry; the state read right after
     /// the call (`None`: not called, the thread or its kill entry did not
     /// check out).
@@ -92,17 +106,30 @@ pub fn is_running_boot_thread(t: &ScriptThread) -> bool {
     t.id != 0 && t.state < STATE_ENDED && boot_script(t.name_hash).is_some()
 }
 
-/// The start-up scripts running now, each once, in [`BOOT_SCRIPTS`] order;
-/// `None` when the title's script list cannot be read.
+/// The start-up scripts running now, each once, in [`BOOT_SCRIPTS`] order.
+///
+/// Returns `Some(vec![])` ONLY when the entire thread list was read completely
+/// (`ThreadScan::Complete`) and no boot script was running. On a partial scan,
+/// any detected boot scripts are still reported (`Some(non_empty)`), while an
+/// empty partial result returns `None` (unknown) because unreadable slots could
+/// hide a boot script.
 pub fn running_boot_scripts(w: &impl ScriptThreads) -> Option<Vec<&'static str>> {
-    let running: Vec<ScriptThread> = w.threads()?.into_iter().filter(is_running_boot_thread).collect();
-    Some(
-        BOOT_SCRIPTS
-            .iter()
-            .filter(|(h, _)| running.iter().any(|t| t.name_hash == *h))
-            .map(|(_, n)| *n)
-            .collect(),
-    )
+    let (complete, list) = match w.threads() {
+        ThreadScan::Complete(list) => (true, list),
+        ThreadScan::Partial(list) => (false, list),
+        ThreadScan::Unavailable => return None,
+    };
+    let running: Vec<ScriptThread> = list.into_iter().filter(is_running_boot_thread).collect();
+    let names: Vec<&'static str> = BOOT_SCRIPTS
+        .iter()
+        .filter(|(h, _)| running.iter().any(|t| t.name_hash == *h))
+        .map(|(_, n)| *n)
+        .collect();
+    if !complete && names.is_empty() {
+        None
+    } else {
+        Some(names)
+    }
 }
 
 /// What one tick did (the script side logs it).
@@ -185,8 +212,22 @@ impl StartupSkip {
             self.visible = true;
             events.push(Event::Visible);
         }
-        let running: Vec<ScriptThread> = w.threads().unwrap_or_default().into_iter().filter(is_running_boot_thread).collect();
+        let (complete, list) = match w.threads() {
+            ThreadScan::Complete(list) => (true, list),
+            ThreadScan::Partial(list) => (false, list),
+            ThreadScan::Unavailable => {
+                // Unreadable thread list never counts as a clean tick.
+                self.clean = 0;
+                return events;
+            }
+        };
+        let running: Vec<ScriptThread> = list.into_iter().filter(is_running_boot_thread).collect();
         if running.is_empty() {
+            if !complete {
+                // Missing slots could still hold a running boot script.
+                self.clean = 0;
+                return events;
+            }
             if self.cams_again > 0 {
                 self.cams_again -= 1;
                 if self.cams_again == 0 {
@@ -306,6 +347,8 @@ pub(crate) mod tests {
         pub threads: RefCell<Vec<ScriptThread>>,
         /// The list cannot be read (start-up sites off).
         pub unreadable: Cell<bool>,
+        /// One or more thread slots failed to read (partial list).
+        pub partial: Cell<bool>,
         pub refuse: Cell<bool>,
         pub kills: RefCell<Vec<u32>>,
         pub cams_off: Cell<u32>,
@@ -318,6 +361,7 @@ pub(crate) mod tests {
                 faded: Cell::new(false),
                 threads: RefCell::new(threads),
                 unreadable: Cell::new(false),
+                partial: Cell::new(false),
                 refuse: Cell::new(false),
                 kills: RefCell::new(Vec::new()),
                 cams_off: Cell::new(0),
@@ -353,8 +397,14 @@ pub(crate) mod tests {
         fn screen_faded_out(&self) -> bool {
             self.faded.get()
         }
-        fn threads(&self) -> Option<Vec<ScriptThread>> {
-            (!self.unreadable.get()).then(|| self.threads.borrow().clone())
+        fn threads(&self) -> ThreadScan {
+            if self.unreadable.get() {
+                ThreadScan::Unavailable
+            } else if self.partial.get() {
+                ThreadScan::Partial(self.threads.borrow().clone())
+            } else {
+                ThreadScan::Complete(self.threads.borrow().clone())
+            }
         }
         fn kill(&self, t: &ScriptThread) -> Option<u8> {
             self.kills.borrow_mut().push(t.id);
@@ -553,5 +603,41 @@ pub(crate) mod tests {
         assert_eq!(warns, [false, false, true, true, false, false]);
         assert_eq!(lines[1].1, "start-up: ended story000 (thread 6, state 2 -> 5)");
         assert!(lines.iter().all(|l| l.1.starts_with("start-up: ")));
+    }
+
+    #[test]
+    fn partial_and_unavailable_thread_scans_never_count_as_clean_or_not_running() {
+        // Empty partial list -> unknown (None), never NotRunning (Some([])).
+        let w = FakeScripts::new(vec![thread(0x1000, 1, 2, joaat("main"))]);
+        w.partial.set(true);
+        assert_eq!(running_boot_scripts(&w), None);
+
+        // Partial list that DOES contain story000 still reports it.
+        let w_intro = FakeScripts::fresh_start();
+        w_intro.partial.set(true);
+        assert_eq!(
+            running_boot_scripts(&w_intro),
+            Some(vec!["story000", "script 0x72E73A29"])
+        );
+
+        // StartupSkip must not reach `clean = true` while scans are Partial or Unavailable.
+        let mut s = StartupSkip::default();
+        for _ in 0..(CLEAN_TICKS + 10) {
+            s.tick(&w);
+        }
+        assert!(s.outcome().is_none(), "partial scan must not declare clean");
+
+        w.partial.set(false);
+        w.unreadable.set(true);
+        for _ in 0..(CLEAN_TICKS + 10) {
+            s.tick(&w);
+        }
+        assert!(s.outcome().is_none(), "unavailable scan must not declare clean");
+
+        // Once scans become Complete, it finishes cleanly in CLEAN_TICKS.
+        w.unreadable.set(false);
+        let (ticks, _) = run_until_done(&mut s, &w, 100);
+        assert_eq!(ticks, CLEAN_TICKS);
+        assert!(s.outcome().unwrap().clean);
     }
 }

@@ -120,8 +120,10 @@ pub fn flush() {
     }
 }
 
-/// Best effort for `DLL_PROCESS_DETACH`: writes queued lines only if no
-/// lock is held (a thread killed at process exit may own one forever).
+/// Best effort non-blocking flush (writes queued lines only if no lock is
+/// held). Not called from `DllMain` (which forbids file I/O and allocation
+/// under the Windows loader lock).
+#[allow(dead_code)]
 pub fn flush_nonblocking() {
     let (Ok(mut q), Ok(mut file)) = (QUEUE.try_lock(), FILE.try_lock()) else {
         return;

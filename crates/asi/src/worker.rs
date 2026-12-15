@@ -1211,6 +1211,14 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
             if STOP.load(Ordering::Relaxed) {
                 return;
             }
+            if rt.script_faulted() || rt.frame_faulted() {
+                error!("harness mode: a hook faulted before the series could start; aborting wait");
+                log::flush();
+                if c.exit_after_run {
+                    exit_process(EXIT_INVALID_RUN);
+                }
+                return;
+            }
             let live = rt.title.live().world_live();
             let started = !skip || rt.startup_done();
             if waiting.elapsed().as_secs() >= next_note {
@@ -1283,9 +1291,9 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
 /// Why no new run may start in this session (a hook was disabled after an
 /// internal error), `None` if the hooks work.
 pub(crate) fn runtime_fault(rt: &Runtime) -> Option<&'static str> {
-    if rt.frame_faulted.load(Ordering::Relaxed) {
+    if rt.frame_faulted() {
         Some("the camera hook was disabled after an internal error (see the PANIC line in the log)")
-    } else if rt.script_faulted.load(Ordering::Relaxed) {
+    } else if rt.script_faulted() {
         Some("the script hook was disabled after an internal error (see the PANIC line in the log)")
     } else {
         None
@@ -1714,6 +1722,10 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
         if STOP.load(Ordering::Relaxed) {
             return Flown::Skipped(reasons::UNLOADED.into());
         }
+        if let Some(why) = runtime_fault(rt) {
+            error!("{}: not flown while waiting for restore: {why}", kind.stem());
+            return Flown::Skipped(reasons::INTERNAL_ERROR.into());
+        }
         if t0.elapsed().as_secs_f64() > WORLD_WAIT_S {
             return Flown::Skipped(reasons::PREVIOUS_RUN_NOT_RESTORED.into());
         }
@@ -1732,6 +1744,10 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
     }
     let t0 = Instant::now();
     while !rt.title.live().world_live() {
+        if let Some(why) = runtime_fault(rt) {
+            error!("{}: not flown while waiting for world: {why}", kind.stem());
+            return Flown::Skipped(reasons::INTERNAL_ERROR.into());
+        }
         if t0.elapsed().as_secs_f64() > WORLD_WAIT_S || STOP.load(Ordering::Relaxed) {
             return Flown::Skipped(reasons::WORLD_NOT_LIVE.into());
         }
@@ -1788,6 +1804,10 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
         Err(e) => warn!("settings before {}: not read ({e})", kind.stem()),
     }
 
+    if let Some(why) = runtime_fault(rt) {
+        error!("{}: not flown: {why}", kind.stem());
+        return Flown::Skipped(reasons::INTERNAL_ERROR.into());
+    }
     // The frame buffer is allocated here, before the engine lock is taken.
     let frames = plan.frame_buffer();
     let started = rt.with_engine(|e| e.start_with_buffer(plan, frames));
@@ -1835,6 +1855,10 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
         }
         if STOP.load(Ordering::Relaxed) {
             rt.with_engine(|e| e.cancel(reasons::UNLOADED));
+        }
+        if let Some(why) = runtime_fault(rt) {
+            error!("{}: hook fault during run: {why}", kind.stem());
+            rt.with_engine(|e| e.force_finish(reasons::INTERNAL_ERROR));
         }
         let st = rt.status();
         if st.run_id != run_id {

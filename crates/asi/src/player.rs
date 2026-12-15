@@ -31,7 +31,7 @@ pub struct PedState {
 }
 
 impl PedState {
-    fn same_ped(&self, o: &Self) -> bool {
+    pub(crate) fn same_ped(&self, o: &Self) -> bool {
         self.ped == o.ped && self.handle == o.handle
     }
 }

@@ -154,9 +154,18 @@ fn spawn_worker_thread() -> bool {
     true
 }
 
-/// Starts the worker thread once per process.
+/// Starts the worker thread once per process, only if the module is pinned
+/// (an unpinned unload would strand the worker thread in freed code).
+fn start_worker_if_pinned(pinned: &AtomicBool, started: &AtomicBool, spawn: impl FnOnce() -> bool) -> bool {
+    if !pinned.load(Ordering::SeqCst) {
+        return false;
+    }
+    start_once(started, spawn)
+}
+
+/// Starts the worker thread once per process (requires successful module pin).
 fn start_worker() -> bool {
-    start_once(&STARTED, spawn_worker_thread)
+    start_worker_if_pinned(&PINNED, &STARTED, spawn_worker_thread)
 }
 
 /// Keeps the module loaded until the process exits: hooks point into it.
@@ -188,9 +197,8 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _reserved:
             start_worker();
         }
         DLL_PROCESS_DETACH => {
+            // Never allocate or perform file I/O under the Windows loader lock.
             worker::STOP.store(true, Ordering::SeqCst);
-            // Other threads may have been terminated holding a lock: never block here.
-            log::flush_nonblocking();
         }
         _ => {}
     }
@@ -366,6 +374,22 @@ mod tests {
         assert!(!start_once(&flag, || false));
         assert!(!flag.load(Ordering::SeqCst));
         assert!(start_once(&flag, || true));
+
+        // Worker refuses to start while module is unpinned, and succeeds once pinned.
+        let pinned = AtomicBool::new(false);
+        let started = AtomicBool::new(false);
+        let count = Cell::new(0);
+        assert!(!start_worker_if_pinned(&pinned, &started, || {
+            count.set(count.get() + 1);
+            true
+        }));
+        assert_eq!(count.get(), 0);
+        record_pin(&pinned, true);
+        assert!(start_worker_if_pinned(&pinned, &started, || {
+            count.set(count.get() + 1);
+            true
+        }));
+        assert_eq!(count.get(), 1);
     }
 
     #[test]
