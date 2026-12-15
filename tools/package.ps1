@@ -225,7 +225,8 @@ if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
 $mods = Join-Path $dist 'mods'
 New-Item -ItemType Directory -Force (Join-Path $mods 'routes') | Out-Null
 Copy-Item $binaries[0] (Join-Path $mods 'BenchFlight.asi')
-Copy-Item (Join-Path $repo 'BenchFlight.ini') $mods
+$iniSource = if ($Headless) { 'BenchFlight.headless.ini' } else { 'BenchFlight.ini' }
+Copy-Item (Join-Path $repo $iniSource) (Join-Path $mods 'BenchFlight.ini')
 Copy-Item (Join-Path $repo 'routes\*.flight') (Join-Path $mods 'routes')
 if (-not $SkipRunner) { Copy-Item $binaries[1] $dist }
 Copy-Item (Join-Path $repo 'LICENSE') $dist

@@ -174,32 +174,58 @@ fn parse_secs(v: &str, max: f64) -> Option<f64> {
         .filter(|s| s.is_finite() && (0.0..=max).contains(s))
 }
 
+/// True if `s` begins with a Windows drive prefix (`X:` where `X` is ASCII
+/// alphabetic), whether absolute (`X:\...`) or drive-relative (`X:foo`).
+fn has_win_drive_prefix(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
+/// True if `s` is an absolute Windows path on a local drive (`X:\...`,
+/// `X:/...`) or a UNC/device path (`\\...`, `//...`).
+fn is_windows_absolute(s: &str) -> bool {
+    let b = s.as_bytes();
+    (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
+        || s.starts_with(r"\\")
+        || s.starts_with("//")
+}
+
 /// `route` and `output_dir`: relative paths only, resolved against the
 /// folder of the `.asi`, and never climbing out of it with `..`. Absolute,
-/// rooted (`\x`), drive-relative (`D:x`) and network (`\\server\share`)
+/// rooted (`\x`, `/x`), drive-relative (`D:x`) and network (`\\server\share`)
 /// paths are refused: BenchFlight reads and writes only below its own
 /// folder, and never opens a network path (which would log in to that
 /// server with the user's credentials).
+///
+/// Evaluated with an explicit host-independent Windows path grammar so
+/// `benchflight-model` and `BenchFlightRunner check-ini` enforce the exact
+/// same rules on Windows and Linux.
 fn sane_rel_path(v: &str) -> Option<PathBuf> {
     let v = v.trim().trim_matches('"');
-    let p = PathBuf::from(v);
     let ok = !v.is_empty()
         && !v.starts_with(['\\', '/'])
-        && p.components()
-            .all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
-    ok.then_some(p)
+        && !has_win_drive_prefix(v)
+        && !v.contains(':')
+        && v.split(['\\', '/']).all(|seg| seg != "..");
+    ok.then(|| PathBuf::from(v))
 }
 
-/// `BENCHFLIGHT_SERIES_DIR`: an absolute path on a local drive (`X:\...`),
-/// without `..`; network and device paths are refused.
+/// `BENCHFLIGHT_SERIES_DIR`: an absolute path on a local drive (`X:\...` or
+/// `X:/...`), without `..`; network, device, rooted and drive-relative paths
+/// are refused. Evaluated host-independently so Windows and Linux agree.
 pub fn local_absolute_dir(v: &str) -> Option<PathBuf> {
-    use std::path::{Component, Prefix};
-    let p = PathBuf::from(v.trim());
-    let mut parts = p.components();
-    let local_drive = matches!(parts.next(), Some(Component::Prefix(x)) if matches!(x.kind(), Prefix::Disk(_)));
-    let rest_ok = matches!(parts.next(), Some(Component::RootDir))
-        && parts.all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-    (local_drive && rest_ok).then_some(p)
+    let v = v.trim();
+    let b = v.as_bytes();
+    let local_drive = b.len() >= 3
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && matches!(b[2], b'\\' | b'/');
+    if !local_drive {
+        return None;
+    }
+    let rest = &v[3..];
+    let rest_ok = !rest.contains(':') && rest.split(['\\', '/']).all(|seg| seg != "..");
+    rest_ok.then(|| PathBuf::from(v))
 }
 
 /// A setting name as it may appear in a warning: a plain identifier, else
@@ -396,11 +422,24 @@ impl Config {
     }
 
     pub fn resolve(&self, root: &Path, p: &Path) -> PathBuf {
-        if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            root.join(p)
+        if p.is_absolute() || p.to_str().is_some_and(is_windows_absolute) {
+            return p.to_path_buf();
         }
+        if root.as_os_str().is_empty() {
+            return p.to_path_buf();
+        }
+        if let (Some(r), Some(rel)) = (root.to_str(), p.to_str()) {
+            let win_style = is_windows_absolute(r)
+                || r.contains('\\')
+                || (!r.starts_with('/') && rel.contains('\\'));
+            if win_style {
+                if r.ends_with(['\\', '/']) {
+                    return PathBuf::from(format!("{r}{rel}"));
+                }
+                return PathBuf::from(format!("{r}\\{rel}"));
+            }
+        }
+        root.join(p)
     }
 
     /// Renders an INI that [`Config::parse`] reads back to the same values
@@ -516,6 +555,8 @@ impl RunKind {
 
 /// The `BenchFlight.ini` shipped next to the `.asi` (all defaults).
 pub const SHIPPED_INI: &str = include_str!("../../../BenchFlight.ini");
+/// The `BenchFlight.ini` shipped with the headless (`--no-default-features`) build.
+pub const SHIPPED_HEADLESS_INI: &str = include_str!("../../../BenchFlight.headless.ini");
 
 fn fmt_num(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e15 {
@@ -533,10 +574,15 @@ mod tests {
     fn shipped_ini_has_crlf_line_ends_on_every_checkout() {
         // Compiled into the .asi: other line ends would change mod_sha256
         // (.gitattributes pins them).
-        let lf = SHIPPED_INI.matches('\n').count();
-        assert!(lf > 50);
-        assert_eq!(SHIPPED_INI.matches("\r\n").count(), lf, "BenchFlight.ini must have CRLF line ends");
-        assert_eq!(SHIPPED_INI.matches('\r').count(), lf);
+        for (name, ini) in [
+            ("BenchFlight.ini", SHIPPED_INI),
+            ("BenchFlight.headless.ini", SHIPPED_HEADLESS_INI),
+        ] {
+            let lf = ini.matches('\n').count();
+            assert!(lf > 30, "{name}");
+            assert_eq!(ini.matches("\r\n").count(), lf, "{name} must have CRLF line ends");
+            assert_eq!(ini.matches('\r').count(), lf, "{name}");
+        }
     }
 
     #[test]
@@ -545,6 +591,29 @@ mod tests {
         let c = Config::parse(SHIPPED_INI, &mut w);
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(c, Config::default());
+    }
+
+    #[test]
+    fn shipped_headless_ini_parses_cleanly_to_headless_policy() {
+        let mut w = Vec::new();
+        let c = Config::parse(SHIPPED_HEADLESS_INI, &mut w);
+        assert!(w.is_empty(), "{w:?}");
+        let expected = Config {
+            auto_start: true,
+            exit_after_run: true,
+            overlay: OverlayMode::Off,
+            beep: false,
+            ..Config::default()
+        };
+        assert_eq!(c, expected);
+        for line in SHIPPED_HEADLESS_INI
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with([';', '#', '[']))
+        {
+            let key = line.split('=').next().unwrap().trim();
+            assert!(KEYS.contains(&key), "{key}");
+        }
     }
 
     /// Found by the audit: absolute, rooted and network paths were accepted,
@@ -871,6 +940,39 @@ mod tests {
         assert_eq!(
             c.resolve(root, &c.route),
             PathBuf::from(r"C:\Game\mods\routes\city_60s.flight")
+        );
+    }
+
+    #[test]
+    fn windows_path_rules_are_host_independent() {
+        // Forward-slash Windows paths and alternate data streams are handled consistently.
+        assert_eq!(sane_rel_path("routes/city_60s.flight"), Some(PathBuf::from("routes/city_60s.flight")));
+        assert_eq!(sane_rel_path("C:/Windows/Temp"), None);
+        assert_eq!(sane_rel_path("routes/foo.flight:ads"), None);
+        assert_eq!(sane_rel_path("routes/a/../../up"), None);
+
+        assert_eq!(local_absolute_dir("D:/Runs/ab-01"), Some(PathBuf::from("D:/Runs/ab-01")));
+        assert_eq!(local_absolute_dir(r"D:\"), Some(PathBuf::from(r"D:\")));
+        assert_eq!(local_absolute_dir("/tmp/runs"), None);
+        assert_eq!(local_absolute_dir(r"D:\Runs\C:\nested"), None);
+        assert_eq!(local_absolute_dir(r"\\.\pipe\bf"), None);
+
+        let c = Config::default();
+        assert_eq!(
+            c.resolve(Path::new(r"C:\Game\mods\"), Path::new(r"routes\a.flight")),
+            PathBuf::from(r"C:\Game\mods\routes\a.flight")
+        );
+        assert_eq!(
+            c.resolve(Path::new(r"C:\"), Path::new(r"routes\a.flight")),
+            PathBuf::from(r"C:\routes\a.flight")
+        );
+        assert_eq!(
+            c.resolve(Path::new(r"C:\Game\mods"), Path::new(r"D:\Runs\x")),
+            PathBuf::from(r"D:\Runs\x")
+        );
+        assert_eq!(
+            c.resolve(Path::new("/opt/mods"), Path::new("routes/a.flight")),
+            Path::new("/opt/mods").join("routes/a.flight")
         );
     }
 }

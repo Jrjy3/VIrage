@@ -223,8 +223,9 @@ fn validate_title_info(info: &TitleInfo) -> Option<usize> {
 /// Testable core of [`on_title_mapped`].
 ///
 /// # Safety
-/// `title` must be null or point to a readable [`TitleInfo`] for the duration
-/// of this call.
+/// `title` must be null or point to at least `size_of::<u32>()` readable bytes
+/// (its leading `struct_size` field), and if `struct_size >= size_of::<TitleInfo>()`,
+/// at least `size_of::<TitleInfo>()` readable bytes for the duration of this call.
 unsafe fn dispatch_title_mapped(
     title: *const TitleInfo,
     mark: impl FnOnce(&str),
@@ -234,11 +235,20 @@ unsafe fn dispatch_title_mapped(
 ) -> i32 {
     mark("mapped-title call\n");
     ensure_started();
-    // SAFETY: caller passes a valid `TitleInfo` pointer or null.
-    let Some(info) = (unsafe { title.as_ref() }) else {
+    if title.is_null() {
         return 1;
-    };
-    let Some(base) = validate_title_info(info) else {
+    }
+    // SAFETY: non-null caller contract guarantees the leading `struct_size`
+    // field is readable. Read it via raw pointer BEFORE reading the rest of
+    // `TitleInfo` so a smaller caller struct never causes an out-of-bounds
+    // read or invalid reference creation.
+    let struct_size = unsafe { std::ptr::addr_of!((*title).struct_size).read_unaligned() };
+    if (struct_size as usize) < size_of::<TitleInfo>() {
+        return 1;
+    }
+    // SAFETY: `struct_size >= size_of::<TitleInfo>()` verified above.
+    let info = unsafe { title.read_unaligned() };
+    let Some(base) = validate_title_info(&info) else {
         return 1;
     };
     record_hint(base);
@@ -423,6 +433,23 @@ mod tests {
         };
         assert_eq!(rc, 2);
         assert_eq!(hint2.get(), Some(0x7FF6_1234_0000));
+
+        // Truncated caller header (only 4 bytes readable, struct_size < 32):
+        // must reject with 1 without reading past `struct_size`.
+        let short_header: u32 = 16;
+        let short_ptr = (&raw const short_header).cast::<TitleInfo>();
+        // SAFETY: `short_header` has 4 readable bytes (`struct_size = 16 < 32`),
+        // which `dispatch_title_mapped` reads before touching any later field.
+        let rc = unsafe {
+            dispatch_title_mapped(
+                short_ptr,
+                |_| {},
+                || {},
+                |_| panic!("hint must not be recorded on short struct"),
+                |_| panic!("prepare must not run on short struct"),
+            )
+        };
+        assert_eq!(rc, 1);
     }
 
     #[test]
