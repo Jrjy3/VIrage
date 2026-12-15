@@ -313,10 +313,10 @@ impl ArcSpline {
     pub fn nearest(&self, p: Vec3, from_s: f64, window_m: f64) -> (f64, f32) {
         let scan = |lo: usize, hi: usize| {
             let mut best = (lo, f32::INFINITY);
-            for i in lo..hi {
-                let d = self.points[i].dist(p);
+            for (offset, &pt) in self.points[lo..hi].iter().enumerate() {
+                let d = pt.dist(p);
                 if d < best.1 {
-                    best = (i, d);
+                    best = (lo + offset, d);
                 }
             }
             best

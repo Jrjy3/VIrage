@@ -1135,9 +1135,22 @@ pub fn name_part(s: &str, max: usize) -> String {
 
 /// The series ID of a folder the runner named (its fresh-process mode):
 /// the folder name, reduced to the characters of [`name_part`].
+/// Splits on both `\` and `/` so Windows folder paths work identically on Linux.
 pub fn series_id_of_folder(folder: &std::path::Path) -> String {
-    let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let id = name_part(&name, 160);
+    let raw = folder.to_string_lossy();
+    let trimmed = raw.trim_end_matches(['\\', '/']);
+    let name = match trimmed.rsplit_once(['\\', '/']) {
+        Some((_, tail)) => tail,
+        None => {
+            let b = trimmed.as_bytes();
+            if b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+                ""
+            } else {
+                trimmed
+            }
+        }
+    };
+    let id = name_part(name, 160);
     if id.is_empty() { "unknown".into() } else { id }
 }
 
