@@ -492,8 +492,9 @@ offsets and 29 byte sequences copied from the game executable (1322 bytes
 in total): the entries of the functions BenchFlight hooks or calls, two
 identity anchors, and excerpts of the settings manager's and the script
 scheduler's code from which unit tests prove every address and offset
-BenchFlight reads there. At run time
-these bytes are only compared with the loaded image; nothing is copied out
-of the game. A unit test keeps this count exact. BenchFlight needs a
+BenchFlight reads there. For unattended direct boot, `crates/asi/src/title/direct.rs`
+adds 11 expected byte sequences (196 bytes in total), including two padding
+ranges. The patcher checks the originals before changing code in memory and
+uses them for rollback. Unit tests keep both counts exact. BenchFlight needs a
 legally obtained copy of the game and a compatibility layer, neither of
 which is provided here.

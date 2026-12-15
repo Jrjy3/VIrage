@@ -47,10 +47,9 @@ checklist to ship **v1.0** (Discussion #33).
   - `BenchFlight.asi` exports the 4 named PE entry points `DllMain`,
     `InitializeASI`, `kelvaroq_on_title_mapped`, and `victory_on_title_mapped`
     (verified by `tools\package.ps1`).
-  - `BootPatcher` trait/slot provides the initial insertion point for early
-    mapped-title boot-skip patches before the title's code executes; no
-    patcher is registered by default yet (porting VIrage direct-boot and
-    extending the slot for deferred script-slot patching are tracked in E2).
+  - Unattended exit-after-run sessions register VIrage direct boot through
+    `BootPatcher`. Only the mapped callback can install these patches.
+    Live validation of the resulting world and script state remains pending.
 - **6-DOF / multi-pass engine abstractions (not yet wired in production worker)**:
   - `PoseSource`, `ScenarioPass`, and `ScenarioPlan` exist in `crates/model`
     with unit-tested engine delegation in `crates/asi/src/engine.rs`.

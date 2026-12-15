@@ -276,10 +276,13 @@ unsafe fn on_title_mapped(title: *const TitleInfo) -> i32 {
                     start_worker();
                 },
                 |base| PORT_BASE_HINT.store(base, Ordering::Release),
-                |base| match boot::claim_from_callback(base) {
-                    boot::PrepareOutcome::Ready(_) => boot::CallbackStatus::Ready,
-                    boot::PrepareOutcome::NotReady(_) => boot::CallbackStatus::NotReady,
-                    boot::PrepareOutcome::Failed(_) => boot::CallbackStatus::Failed,
+                |base| {
+                    worker::session_config();
+                    match boot::claim_from_callback(base) {
+                        boot::PrepareOutcome::Ready(_) => boot::CallbackStatus::Ready,
+                        boot::PrepareOutcome::NotReady(_) => boot::CallbackStatus::NotReady,
+                        boot::PrepareOutcome::Failed(_) => boot::CallbackStatus::Failed,
+                    }
                 },
             )
         }
