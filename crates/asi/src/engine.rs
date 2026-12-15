@@ -623,6 +623,18 @@ impl Engine {
             self.fail(reasons::PAUSED);
             return self.hold();
         }
+        let (next_elapsed_ms, frame_dt_ms) = match self.measure_start_qpc {
+            Some(start) if f.qpc >= start && f.qpc_freq > 0 => {
+                let exact = round4((f.qpc - start) as f64 * 1000.0 / f.qpc_freq as f64);
+                let delta = round4(exact - self.elapsed_ms);
+                if delta > 0.0 {
+                    (exact, delta)
+                } else {
+                    (round4(self.elapsed_ms + dt_ms), dt_ms)
+                }
+            }
+            _ => (round4(self.elapsed_ms + dt_ms), dt_ms),
+        };
         let streaming = f.sys_pause & STREAMING_BIT != 0;
         if streaming {
             if strict {
@@ -634,7 +646,7 @@ impl Engine {
                 self.in_stream = true;
                 self.stream_ms = 0.0;
             }
-            self.stream_ms += dt_ms;
+            self.stream_ms += frame_dt_ms;
             if max_stream > 0.0 && self.stream_ms > max_stream {
                 self.note(format!(
                     "streaming wait longer than {max_stream:.0} ms at {:.2} s",
@@ -645,14 +657,14 @@ impl Engine {
             }
         } else {
             self.in_stream = false;
-            self.route_t_s += dt_ms / 1000.0;
+            self.route_t_s += frame_dt_ms / 1000.0;
         }
         if self.frames.len() >= max_frames {
             self.note(format!("frame buffer full ({max_frames} frames)"));
             self.fail(reasons::FRAME_BUFFER_FULL);
             return self.hold();
         }
-        self.elapsed_ms += dt_ms;
+        self.elapsed_ms = next_elapsed_ms;
         let (pose, roll_rad) = {
             let p = self.plan.as_ref()?;
             (p.pose(self.route_t_s), p.roll_rad(self.route_t_s))
@@ -666,7 +678,7 @@ impl Engine {
         // both (`csv_plausible`).
         self.frames.push(FrameSample {
             elapsed_ms: self.elapsed_ms,
-            dt_ms,
+            dt_ms: frame_dt_ms,
             pos: pose.pos,
             sys_pause: f.sys_pause,
             live: ppos.is_some() && f.sys_pause == 0,
@@ -1466,5 +1478,51 @@ seconds,x,y,z,pitch_deg,yaw_deg
         assert_eq!(sim.env.wet.get(), [0.7f32.to_bits(), 0.55f32.to_bits()]);
         assert_eq!(sim.env.dof.get(), Some((0x7FF0_0000_1000, 2)));
         assert!(!sim.env.density_calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn non_10mhz_qpc_elapsed_ms_never_drifts_against_qpc_window() {
+        use crate::player::PedWorld;
+        // Worst-case B19 trigger: 3,579,545 Hz (ACPI PM timer) with constant
+        // tick delta 59,659 (~16.666643 ms/frame) over 60 seconds (3600 frames).
+        const PM_HZ: u64 = 3_579_545;
+        const TICKS_PER_FRAME: u64 = 59_659;
+        let mut sim = Sim::new();
+        let p = plan(SHIPPED_ROUTES[2].1); // city_60s_camera.flight (60 s)
+        sim.engine.start(p).unwrap();
+        let mut qpc = 1_000_000u64;
+        loop {
+            qpc += TICKS_PER_FRAME;
+            let f = FrameInput {
+                qpc,
+                qpc_freq: PM_HZ,
+                sys_pause: 0,
+                paused: false,
+            };
+            let _ = sim.engine.on_frame(&f, &|| sim.world.position());
+            let order = sim.engine.order();
+            if let Some(ack) = sim.script.tick(&order, &sim.world, &sim.env, &sim.scripts) {
+                sim.engine.ack(ack);
+            }
+            if sim.engine.phase() == Phase::Done {
+                break;
+            }
+        }
+        let res = sim.engine.take_result().unwrap();
+        assert!(res.valid(), "{:?}", res.invalid_reason);
+        assert!(res.frames.len() >= 3600);
+        let start = res.measure_start_qpc.unwrap();
+        let end = res.measure_end_qpc.unwrap();
+        let qpc_ms = (end - start) as f64 * 1000.0 / PM_HZ as f64;
+        let last_elapsed = res.frames.last().unwrap().elapsed_ms;
+        let sum_dt: f64 = res.frames.iter().map(|f| f.dt_ms).sum();
+        assert!(
+            (last_elapsed - qpc_ms).abs() < 0.001,
+            "QPC drift too large: elapsed {last_elapsed} vs qpc {qpc_ms}"
+        );
+        assert!(
+            (last_elapsed - sum_dt).abs() < 1e-6,
+            "sum(dt_ms) must telescope to elapsed_ms: {sum_dt} vs {last_elapsed}"
+        );
     }
 }

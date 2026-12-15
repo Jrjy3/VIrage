@@ -155,6 +155,16 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
     <p class="hint">Click a row (or press Enter) to zoom the frame-time chart to that moment.</p>
     <div class="scroll" id="spikes"></div>
   </section>
+  <section class="card" id="passes-card" hidden>
+    <h2>Multi-pass breakdown</h2>
+    <p class="hint">Per-pass metrics for multi-pass tracks, aligned with each pass's QPC window.</p>
+    <div class="scroll" id="passes"></div>
+  </section>
+  <section class="card" id="collectors-card" hidden>
+    <h2>External collectors (metrics/*.jsonl)</h2>
+    <p class="hint">Numeric series from external probes filtered to each run's half-open QPC measurement window.</p>
+    <div class="scroll" id="collectors"></div>
+  </section>
   <section class="card">
     <h2>All runs</h2>
     <p class="hint">Click a row to show that run in the charts.</p>
@@ -643,15 +653,20 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
     ['process_ram_peak_mb', 'Process RAM peak (MiB)', 0, false],
     ['commit_peak_mb', 'Commit peak (MiB)', 0, false]
   ];
-  function verdictText(c) {
+  function verdictText(c, cmp) {
     if (!c) return { text: 'n/a', cls: 'muted' };
-    if (c.beyond_noise === null) return { text: 'no verdict (too few runs)', cls: 'muted', title: 'fewer than 2 valid runs on a side: no noise measured' };
+    if (c.beyond_noise === null) {
+      if (cmp && cmp.comparable === false) {
+        return { text: 'no verdict (not comparable)', cls: 'bad', title: 'sides are not comparable: ' + (cmp.comparability_issues || []).join(', ') };
+      }
+      return { text: 'no verdict (too few runs)', cls: 'muted', title: 'fewer than 2 valid runs on a side: no noise measured' };
+    }
     if (!c.beyond_noise) return { text: '≈ within noise', cls: 'muted' };
     const pct = c.delta_pct === null ? '' : (c.delta_pct > 0 ? '+' : '') + c.delta_pct.toFixed(1) + ' % ';
     return c.b_better ? { text: '▲ ' + pct + 'better', cls: 'good' } : { text: '▼ ' + pct + 'worse', cls: 'bad' };
   }
-  function verdictCell(c) {
-    const v = verdictText(c);
+  function verdictCell(c, cmp) {
+    const v = verdictText(c, cmp);
     return el('td', { class: v.cls, title: v.title, text: v.text });
   }
   function settingsCell(s) {
@@ -687,7 +702,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
         const cell = el('td', { text: s ? fmt(s.mean, m[2]) : 'n/a' });
         if (s && s.n > 1) cell.append(el('span', { class: 'muted', text: ' ±' + fmt(s.spread_pct, 1) + '%' }));
         row.append(cell);
-        if (g > 0) row.append(verdictCell(grp.compare ? grp.compare.metrics[m[0]] : null));
+        if (g > 0) row.append(verdictCell(grp.compare ? grp.compare.metrics[m[0]] : null, grp.compare));
       });
       if (any) body.append(row);
     }
@@ -906,6 +921,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
       el('th', { class: 'l', text: 'Side' }), el('th', { class: 'l', text: 'File' }), el('th', { class: 'l', text: 'Status' }), el('th', { text: 'Avg FPS' }),
       el('th', { text: '1% low avg' }), el('th', { text: 'P99 fps' }), el('th', { text: 'P99 ms' }), el('th', { text: 'Stutter %' }),
       el('th', { text: '> 250 ms' }), el('th', { text: 'VRAM peak MB' }), el('th', { class: 'l', text: 'Cold cache' }),
+      el('th', { class: 'l', text: 'Story intro' }),
       el('th', { class: 'l', text: 'Frame gen' }), el('th', { class: 'l', text: 'Background' }), el('th', { class: 'l', text: 'Settings' }),
       el('th', { class: 'l', text: 'Verified' }))));
     const body = el('tbody');
@@ -913,12 +929,17 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
       const status = r.prewarm ? 'prewarm (not measured)' : (r.valid ? 'valid' : 'invalid: ' + (r.invalid_reason || '?'));
       const verified = r.verified === null ? el('td', { class: 'l muted', text: 'not checked' })
         : (r.verified ? el('td', { class: 'l good', text: '✔ PASS' }) : el('td', { class: 'l bad', text: '✖ FAIL' }));
+      const intro = r.story_intro === 'running' ? el('td', { class: 'l bad', text: '⚠ running' })
+        : (r.story_intro === 'unknown' ? el('td', { class: 'l muted', text: 'unknown' })
+        : (r.story_intro === 'not_running' ? el('td', { class: 'l muted', text: 'no' })
+        : el('td', { class: 'l muted', text: 'n/a' })));
       const pick = function () { if (r.dt.length) { STATE.sel[r.group] = r; STATE.xDom = null; buildControls(); renderCharts(); } };
       body.append(el('tr', { class: r.dt.length ? 'click' : null, tabindex: r.dt.length ? 0 : null, onclick: pick, onkeydown: function (e) { if (e.key === 'Enter') pick(); } },
         el('td', { text: sideName(r.group) }), el('td', { class: 'l', text: r.file }), el('td', { class: 'l', text: status }),
         el('td', { text: fmt(r.m.avg_fps, 1) }), el('td', { text: fmt(r.m.low_1pct_avg_fps, 1) }), el('td', { text: fmt(r.m.p99_fps, 1) }),
         el('td', { text: fmt(r.m.p99_ms, 2) }), el('td', { text: fmt(r.m.stutter_pct, 2) }), el('td', { text: fmt(r.m.hitches_250ms, 0) }),
         el('td', { text: fmt(r.m.vram_peak_mb, 0) }), el('td', { class: r.cold ? 'l bad' : 'l muted', text: r.cold ? '⚠ suspected' : 'no' }),
+        intro,
         el('td', { class: r.fg === 'FG:Off' ? 'l muted' : 'l bad', text: r.fg }),
         el('td', { class: r.clean === 'CLEAN' ? 'l muted' : (r.clean === null ? 'l muted' : 'l bad'), text: (r.clean === 'CLEAN' || r.clean === null ? '' : '⚠ ') + r.clean_text }),
         el('td', { class: 'l ' + r.seal_class, title: r.settings_label, text: (r.seal_class === 'good' ? '✔ ' : '') + r.seal }),
@@ -926,6 +947,63 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
     });
     t.append(body);
     document.getElementById('runs').replaceChildren(t);
+  }
+  function buildPasses() {
+    const card = document.getElementById('passes-card');
+    const rows = [];
+    RUNS.forEach(function (r) {
+      (r.passes || []).forEach(function (p) {
+        if (p && typeof p === 'object') rows.push({ r: r, p: p });
+      });
+    });
+    card.hidden = !rows.length;
+    if (!rows.length) return;
+    const t = el('table');
+    t.append(el('thead', null, el('tr', null,
+      el('th', { class: 'l', text: 'Side' }), el('th', { class: 'l', text: 'File' }), el('th', { text: 'Pass' }),
+      el('th', { class: 'l', text: 'Name' }), el('th', { text: 'Frames' }), el('th', { text: 'Duration s' }),
+      el('th', { text: 'Avg FPS' }), el('th', { text: '1% low avg' }), el('th', { text: 'P50 ms' }),
+      el('th', { text: 'P95 ms' }), el('th', { text: 'P99 ms' }))));
+    const body = el('tbody');
+    rows.forEach(function (it) {
+      const p = it.p;
+      body.append(el('tr', null,
+        el('td', { class: 'l', text: sideName(it.r.group) }), el('td', { class: 'l', text: it.r.file }),
+        el('td', { text: p.index != null ? String(p.index) : 'n/a' }),
+        el('td', { class: 'l', text: p.name != null ? String(p.name) : 'n/a' }),
+        el('td', { text: fmt(p.frames, 0) }), el('td', { text: fmt(p.duration_s, 2) }),
+        el('td', { text: fmt(p.avg_fps, 1) }), el('td', { text: fmt(p.low_1pct_avg_fps, 1) }),
+        el('td', { text: fmt(p.p50_ms, 2) }), el('td', { text: fmt(p.p95_ms, 2) }), el('td', { text: fmt(p.p99_ms, 2) })));
+    });
+    t.append(body);
+    document.getElementById('passes').replaceChildren(t);
+  }
+  function buildCollectors() {
+    const card = document.getElementById('collectors-card');
+    const rows = [];
+    RUNS.forEach(function (r) {
+      (r.collectors || []).forEach(function (c) { rows.push({ r: r, c: c }); });
+    });
+    card.hidden = !rows.length;
+    if (!rows.length) return;
+    const t = el('table');
+    t.append(el('thead', null, el('tr', null,
+      el('th', { class: 'l', text: 'Side' }), el('th', { class: 'l', text: 'File' }),
+      el('th', { class: 'l', text: 'Collector' }), el('th', { class: 'l', text: 'Metric' }),
+      el('th', { text: 'Samples' }), el('th', { text: 'Min' }), el('th', { text: 'Mean' }),
+      el('th', { text: 'P50' }), el('th', { text: 'P95' }), el('th', { text: 'Max' }))));
+    const body = el('tbody');
+    rows.forEach(function (it) {
+      const c = it.c;
+      body.append(el('tr', null,
+        el('td', { class: 'l', text: sideName(it.r.group) }), el('td', { class: 'l', text: it.r.file }),
+        el('td', { class: 'l', text: c.collector }), el('td', { class: 'l', text: c.metric }),
+        el('td', { text: fmt(c.samples, 0) }), el('td', { text: fmt(c.min, 3) }),
+        el('td', { text: fmt(c.mean, 3) }), el('td', { text: fmt(c.p50, 3) }),
+        el('td', { text: fmt(c.p95, 3) }), el('td', { text: fmt(c.max, 3) })));
+    });
+    t.append(body);
+    document.getElementById('collectors').replaceChildren(t);
   }
   function buildDefs() {
     const dl = document.getElementById('defs');
@@ -1206,7 +1284,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
           const s = grp.summary.metrics[m[0]];
           return { text: s ? fmt(s.mean, m[2]) + (s.n > 1 ? ' ±' + fmt(s.spread_pct, 1) + '%' : '') : 'n/a', cls: null };
         },
-        vs: function (grp) { return verdictText(grp.compare ? grp.compare.metrics[m[0]] : null); }
+        vs: function (grp) { return verdictText(grp.compare ? grp.compare.metrics[m[0]] : null, grp.compare); }
       });
     }
     rows.push({ header: 'System' });
@@ -1331,6 +1409,8 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
   }
 
   buildControls();
+  buildPasses();
+  buildCollectors();
   buildRuns();
   buildDefs();
   buildFooter();

@@ -18,9 +18,12 @@
 //! A, [`settings::compare`] over the valid measured runs of both sides; the
 //! page only displays them.
 
+use std::path::Path;
+
 use serde_json::{Value, json};
 
 use crate::analysis::STREAMING_BIT;
+use crate::collectors::{self, CollectorMetricSummary};
 use crate::report::{FrameSample, round};
 use crate::{series, settings};
 
@@ -70,6 +73,37 @@ pub struct ReportRun {
     pub frames: Vec<FrameSample>,
     /// Outcome of `verify::verify_run`, `None` if not checked.
     pub verified: Option<bool>,
+    /// Optional external collector summaries aligned from `<dir>/metrics/*.jsonl`.
+    pub collectors: Vec<CollectorMetricSummary>,
+}
+
+impl ReportRun {
+    /// Loads any external `<dir>/metrics/*.jsonl` collector samples aligned to
+    /// this run's half-open `[capture_start_qpc_ns, capture_end_qpc_ns)` window.
+    pub fn attach_collectors_from_dir(&mut self, dir: &Path) {
+        self.attach_collectors_from_metrics_dir(&dir.join("metrics"));
+    }
+
+    /// Loads external `<metrics_dir>/*.jsonl` collector samples directly from
+    /// `metrics_dir` (supporting launcher-owned `BENCHMARK_METRICS_DIR`).
+    pub fn attach_collectors_from_metrics_dir(&mut self, metrics_dir: &Path) {
+        let Some(start) = self
+            .doc
+            .pointer("/run/capture_start_qpc_ns")
+            .and_then(Value::as_u64)
+        else {
+            return;
+        };
+        let Some(end) = self
+            .doc
+            .pointer("/run/capture_end_qpc_ns")
+            .and_then(Value::as_u64)
+        else {
+            return;
+        };
+        let loaded = collectors::load_metrics_folder(metrics_dir, start, end);
+        self.collectors = loaded.summaries;
+    }
 }
 
 /// The files of one run as read back from its series folder.
@@ -105,6 +139,7 @@ pub fn report_run(group: &str, f: &RunFiles<'_>) -> Result<ReportRun, String> {
         doc,
         frames,
         verified: Some(check.passed()),
+        collectors: Vec::new(),
     })
 }
 
@@ -160,6 +195,9 @@ fn run_json(r: &ReportRun, group: usize) -> Value {
             .get("background")
             .filter(|b| !b.is_null())
             .map_or_else(|| "not sampled".to_owned(), crate::background::verdict_from_json),
+        "story_intro": d.get("story_intro").cloned().unwrap_or(Value::Null),
+        "passes": project_passes(d),
+        "collectors": r.collectors.iter().map(CollectorMetricSummary::to_json).collect::<Vec<_>>(),
         "seal": d.pointer("/settings/seal").and_then(Value::as_str).unwrap_or("not recorded"),
         "seal_class": if d.pointer("/settings/compliance/rated") == Some(&Value::Bool(true)) {
             "good"
@@ -186,6 +224,34 @@ fn run_json(r: &ReportRun, group: usize) -> Value {
         },
         "sys": system_json(d),
     })
+}
+
+/// Projects only well-typed pass objects for embedding in `report.html`,
+/// dropping `null`/non-object entries from tampered or corrupt JSON so the
+/// template can never throw on `p.index` / `p.name`.
+fn project_passes(d: &Value) -> Value {
+    let Some(list) = d.get("passes").and_then(Value::as_array) else {
+        return json!([]);
+    };
+    let projected: Vec<Value> = list
+        .iter()
+        .filter_map(|p| {
+            let obj = p.as_object()?;
+            let num = |k: &str| obj.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
+            Some(json!({
+                "index": obj.get("index").and_then(Value::as_u64),
+                "name": obj.get("name").and_then(Value::as_str),
+                "frames": obj.get("frames").and_then(Value::as_u64),
+                "duration_s": num("duration_s"),
+                "avg_fps": num("avg_fps"),
+                "low_1pct_avg_fps": num("low_1pct_avg_fps"),
+                "p50_ms": num("p50_ms"),
+                "p95_ms": num("p95_ms"),
+                "p99_ms": num("p99_ms"),
+            }))
+        })
+        .collect();
+    Value::Array(projected)
 }
 
 /// MiB as whole GiB, rounded as the TXT summary rounds the RAM; `None` for
@@ -490,7 +556,13 @@ pub fn render_checked(runs: &[ReportRun], sides: &[SideCheck], generated_utc: &s
         .collect();
     let definitions = runs
         .iter()
+        .filter(|r| r.verified == Some(true))
         .find_map(|r| r.doc.get("definitions").filter(|d| d.is_object()).cloned())
+        .or_else(|| {
+            runs.iter()
+                .filter(|r| r.verified != Some(false))
+                .find_map(|r| r.doc.get("definitions").filter(|d| d.is_object()).cloned())
+        })
         .unwrap_or_else(crate::report::definitions_json);
     let data = json!({
         "version": crate::MOD_VERSION,
@@ -522,6 +594,7 @@ mod tests {
             doc: rep.to_json(&Config::default()),
             frames,
             verified: Some(true),
+            collectors: Vec::new(),
         }
     }
 
@@ -593,6 +666,7 @@ mod tests {
                 doc: rep.to_json(&c),
                 frames: Vec::new(),
                 verified: None,
+                collectors: Vec::new(),
             }
         };
         let d = data_of(&render(&[make(1, 1, Some(1.0)), make(2, 2, Some(9.5)), make(3, 1, None)], "x").unwrap());
@@ -625,6 +699,7 @@ mod tests {
                 doc: rep.to_json(&c),
                 frames: Vec::new(),
                 verified: None,
+                collectors: Vec::new(),
             }
         };
         let runs = [
@@ -668,6 +743,7 @@ mod tests {
                 doc: rep.to_json(&Config::default()),
                 frames: Vec::new(),
                 verified: None,
+                collectors: Vec::new(),
             }
         };
         let mut low_hair = sample_snapshot().to_json();
@@ -935,5 +1011,71 @@ mod tests {
             assert!(!TEMPLATE.contains(sink), "{sink}");
         }
         assert!(TEMPLATE.contains("textContent"));
+    }
+
+    #[test]
+    fn html_exports_story_intro_passes_collectors_and_prefers_verified_definitions() {
+        use crate::collectors::CollectorMetricSummary;
+        use crate::report::{PassSummary, QpcWindow, StoryIntro};
+
+        let mut bad = run("A", 1, 60.0, false, false);
+        bad.verified = Some(false);
+        bad.doc["definitions"] = json!({ "tampered": "not trusted" });
+
+        let mut good = run("A", 2, 60.0, false, false);
+        good.doc["story_intro"] = json!(StoryIntro::Running.key());
+        let pass = PassSummary {
+            index: 0,
+            name: "zone-1".into(),
+            frames: 1800,
+            duration_s: 30.0,
+            avg_fps: Some(60.0),
+            p50_ms: Some(16.6),
+            p95_ms: Some(17.1),
+            p99_ms: Some(18.0),
+            low_1pct_avg_fps: Some(55.5),
+            qpc_window: Some(QpcWindow {
+                qpc_hz: 10_000_000,
+                start_ticks: 1_000_000,
+                end_ticks: 301_000_000,
+            }),
+        };
+        good.doc["passes"] = json!([pass.to_json()]);
+        good.collectors.push(CollectorMetricSummary {
+            collector: "kelvaroq".into(),
+            metric: "memory.latency_ns".into(),
+            samples: 10,
+            min: 75.0,
+            mean: 82.0,
+            p50: 81.0,
+            p95: 90.0,
+            max: 92.0,
+            series: vec![[0.0, 80.0], [1.0, 84.0]],
+        });
+
+        let page = render(&[bad, good], "2026-12-15T12:00:00Z").unwrap();
+        let d = data_of(&page);
+        assert!(
+            d["definitions"].get("tampered").is_none()
+                && d["definitions"]["native_engine_fps"].is_string(),
+            "verified run definitions must take precedence over failed run"
+        );
+        assert_eq!(d["runs"][1]["story_intro"], json!("running"));
+        assert_eq!(d["runs"][1]["passes"][0]["name"], json!("zone-1"));
+        assert_eq!(d["runs"][1]["collectors"][0]["collector"], json!("kelvaroq"));
+        for needle in ["Story intro", "passes-card", "collectors-card", "buildPasses", "buildCollectors"] {
+            assert!(TEMPLATE.contains(needle), "{needle}");
+        }
+
+        // Tampered/corrupt `"passes": [null, 42, {valid}]` must drop non-objects
+        // cleanly instead of crashing `buildPasses()` in the template.
+        let mut corrupt = run("A", 3, 60.0, false, false);
+        corrupt.verified = Some(false);
+        corrupt.doc["passes"] = json!([Value::Null, 42, { "index": 0, "name": "ok-pass", "frames": 10 }]);
+        let page2 = render(&[corrupt], "2026-12-15T12:00:00Z").unwrap();
+        let d2 = data_of(&page2);
+        let arr = d2["runs"][0]["passes"].as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["name"], json!("ok-pass"));
     }
 }

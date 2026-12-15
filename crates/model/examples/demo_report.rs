@@ -183,6 +183,7 @@ fn run(side: &str, index: u32, prewarm: bool, p: &Profile, seed: u64) -> ReportR
         doc,
         frames: rows,
         verified: Some(check.passed()),
+        collectors: Vec::new(),
     }
 }
 
