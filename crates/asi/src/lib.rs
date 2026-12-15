@@ -352,7 +352,7 @@ mod tests {
             image_base: title::PREFERRED_BASE as *mut c_void,
             image_size: u64::from(title::PE_SIZE_OF_IMAGE),
             // Bogus non-null pointer: must never be dereferenced.
-            exe_path: 0x1 as *const u16,
+            exe_path: std::ptr::dangling::<u16>(),
         };
         assert_eq!(validate_title_info(&good), Some(title::PREFERRED_BASE));
 

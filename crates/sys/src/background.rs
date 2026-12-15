@@ -122,7 +122,7 @@ pub fn gpu_split_excluding(
     }
     let mut engines: Vec<Engine> = Vec::new();
     let mut invalid = 0u32;
-    for (i, &pct) in items {
+    for &(i, pct) in items {
         let Some(eng) = i.eng else { continue };
         if adapter.is_some_and(|a| a != i.luid) {
             continue;
