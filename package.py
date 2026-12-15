@@ -37,7 +37,7 @@ def copy_licenses(output):
     """Every license a binary distribution must carry. A missing one stops the build."""
     output.mkdir()
     files = {
-        "VIrage": ROOT / "LICENSE-VIRAGE",
+        "VIrage": ROOT / "LICENSE",
         "Python": Path(sys.base_prefix) / "LICENSE.txt",
         # Compiled into virage.dll (Cargo.lock): windows-sys and windows-link, MIT.
         "windows-sys": ROOT / "packaging/windows-sys-LICENSE.txt",

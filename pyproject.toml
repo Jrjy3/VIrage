@@ -5,10 +5,10 @@ description = "Reproducible benchmark runner for a recent, widely known retail g
 readme = "packaging/PYPI.md"
 requires-python = ">=3.12"
 dependencies = []
-# The wheel holds virage.dll (MIT, with windows-sys, MIT); native addresses from the
+# The wheel holds virage.dll (GPL-3.0-or-later, with windows-sys, MIT); native addresses from the
 # GTA VI NativeDB (CC BY 4.0).
-license = "MIT AND CC-BY-4.0"
-license-files = ["LICENSE-VIRAGE"]
+license = "GPL-3.0-or-later AND CC-BY-4.0"
+license-files = ["LICENSE"]
 authors = [{ name = "The VIrage Team" }]
 keywords = ["benchmark", "performance", "frametime"]
 classifiers = [

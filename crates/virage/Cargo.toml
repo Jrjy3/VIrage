@@ -2,7 +2,7 @@
 name = "virage"
 version = "0.7.0"
 edition = "2024"
-license = "MIT"
+license.workspace = true
 publish = false
 description = "VIrage's in-game DLL: starts GTA VI 1.0.2.1 straight into the world for the benchmark"
 
