@@ -113,7 +113,7 @@ checklist to ship **v1.0** (Discussion #33).
   `worker.rs`, add backend capability checks for traffic/ped density, validate
   `EnvSchedule` ordering at construction, and define versioned roll/FOV
   semantics.
-- [ ] **E4 · External collector pipeline (`BENCHMARK_METRICS_DIR`)**:
+- [x] **E4 · External collector pipeline (`BENCHMARK_METRICS_DIR`)**:
   Ensure every unified run exports `BENCHMARK_METRICS_DIR`, records
   `capture_start_qpc_ns` / `capture_end_qpc_ns` per pass and overall, aligns
   boundary conventions with `docs/collectors.md`, and preserves raw
