@@ -23,7 +23,7 @@ use benchflight_model::analysis::{STREAMING_BIT, WarmupSummary};
 use benchflight_model::config::RunKind;
 use benchflight_model::math::Vec3;
 use benchflight_model::reasons;
-use benchflight_model::report::FrameSample;
+use benchflight_model::report::{FrameSample, StoryIntro};
 use benchflight_model::route::{ArcSpline, FlightRoute};
 
 use crate::envlock::EnvTarget;
@@ -156,6 +156,8 @@ pub struct Ack {
     pub player_pos: Option<Vec3>,
     pub failure: Option<String>,
     pub restore: Option<RestoreAck>,
+    /// The title's story introduction at the run's first script tick.
+    pub story_intro: Option<StoryIntro>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,6 +219,9 @@ pub struct RunResult {
     pub duplicate_commits: u64,
     pub restore: Option<RestoreAck>,
     pub weather_applied: bool,
+    /// The title's story introduction when the run started (`None`: not
+    /// checked, the script side never ticked for this run).
+    pub story_intro: Option<StoryIntro>,
     /// QPC of the warm-up frame that started the measurement: the measured
     /// window is `(measure_start_qpc, measure_end_qpc]`.
     pub measure_start_qpc: Option<u64>,
@@ -267,6 +272,8 @@ pub struct Engine {
     notes: Vec<String>,
     ack: Ack,
     restore: Option<RestoreAck>,
+    /// The first state the script side reported for this run.
+    story_intro: Option<StoryIntro>,
     result: Option<RunResult>,
 }
 
@@ -660,6 +667,7 @@ impl Engine {
             duplicate_commits: self.duplicate_commits,
             restore,
             weather_applied: self.ack.weather_applied,
+            story_intro: self.story_intro,
             measure_start_qpc: self.measure_start_qpc,
             measure_end_qpc: self.measure_end_qpc,
         });
@@ -723,6 +731,7 @@ impl Engine {
         for n in &a.notes {
             self.note(n.clone());
         }
+        self.story_intro = self.story_intro.or(a.story_intro);
         if a.restore.is_some() {
             self.restore = a.restore;
         }
@@ -838,6 +847,36 @@ pub(crate) mod tests {
             }
             panic!("run did not finish; phase {:?}", self.engine.phase());
         }
+    }
+
+    /// The state the script side read at the run's start reaches the
+    /// result (and so `story_intro` of the run document), run by run.
+    #[test]
+    fn the_story_intro_at_the_start_reaches_the_run_result() {
+        let fly = |sim: &mut Sim| {
+            sim.frame(16.0, 0, false, 1);
+            sim.engine.start(plan(SHIPPED_ROUTES[0].1)).unwrap();
+            sim.run_to_end(1000.0 / 60.0, 10_000)
+        };
+        let mut sim = Sim::new();
+        assert_eq!(fly(&mut sim).story_intro, Some(StoryIntro::NotRunning));
+        // A fresh start: both start-up scripts run.
+        sim.scripts = FakeScripts::fresh_start();
+        let r = fly(&mut sim);
+        assert_eq!(r.story_intro, Some(StoryIntro::Running), "{:?}", r.notes);
+        assert!(r.notes.iter().any(|n| n.contains("story introduction is running")), "{:?}", r.notes);
+        // Ended (harness mode) before the next run.
+        for t in sim.scripts.threads.borrow_mut().iter_mut() {
+            t.state = crate::title::startup::STATE_ENDED;
+        }
+        assert_eq!(fly(&mut sim).story_intro, Some(StoryIntro::NotRunning));
+        sim.scripts.unreadable.set(true);
+        assert_eq!(fly(&mut sim).story_intro, Some(StoryIntro::Unknown));
+        // A run the script side never ticked for: not checked.
+        let mut e = Engine::default();
+        e.start(plan(SHIPPED_ROUTES[0].1)).unwrap();
+        e.force_finish(reasons::USER_ABORT);
+        assert_eq!(e.take_result().map(|r| r.story_intro), Some(None));
     }
 
     #[test]

@@ -330,6 +330,9 @@ pub struct RunReport {
     pub measurement_start_utc: Option<String>,
     /// The live status overlay during this run; `None` if not recorded.
     pub overlay: Option<OverlayRecord>,
+    /// The title's story introduction when the run started; `None` if not
+    /// checked (the run ended before its first script tick).
+    pub story_intro: Option<StoryIntro>,
     pub notes: Vec<String>,
     pub integrity: Integrity,
 }
@@ -356,6 +359,45 @@ impl OverlayRecord {
             (OverlayMode::Off, false) => "off".to_owned(),
             (m, true) => format!("{}, on screen while measuring", m.key()),
             (m, false) => format!("{}, not on screen while measuring", m.key()),
+        }
+    }
+}
+
+/// Whether the title's story introduction ran when a run started: while
+/// it runs the title renders a much lighter scene (AUDIT #95), so such a run
+/// is not comparable with runs without it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoryIntro {
+    /// Neither start-up script ran.
+    NotRunning,
+    /// `story000` or the script beside it ran.
+    Running,
+    /// The title's script list could not be read.
+    Unknown,
+}
+
+impl StoryIntro {
+    /// Every value as the run document writes it.
+    pub const KEYS: [&'static str; 3] = ["not_running", "running", "unknown"];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::NotRunning => Self::KEYS[0],
+            Self::Running => Self::KEYS[1],
+            Self::Unknown => Self::KEYS[2],
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        [Self::NotRunning, Self::Running, Self::Unknown].into_iter().find(|s| s.key() == key)
+    }
+
+    /// The TXT summary's words.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::NotRunning => "not running",
+            Self::Running => "RUNNING (the title renders a much lighter scene: not comparable with runs without it)",
+            Self::Unknown => "unknown (the title's script list could not be read)",
         }
     }
 }
@@ -520,6 +562,7 @@ pub fn definitions_json() -> Value {
         "measurement_start_utc": "UTC wall time of the measurement's time origin (elapsed_ms = 0) with milliseconds, from a QueryPerformanceCounter / system time pair taken right after the run.",
         "restore_error_m": "Player flights: the distance between the player's position before the run and right after the restore put it back, read in the same script tick as the placement (it shows that the title took the position, not later physics). Camera flights: how far the untouched player moved during the run.",
         "overlay": "The live status overlay: a window of its own above the game (click-through, never focused), not drawn into the game's frames. mode = the mode in effect (on: shown whenever the game is the foreground window; between_runs: hidden while a run measures and 2 s before; off: no window). shown_while_measuring = the overlay was on screen at one of its updates (4 a second) while this run measured. null = not recorded.",
+        "story_intro": "Whether the title's story introduction (the start-up script story000 and the script beside it) was running when this run started, read from the title's script list on the run's first script tick, before anything was moved: not_running; running = the title renders a much lighter scene while it runs, so this run is not comparable with runs without it; unknown = the script list could not be read. null = not checked (the run ended before its first script tick).",
         "frame_generation": format!("Present_Start events (IDs 42/55) of the Microsoft-Windows-DXGI ETW provider for this process only, counted in the measured QPC window on the busiest swap chain, divided by the title frames of the window (CSV rows). ratio >= {} = generated pictures (fg_detected), multiplier_est = round(ratio). No hook, no DXGI object of the title is touched. Needs a member of 'Performance Log Users' or an administrator; otherwise status = unavailable.", framegen::FG_RATIO_THRESHOLD),
         "settings": "The title's settings, only read (never written), at the start and at the end of the measurement: the 117 members of the reflected graphics/advanced/video structures of the settings manager's current block, its base profile (Series S / Series X), the applied output size and scaling mode and the final render size. fingerprint = SHA-256 of 'benchflight.settings.v1\\n' + the canonical JSON of the base profile and every member except display calibration (HDR brightness, black level, gamma) and the adapter/monitor choice. seal: VALIDATED \u{b7} <PRESET> when the run meets config.preset (output size, base profile, motion blur off, frame generation measured off, a valid prewarm run with the same fingerprint, settings applied and unchanged during the run, a valid run); CUSTOM (NON-COMPLIANT: <reasons>) when it does not; CUSTOM / UNRANKED without a preset; NOT RATED (prewarm run) for the prewarm run.",
         "background": format!("Every process except the title's, numbers only (no names). Process count: K32EnumProcesses (average and peak). RAM in use by others = installed - available - the title's working set; it therefore includes the kernel, drivers and the file cache in use, and the title's own memory outside its working set (modified pages). CPU of others = system busy time - the title's (GetSystemTimes / GetProcessTimes), as a share of all processors. VRAM of others = PDH 'GPU Process Memory(*)\\Local Usage' of every other process on the title's adapter (MiB = 2^20 bytes). GPU, per engine of the title's adapter, from the summed 'GPU Engine(*)\\Utilization Percentage': gpu_game_pct = the title's busiest engine, gpu_contention_pct = the others' share of that engine, gpu_other_pct = the others' busiest engine; Windows attributes engine time per process and under contention those shares can overlap, so a sample whose gpu_game_pct + gpu_contention_pct exceeds {} % is counted in gpu_overlap_samples and decides nothing. One sample every {} s from the start of the measurement plus a 1 s baseline before the run. ELEVATED_BACKGROUND_LOAD when cpu_other_avg >= {} %, the average gpu_contention_pct of the consistent samples >= {} %, vram_other_avg >= max({} MiB, {} x vram_total) or ram_available_min < {} MiB.", background::GPU_OVERLAP_MAX_PCT, background::INTERVAL_S, background::CPU_OTHER_AVG_MAX_PCT, background::GPU_CONTENTION_AVG_MAX_PCT, background::VRAM_OTHER_AVG_MAX_MIB, background::VRAM_OTHER_AVG_MAX_SHARE, background::RAM_AVAILABLE_MIN_MIB),
@@ -696,6 +739,7 @@ impl RunReport {
             "background": self.background.as_ref().map_or(Value::Null, BackgroundLoad::to_json),
             "settings": self.settings.to_json(&self.facts(config)),
             "overlay": self.overlay.map_or(Value::Null, OverlayRecord::to_json),
+            "story_intro": self.story_intro.map_or(Value::Null, |s| Value::from(s.key())),
             "definitions": definitions_json(),
             "notes": self.notes,
             "integrity": {
@@ -847,6 +891,9 @@ impl RunReport {
         if let Some(o) = self.overlay {
             t += &format!("Overlay: {}\n", o.describe());
         }
+        if let Some(s) = self.story_intro {
+            t += &format!("Story introduction at the start: {}\n", s.describe());
+        }
         let s = self.settings.to_json(&self.facts(config));
         t += &format!(
             "Settings: {} | {}\n",
@@ -920,18 +967,20 @@ pub fn csv_meta(doc: &Value) -> Vec<(String, String)> {
             doc.pointer("/settings/status").and_then(Value::as_str).unwrap_or("not recorded")
         ),
     };
-    // One line each: a line break inside a value becomes a space here, so
-    // the writer and the verifier see the same text.
-    [
+    let mut lines = vec![
         ("benchflight_csv", CSV_VERSION.to_string()),
         ("frame_generation", fg),
         ("system_cleanliness", bg),
         ("settings_seal", seal),
         ("settings_label", label),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_owned(), v.replace(['\r', '\n'], " ")))
-    .collect()
+    ];
+    // Only in documents that record it, so older CSVs keep their header.
+    if let Some(s) = doc.get("story_intro") {
+        lines.push(("story_intro", s.as_str().unwrap_or("n/a (not checked)").to_owned()));
+    }
+    // One line each: a line break inside a value becomes a space here, so
+    // the writer and the verifier see the same text.
+    lines.into_iter().map(|(k, v)| (k.to_owned(), v.replace(['\r', '\n'], " "))).collect()
 }
 
 /// Completes `report` from the measured frames exactly as the `.asi` does:
@@ -1242,6 +1291,12 @@ pub fn validate_run(doc: &Value) -> Result<(), Vec<String>> {
                 errs.push("an overlay that is off was never on screen".into());
             }
         }
+    }
+    // Absent in documents written before it was recorded.
+    match doc.get("story_intro") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(s)) if StoryIntro::from_key(s).is_some() => {}
+        Some(_) => errs.push("`story_intro` must be null, not_running, running or unknown".into()),
     }
     if doc.pointer("/cold_cache/suspected") != doc.get("suspected_cold_cache") {
         errs.push("cold_cache.suspected must equal suspected_cold_cache".into());
@@ -1780,6 +1835,53 @@ pub(crate) mod tests {
         }
         doc.as_object_mut().unwrap().remove("overlay");
         assert!(validate_run(&doc).is_ok(), "documents from before the overlay stay valid");
+    }
+
+    #[test]
+    fn the_story_intro_at_the_start_is_recorded_in_json_csv_txt_and_the_report_hash() {
+        let c = Config::default();
+        // Not checked: null, a CSV line that says so, no TXT line.
+        let plain = sample_report(1, 60.0, true);
+        let doc = plain.to_json(&c);
+        assert_eq!(doc["story_intro"], Value::Null);
+        validate_run(&doc).unwrap();
+        assert!(csv_meta(&doc).contains(&("story_intro".to_owned(), "n/a (not checked)".to_owned())));
+        assert!(!plain.to_txt(&c).contains("Story introduction"));
+        assert!(definitions_json()["story_intro"].as_str().unwrap().contains("lighter scene"));
+        let cases = [
+            (StoryIntro::NotRunning, "not_running", "not running"),
+            (StoryIntro::Running, "running", "RUNNING (the title renders a much lighter scene: not comparable with runs without it)"),
+            (StoryIntro::Unknown, "unknown", "unknown (the title's script list could not be read)"),
+        ];
+        for (state, key, words) in cases {
+            let mut r = sample_report(1, 60.0, true);
+            r.story_intro = Some(state);
+            let doc = r.to_json(&c);
+            validate_run(&doc).unwrap();
+            assert_eq!(doc["story_intro"], json!(key));
+            assert_eq!(StoryIntro::from_key(key), Some(state));
+            assert!(csv_meta(&doc).contains(&("story_intro".to_owned(), key.to_owned())));
+            let t = r.to_txt(&c);
+            assert!(t.contains(&format!("\nStory introduction at the start: {words}\n")), "{t}");
+        }
+        assert_eq!(StoryIntro::from_key("RUNNING"), None);
+        // Part of the hashed document: changing it breaks the report hash.
+        let mut r = sample_report(1, 60.0, true);
+        r.story_intro = Some(StoryIntro::Running);
+        let mut doc = r.to_json(&c);
+        let h = doc["integrity"]["report_sha256"].as_str().unwrap().to_owned();
+        assert_eq!(report_sha256(&doc), h);
+        doc["story_intro"] = json!("not_running");
+        assert_ne!(report_sha256(&doc), h);
+        // The validator refuses anything but the three words and null.
+        for bad in [json!("RUNNING"), json!(""), json!(true), json!(0), json!({ "state": "running" })] {
+            doc["story_intro"] = bad.clone();
+            assert!(validate_run(&doc).is_err(), "{bad}");
+        }
+        // Documents from before it was recorded: valid, and no CSV line.
+        doc.as_object_mut().unwrap().remove("story_intro");
+        assert!(validate_run(&doc).is_ok());
+        assert!(csv_meta(&doc).iter().all(|(k, _)| k != "story_intro"));
     }
 
     #[test]

@@ -271,17 +271,15 @@ impl ScriptThreads for Title {
         unsafe { (s.faded_out)() != 0 }
     }
 
-    fn threads(&self) -> Vec<ScriptThread> {
+    fn threads(&self) -> Option<Vec<ScriptThread>> {
         use title::startup as st;
-        if self.startup.is_none() {
-            return Vec::new();
-        }
+        self.startup.as_ref()?;
         let count = self.get::<u16>(st::THREAD_COUNT);
         let array = self.get::<u64>(st::THREADS);
         if count == 0 || count > st::MAX_THREADS || !mem::ptr_ok(array) {
-            return Vec::new();
+            return None;
         }
-        (0..usize::from(count))
+        let list = (0..usize::from(count))
             .filter_map(|i| {
                 let t = mem::read_u64(array as usize + i * 8)?;
                 if !mem::ptr_ok(t) {
@@ -295,7 +293,8 @@ impl ScriptThreads for Title {
                     name_hash: mem::read_u32(t + st::THREAD_NAME_HASH)?,
                 })
             })
-            .collect()
+            .collect();
+        Some(list)
     }
 
     fn kill(&self, t: &ScriptThread) -> Option<u8> {
@@ -586,7 +585,7 @@ mod tests {
         FADED.store(0, Ordering::SeqCst);
         assert!(!t.screen_faded_out());
         // The list, as the title holds it.
-        let list = t.threads();
+        let list = t.threads().expect("a readable list");
         assert_eq!(list.len(), 5);
         assert_eq!((list[1].id, list[1].state, list[1].name_hash), (6, 2, st::STORY000));
         assert_eq!(list[1].addr, objects[1].as_ptr() as usize);
@@ -617,7 +616,7 @@ mod tests {
         assert_eq!([state(0), state(1), state(2), state(3)], [2, st::STATE_ENDED, 0, st::STATE_ENDED]);
         assert_eq!(skip.outcome().unwrap().ended, ["story000", "script 0x72E73A29"]);
         // An ended thread is never called again.
-        assert_eq!(t.kill(&t.threads()[1]), None);
+        assert_eq!(t.kill(&t.threads().unwrap()[1]), None);
         // Twice, with the reference's arguments (render 0, fourth 1).
         let cams: Vec<u32> = CAMS.iter().map(|c| c.load(Ordering::SeqCst)).collect();
         assert_eq!(cams, [2, 1, 0]);

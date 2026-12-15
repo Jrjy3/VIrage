@@ -71,8 +71,9 @@ pub trait ScriptThreads {
     /// The screen is faded out (loading screen or a fade): no script is
     /// ended then (the reference: the loading screen would stall).
     fn screen_faded_out(&self) -> bool;
-    /// The title's script threads.
-    fn threads(&self) -> Vec<ScriptThread>;
+    /// The title's script threads; `None` when the list cannot be read (the
+    /// start-up sites did not check out, or the list itself is not sane).
+    fn threads(&self) -> Option<Vec<ScriptThread>>;
     /// Ends `t` through the title's kill entry; the state read right after
     /// the call (`None`: not called, the thread or its kill entry did not
     /// check out).
@@ -91,14 +92,17 @@ pub fn is_running_boot_thread(t: &ScriptThread) -> bool {
     t.id != 0 && t.state < STATE_ENDED && boot_script(t.name_hash).is_some()
 }
 
-/// The start-up scripts running now, each once, in [`BOOT_SCRIPTS`] order.
-pub fn running_boot_scripts(w: &impl ScriptThreads) -> Vec<&'static str> {
-    let running: Vec<ScriptThread> = w.threads().into_iter().filter(is_running_boot_thread).collect();
-    BOOT_SCRIPTS
-        .iter()
-        .filter(|(h, _)| running.iter().any(|t| t.name_hash == *h))
-        .map(|(_, n)| *n)
-        .collect()
+/// The start-up scripts running now, each once, in [`BOOT_SCRIPTS`] order;
+/// `None` when the title's script list cannot be read.
+pub fn running_boot_scripts(w: &impl ScriptThreads) -> Option<Vec<&'static str>> {
+    let running: Vec<ScriptThread> = w.threads()?.into_iter().filter(is_running_boot_thread).collect();
+    Some(
+        BOOT_SCRIPTS
+            .iter()
+            .filter(|(h, _)| running.iter().any(|t| t.name_hash == *h))
+            .map(|(_, n)| *n)
+            .collect(),
+    )
 }
 
 /// What one tick did (the script side logs it).
@@ -181,7 +185,7 @@ impl StartupSkip {
             self.visible = true;
             events.push(Event::Visible);
         }
-        let running: Vec<ScriptThread> = w.threads().into_iter().filter(is_running_boot_thread).collect();
+        let running: Vec<ScriptThread> = w.threads().unwrap_or_default().into_iter().filter(is_running_boot_thread).collect();
         if running.is_empty() {
             if self.cams_again > 0 {
                 self.cams_again -= 1;
@@ -300,6 +304,8 @@ pub(crate) mod tests {
         pub player: Cell<bool>,
         pub faded: Cell<bool>,
         pub threads: RefCell<Vec<ScriptThread>>,
+        /// The list cannot be read (start-up sites off).
+        pub unreadable: Cell<bool>,
         pub refuse: Cell<bool>,
         pub kills: RefCell<Vec<u32>>,
         pub cams_off: Cell<u32>,
@@ -311,6 +317,7 @@ pub(crate) mod tests {
                 player: Cell::new(true),
                 faded: Cell::new(false),
                 threads: RefCell::new(threads),
+                unreadable: Cell::new(false),
                 refuse: Cell::new(false),
                 kills: RefCell::new(Vec::new()),
                 cams_off: Cell::new(0),
@@ -346,8 +353,8 @@ pub(crate) mod tests {
         fn screen_faded_out(&self) -> bool {
             self.faded.get()
         }
-        fn threads(&self) -> Vec<ScriptThread> {
-            self.threads.borrow().clone()
+        fn threads(&self) -> Option<Vec<ScriptThread>> {
+            (!self.unreadable.get()).then(|| self.threads.borrow().clone())
         }
         fn kill(&self, t: &ScriptThread) -> Option<u8> {
             self.kills.borrow_mut().push(t.id);
@@ -501,11 +508,13 @@ pub(crate) mod tests {
     fn running_scripts_are_listed_once_each_and_ended_ones_are_not() {
         let w = FakeScripts::fresh_start();
         w.threads.borrow_mut().push(thread(0x6000, 40, 3, STORY000));
-        assert_eq!(running_boot_scripts(&w), ["story000", "script 0x72E73A29"]);
+        assert_eq!(running_boot_scripts(&w).unwrap(), ["story000", "script 0x72E73A29"]);
         for t in w.threads.borrow_mut().iter_mut() {
             t.state = 6;
         }
-        assert!(running_boot_scripts(&w).is_empty());
+        assert_eq!(running_boot_scripts(&w), Some(Vec::new()));
+        w.unreadable.set(true);
+        assert_eq!(running_boot_scripts(&w), None, "an unreadable list is not an empty one");
         assert!(!is_running_boot_thread(&thread(0x1, 0, 2, STORY000)), "a free slot");
         assert!(!is_running_boot_thread(&thread(0x1, 3, 2, joaat("main"))));
     }

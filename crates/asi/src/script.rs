@@ -6,6 +6,7 @@
 
 use benchflight_model::config::RunKind;
 use benchflight_model::math::Vec3;
+use benchflight_model::report::StoryIntro;
 
 use crate::engine::{Ack, Order, RestoreAck};
 use crate::envlock::{EnvAccess, EnvLock};
@@ -56,6 +57,8 @@ pub struct ScriptSide {
     debt: Option<CollisionDebt>,
     /// This run looked for the title's start-up scripts.
     intro_checked: bool,
+    /// What it found (the run document's `story_intro`).
+    story_intro: Option<StoryIntro>,
     /// Harness start-up skip; survives the per-run reset.
     startup: StartupSkip,
 }
@@ -116,7 +119,12 @@ impl ScriptSide {
                         // Once per run, before the bind of a player flight.
                         self.intro_checked = true;
                         let running = running_boot_scripts(scripts);
-                        if !running.is_empty() {
+                        self.story_intro = Some(match running.as_deref() {
+                            None => StoryIntro::Unknown,
+                            Some([]) => StoryIntro::NotRunning,
+                            Some(_) => StoryIntro::Running,
+                        });
+                        if let Some(running) = running.filter(|r| !r.is_empty()) {
                             self.notes.push(intro_note(&running, follow.is_some()));
                         }
                     }
@@ -245,6 +253,7 @@ impl ScriptSide {
             player_pos: ped.position(),
             failure: self.failure.clone(),
             restore: self.restored,
+            story_intro: self.story_intro,
         }
     }
 }
@@ -377,6 +386,7 @@ mod tests {
         assert!(notes[0].contains("not comparable with runs without it"), "{notes:?}");
         assert!(notes[0].contains("take the player over"), "{notes:?}");
         assert!(a.player_bound, "a note, not a refusal");
+        assert_eq!(a.story_intro, Some(StoryIntro::Running), "the run document's member");
         let a = s.tick(&run(1, Some(Vec3::new(9.5, 9.0, 9.0)), "am_clear"), &w, &e, &sc).unwrap();
         assert!(intro(&a).is_empty(), "once per run");
         // A camera flight renders the same lighter scene: one note, without
@@ -387,9 +397,17 @@ mod tests {
         assert!(notes[0].contains("not comparable with runs without it") && !notes[0].contains("player"), "{notes:?}");
         let a = s.tick(&run(2, None, "am_clear"), &w, &e, &sc).unwrap();
         assert!(intro(&a).is_empty(), "once per run");
+        assert_eq!(a.story_intro, Some(StoryIntro::Running), "every ack of the run carries it");
         // Without the introduction: no note at all.
         let a = s.tick(&run(3, None, "am_clear"), &w, &e, &none()).unwrap();
         assert!(intro(&a).is_empty(), "{:?}", a.notes);
+        assert_eq!(a.story_intro, Some(StoryIntro::NotRunning));
+        // A script list that cannot be read is not an empty one.
+        let blind = none();
+        blind.unreadable.set(true);
+        let a = s.tick(&run(4, None, "am_clear"), &w, &e, &blind).unwrap();
+        assert!(intro(&a).is_empty(), "{:?}", a.notes);
+        assert_eq!(a.story_intro, Some(StoryIntro::Unknown));
         // Nothing of the introduction was touched.
         assert!(sc.kills.borrow().is_empty() && sc.cams_off.get() == 0);
     }

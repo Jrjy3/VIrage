@@ -27,6 +27,7 @@
 //! measured runs: a run that was skipped or invalidated does not make the
 //! results incomparable. Its own values stay in its row of `runs`.
 
+use crate::report::StoryIntro;
 use serde_json::{Value, json};
 
 pub const SERIES_SCHEMA: &str = "benchflight.series";
@@ -180,7 +181,7 @@ fn comparability(runs: &[&(String, Value)]) -> Value {
         crate::background::CLEAN
     };
     let settings = settings_compare(runs);
-    json!({
+    let mut out = json!({
         "frame_generation": match fg.as_slice() {
             [] => "FG:?".to_owned(),
             [one] => one.clone(),
@@ -197,7 +198,22 @@ fn comparability(runs: &[&(String, Value)]) -> Value {
             .flatten()
             .map(|d| d["setting"].clone())
             .collect::<Vec<_>>(),
-    })
+    });
+    // The runs measured while the story introduction ran (a much lighter
+    // scene). Only when the runs record it, so the summaries of runs written
+    // before it was recorded recompute unchanged.
+    if runs.iter().any(|(_, d)| d.get("story_intro").is_some()) {
+        out["story_intro_runs"] = json!(story_intro_runs(runs, StoryIntro::Running));
+    }
+    out
+}
+
+/// The run numbers of `runs` whose `story_intro` is `state`.
+fn story_intro_runs(runs: &[&(String, Value)], state: StoryIntro) -> Vec<u64> {
+    runs.iter()
+        .filter(|(_, d)| d.get("story_intro").and_then(Value::as_str) == Some(state.key()))
+        .map(|(_, d)| d.pointer("/run/index").and_then(Value::as_u64).unwrap_or(0))
+        .collect()
 }
 
 fn s(doc: &Value, ptr: &str) -> String {
@@ -322,6 +338,17 @@ pub fn series_summary(runs: &[(String, Value)], runs_planned: u32, notes: Vec<St
                 "run {}: first flight of its game process; the title's shader, pipeline and streaming caches started cold (a prewarm run, warmup_runs = 1, avoids it)",
                 d.pointer("/run/index").and_then(Value::as_u64).unwrap_or(0),
             ));
+        }
+    }
+    for (state, text) in [
+        (
+            StoryIntro::Running,
+            "the title's story introduction was running when it started; the title renders a much lighter scene then, so this run is not comparable with runs without it",
+        ),
+        (StoryIntro::Unknown, "whether the title's story introduction was running could not be read"),
+    ] {
+        for i in story_intro_runs(&sorted, state) {
+            warnings.push(format!("run {i}: {text}"));
         }
     }
     for (_, d) in &sorted {
@@ -461,6 +488,9 @@ pub fn series_txt(sum: &Value) -> String {
             c["settings"].as_str().unwrap_or("settings ?"),
             runs_of("cold_start_runs").map_or(String::new(), |r| format!(" | COLD START runs {r}")),
         );
+        if let Some(r) = runs_of("story_intro_runs") {
+            t += &format!("Story introduction running at the start of runs {r}: a much lighter scene, not comparable\n");
+        }
     }
     t += "\nRun  Valid  Avg FPS  1%avg  P99fps  P99 ms  Stut%  >250  VRAM MiB Cold  Stream  FG     Background  Invalid reason\n";
     for row in sum["runs"].as_array().into_iter().flatten() {
@@ -617,6 +647,21 @@ pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
         ));
     }
     for (side, x) in [(names.0, a), (names.1, b)] {
+        let intro: Vec<String> = x
+            .pointer("/comparability/story_intro_runs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(Value::to_string)
+            .collect();
+        if !intro.is_empty() {
+            notes.push(format!(
+                "{side} has runs measured during the title's story introduction ({}): the title renders a much lighter scene then, so they are not comparable with runs without it",
+                intro.join(", ")
+            ));
+        }
+    }
+    for (side, x) in [(names.0, a), (names.1, b)] {
         let cold: Vec<String> = x["runs"]
             .as_array()
             .into_iter()
@@ -753,6 +798,7 @@ mod tests {
                 "background_sampled_runs": 3,
                 "elevated_runs": [],
                 "cold_start_runs": [],
+                "story_intro_runs": [],
                 "settings": crate::settings::FAIR_MATCH,
                 "settings_differences": [],
             })
@@ -827,6 +873,7 @@ mod tests {
                 "background_sampled_runs": 2,
                 "elevated_runs": [],
                 "cold_start_runs": [],
+                "story_intro_runs": [],
                 "settings": FAIR_MATCH,
                 "settings_differences": [],
             })

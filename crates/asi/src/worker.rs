@@ -32,7 +32,7 @@ use benchflight_model::config::{Config, OverlayMode, RunKind, SHIPPED_INI};
 use benchflight_model::framegen::FrameGenCheck;
 use benchflight_model::reasons;
 use benchflight_model::report::{
-    BuildInfo, Integrity, OverlayRecord, RouteInfo, RunReport, SystemInfo, Telemetry, finish_run, series_folder_name,
+    BuildInfo, Integrity, OverlayRecord, RouteInfo, RunReport, StoryIntro, SystemInfo, Telemetry, finish_run, series_folder_name,
     series_id_of_folder, sha256_hex, utc_iso8601, utc_iso8601_ms, validate_run,
 };
 use benchflight_model::route::{ArcSpline, FlightRoute, MAX_ROUTE_BYTES, SHIPPED_ROUTES};
@@ -416,6 +416,7 @@ impl Context {
             first_flight_in_process: extras.first_flight_in_process,
             measurement_start_utc: extras.measurement_start_utc,
             overlay: extras.overlay,
+            story_intro: result.story_intro,
             notes,
             integrity: Integrity {
                 mod_sha256: self.mod_sha256.clone(),
@@ -1287,6 +1288,7 @@ fn skipped_result(kind: RunKind, reason: &str) -> RunResult {
         duplicate_commits: 0,
         restore: None,
         weather_applied: false,
+        story_intro: None,
         measure_start_qpc: None,
         measure_end_qpc: None,
     }
@@ -1559,6 +1561,20 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
         if let Some(t) = &measurement_start_utc {
             info!("{}: measurement started at {t} (UTC)", kind.stem());
         }
+        match result.story_intro {
+            Some(StoryIntro::Running) => {
+                warn!(
+                    "{}: the title's story introduction was running when it started (a much lighter scene: not comparable with runs without it)",
+                    kind.stem()
+                );
+                if kind != RunKind::Prewarm {
+                    overlay::warn("A run started during the story introduction: not comparable");
+                }
+            }
+            Some(StoryIntro::Unknown) => warn!("{}: whether the story introduction ran could not be read", kind.stem()),
+            Some(StoryIntro::NotRunning) => info!("{}: the story introduction was not running at the start", kind.stem()),
+            None => {}
+        }
         let (telemetry, background) = samplers.map_or_else(|| (Telemetry::default(), None), Samplers::finish);
         let frame_generation = frame_generation_check(&trace, &result);
         drop(trace);
@@ -1717,9 +1733,11 @@ mod tests {
             p.max_frames = plan(SHIPPED_ROUTES[0].1).max_frames;
             sim.engine.start(p).unwrap();
             let mut reads = SettingsReads::default();
-            // A cold first run: one 300 ms compile hitch after 3 s.
+            // A cold first run: one 300 ms compile hitch after 3 s. Every run
+            // has frame times of its own, as real runs do: identical ones
+            // would be the same CSV, which the series check refuses as a copy.
             for n in 0..20_000 {
-                let dt = if kind == RunKind::Prewarm && n == 900 { 300.0 } else { 16.0 + (n % 7) as f64 * 0.3 };
+                let dt = if kind == RunKind::Prewarm && n == 900 { 300.0 } else { 16.0 + (n % 7) as f64 * 0.3 + i as f64 * 0.1 };
                 let streaming = if (2000..2006).contains(&n) { crate::title::SYS_PAUSE_STREAMING } else { 0 };
                 sim.frame(dt, streaming, false, 1);
                 reads.poll(sim.engine.phase() == Phase::Measuring, || read_settings(&ctx.settings, &memory));
@@ -1808,7 +1826,12 @@ mod tests {
                 restore_tolerance_m: None,
             });
             assert!(check.passed(), "{}:\n{}", kind.stem(), check.to_text());
+            // The simulated title runs no start-up script: checked, not running,
+            // in the JSON, the CSV header and the TXT.
+            assert_eq!(doc["story_intro"], Value::from("not_running"), "run {i}");
+            assert!(String::from_utf8_lossy(&csv).contains("\n# story_intro: not_running\n"), "run {i}");
             let txt = std::fs::read_to_string(dir.join(format!("{}.txt", kind.stem()))).unwrap();
+            assert!(txt.contains("\nStory introduction at the start: not running\n"), "{txt}");
             assert!(txt.contains("city_60s"));
             assert!(txt.contains("Frame generation: FG:Off (presented "), "{txt}");
             assert!(txt.contains("Background: "), "{txt}");

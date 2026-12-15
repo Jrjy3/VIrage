@@ -1358,6 +1358,7 @@ pub(crate) mod tests {
         let n = frames.len() as u64;
         rep.frame_generation = FrameGenCheck::measured(n - 2, 1, n);
         rep.background = Some(crate::background::tests::sample_load(2.1, Some(400.0)));
+        rep.story_intro = Some(report::StoryIntro::NotRunning);
         let (csv, doc) = finish_run(&mut rep, &frames, &Config::default()).unwrap();
         assert_eq!((rep.streaming.pauses, rep.streaming.frames), (1, 1), "from the CSV rows");
         let json = serde_json::to_string_pretty(&doc).unwrap();
@@ -1508,6 +1509,20 @@ pub(crate) mod tests {
         doc["frame_generation"] = FrameGenCheck::measured(rows * 2, 1, rows).to_json();
         doc["integrity"]["report_sha256"] = serde_json::json!(report::report_sha256(&doc));
         fails(&doc.to_string(), &csv, Some(route.as_bytes()), "csv_meta");
+        // The story introduction (audit MJ-2): a run claimed as flown during
+        // it, or with the member removed as in a document from before it was
+        // recorded, disagrees with the CSV header line written at the time.
+        for edit in [Some(serde_json::json!("running")), Some(Value::Null), None] {
+            let mut doc = base.clone();
+            match &edit {
+                Some(v) => doc["story_intro"] = v.clone(),
+                None => {
+                    doc.as_object_mut().unwrap().remove("story_intro");
+                }
+            }
+            doc["integrity"]["report_sha256"] = serde_json::json!(report::report_sha256(&doc));
+            fails(&doc.to_string(), &csv, Some(route.as_bytes()), "csv_meta");
+        }
         // An edited header line breaks the CSV hash and the header check.
         let edited = text.replacen("# system_cleanliness: CLEAN", "# system_cleanliness: CLEAN!", 1);
         fails(&json, edited.as_bytes(), Some(route.as_bytes()), "csv_sha256");
@@ -1515,7 +1530,8 @@ pub(crate) mod tests {
         // The header lines are skipped by the row parser and read back.
         assert_eq!(parse_csv(&text).unwrap().len() as u64, rows);
         let meta = parse_csv_meta(&text);
-        assert_eq!(meta.len(), 5);
+        assert_eq!(meta.len(), 6);
+        assert_eq!(meta[5], ("story_intro".to_owned(), "not_running".to_owned()));
         assert_eq!(meta[0], ("benchflight_csv".to_owned(), "1".to_owned()));
         assert_eq!(meta[3], ("settings_seal".to_owned(), "CUSTOM / UNRANKED".to_owned()));
         let label = base.pointer("/settings/label").and_then(Value::as_str).unwrap();
