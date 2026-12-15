@@ -3,7 +3,6 @@
 | File | Responsibility |
 | --- | --- |
 | [virage/record.py](../virage/record.py) | CLI, launch, supervision, load monitoring and reports |
-| [sample-load.ps1](../sample-load.ps1) | Windows CPU and GPU load sampling |
 | [virage/track_config.py](../virage/track_config.py) | Read and validate tracks |
 | [record.py](../record.py) | Run `virage` from a checkout |
 | [prepare_tools.py](../prepare_tools.py) | Build `virage.dll` with `cargo` into `local/tools` |

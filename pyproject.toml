@@ -39,7 +39,6 @@ packages = ["virage"]
 
 [tool.hatch.build.targets.wheel.force-include]
 tracks = "virage/tracks"
-"sample-load.ps1" = "virage/sample-load.ps1"
 
 [tool.hatch.build.targets.wheel.hooks.custom]
 

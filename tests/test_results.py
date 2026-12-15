@@ -3,7 +3,6 @@
 import csv
 import io
 import json
-import os
 import queue
 import re
 from argparse import Namespace
@@ -47,31 +46,51 @@ def test_no_frames_gives_no_summary(tmp_path):
     assert record.capture_summary(missing, tmp_path / "frames.csv", [(1, "x", 0, 1)]) is None
 
 
-@pytest.mark.parametrize(("gpu", "overloaded"), [(15, False), (25, True)])
-def test_background_load_leaves_out_the_game(gpu, overloaded):
-    game = 4242
-    data = {
-        "cpu": [
-            {"IDProcess": game, "Name": "game", "PercentProcessorTime": 100 * os.cpu_count()},
-            {"IDProcess": 7, "Name": "other", "PercentProcessorTime": 5 * os.cpu_count()},
-        ],
-        "gpu": [
-            {"Name": f"pid_{game}_engtype_3D", "UtilizationPercentage": 99},
-            {"Name": "pid_7_engtype_3D", "UtilizationPercentage": gpu},
-            {"Name": "pid_8_engtype_3D", "UtilizationPercentage": 10**9},
-        ],
+@pytest.mark.parametrize(("gpu", "overloaded"), [(15, False), (25, True), (None, False)])
+def test_background_load_keeps_virage_semantics(gpu, overloaded):
+    # One `BenchFlightRunner check-idle --stream` line; the game is already left out.
+    line = {
+        "schema": "benchflight.idle.sample",
+        "background_cpu_pct": 5.0,
+        "background_gpu_pct": gpu,
+        "invalid_gpu_counters": 1,
+        "gpu_status": "ok",
+        "process_count": 200,
     }
     monitor = object.__new__(record.LoadMonitor)
-    monitor.process = Namespace(pid=1)
     monitor.rows = queue.Queue()
-    monitor.rows.put((123, json.dumps(data)))
+    monitor.rows.put((123, json.dumps(line)))
     monitor.log_file = io.StringIO()
     limits = Namespace(max_background_cpu=15, max_background_gpu=20)
-    entry = monitor.sample("capture", limits, game)
+    entry = monitor.sample("capture", limits)
     assert entry["overloaded"] is overloaded
+    assert entry["qpc_ns"] == 123
     assert entry["background_cpu_percent"] == pytest.approx(5)
-    assert entry["background_gpu_busiest_engine_percent"] == gpu
+    assert entry["background_gpu_busiest_engine_percent"] == (gpu or 0)
     assert entry["invalid_gpu_counters"] == 1
+    # Numbers only: no process name reaches load.jsonl.
+    assert "top_cpu" not in entry and "top_gpu" not in entry
+    assert json.loads(monitor.log_file.getvalue()) == entry
+
+
+def test_the_game_is_excluded_by_restarting_the_stream(monkeypatch):
+    started = []
+
+    class Process:
+        stdout = io.StringIO("")
+
+        def __init__(self, command, **_):
+            started.append(command)
+
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(record.subprocess, "Popen", Process)
+    monitor = record.LoadMonitor(io.StringIO(), None, "BenchFlightRunner.exe")
+    monitor.exclude(4242)
+    assert started[0][:3] == ["BenchFlightRunner.exe", "check-idle", "--stream"]
+    assert "--exclude-pid" not in started[0]
+    assert started[1][-2:] == ["--exclude-pid", "4242"]
 
 
 def test_slow_counters_are_awaited_once(monkeypatch):
@@ -82,10 +101,10 @@ def test_slow_counters_are_awaited_once(monkeypatch):
             waits.append(timeout)
             if len(waits) == 3:
                 raise queue.Empty
-            return (1, '{"cpu": [], "gpu": []}')
+            return (1, '{"background_cpu_pct": 0, "background_gpu_pct": 0}')
 
     monitor = object.__new__(record.LoadMonitor)
-    monitor.process, monitor.rows, monitor.log_file = Namespace(pid=1), Rows(), io.StringIO()
+    monitor.rows, monitor.log_file = Rows(), io.StringIO()
     limits = Namespace(max_background_cpu=15, max_background_gpu=20, idle_timeout=30)
     monitor.wait_for_idle(limits)
     with pytest.raises(record.RunFailure, match="stopped responding"):

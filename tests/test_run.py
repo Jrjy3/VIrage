@@ -21,13 +21,16 @@ class FakeMonitor:
     overloaded = False
     interrupt = False
 
-    def __init__(self, log_file, errors):
+    def __init__(self, log_file, errors, runner):
         pass
 
     def wait_for_idle(self, args):
         pass
 
-    def sample(self, phase, args, *exclude):
+    def exclude(self, *pids):
+        self.excluded = pids
+
+    def sample(self, phase, args):
         if self.interrupt:
             raise KeyboardInterrupt
         time.sleep(0.02)
@@ -45,6 +48,7 @@ def launch(tmp_path, monkeypatch, write_track):
             "port/victory.exe",
             "game/game.exe",
             "tools/virage.dll",
+            "tools/BenchFlightRunner.exe",
             "title/7952987A/settings.ini",
             "title/7952987A/saves/slot/save.dat",
             "title/7952987A/saves/u/p/SettingsProfileSettings~1",

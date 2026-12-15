@@ -14,7 +14,6 @@ import subprocess
 import sys
 import threading
 import time
-from collections import Counter
 from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
@@ -28,7 +27,7 @@ PACKAGED = getattr(sys, "frozen", False)
 
 
 def find_root():
-    """The folder with tracks/ and sample-load.ps1: next to virage.exe, in the
+    """The folder with tracks/: next to virage.exe, in the
     installed package, or the checkout."""
     if PACKAGED:
         return Path(sys.executable).resolve().parent
@@ -307,38 +306,52 @@ def isolate_children():
 
 
 class LoadMonitor:
+    """Background CPU/GPU load from `BenchFlightRunner check-idle --stream`: native
+    Win32/PDH counters that read numbers only, never a process name.
+
+    The stream leaves out the PIDs it starts with, so it runs in two phases: the
+    preflight samples the whole host, then `exclude` restarts it without the game."""
+
     # Windows can take long to start its counters the first time after a boot.
     FIRST_SAMPLE_SECONDS = 60
     SAMPLE_SECONDS = 12
+    INTERVAL_MS = 1000
     started = False
 
-    def __init__(self, log_file, errors):
+    def __init__(self, log_file, errors, runner):
+        self.log_file = log_file
+        self.errors = errors
+        self.runner = runner
+        self.start()
+
+    def start(self, *exclude):
+        command = [self.runner, "check-idle", "--stream", "--interval-ms", str(self.INTERVAL_MS)]
+        for pid in exclude:
+            command += ["--exclude-pid", str(pid)]
         self.process = subprocess.Popen(
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                (ROOT / "sample-load.ps1").read_text(encoding="utf-8"),
-            ],
+            command,
             stdout=subprocess.PIPE,
-            stderr=errors,
+            stderr=self.errors,
             encoding="utf-8",
             errors="replace",
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         self.rows = queue.Queue()
-        self.log_file = log_file
-        threading.Thread(target=self.read, daemon=True).start()
+        threading.Thread(target=self.read, args=(self.process, self.rows), daemon=True).start()
 
-    def read(self):
-        with self.process.stdout as output:
+    def exclude(self, *pids):
+        """Restart the stream so `pids` (the game) count in no total from now on."""
+        terminate(self.process)
+        self.start(*pids)
+
+    @staticmethod
+    def read(process, rows):
+        with process.stdout as output:
             for row in output:
-                self.rows.put((time.perf_counter_ns(), row))
-        self.rows.put(None)
+                rows.put((time.perf_counter_ns(), row))
+        rows.put(None)
 
-    def sample(self, phase, args, *exclude):
-        excluded = {os.getpid(), self.process.pid, *exclude}
+    def sample(self, phase, args):
         try:
             received = self.rows.get(
                 timeout=self.SAMPLE_SECONDS if self.started else self.FIRST_SAMPLE_SECONDS
@@ -350,22 +363,9 @@ class LoadMonitor:
         self.started = True
         timestamp, line = received
         data = json.loads(line)
-        processes = [row for row in data["cpu"] if row["IDProcess"] not in excluded]
-        cpu = sum(row["PercentProcessorTime"] for row in processes) / (os.cpu_count() or 1)
-        engines = Counter()
-        gpu_processes = Counter()
-        invalid_gpu_counters = 0
-        for row in data["gpu"]:
-            match = re.fullmatch(r"pid_(\d+)_(.+)", row["Name"])
-            if match and int(match[1]) not in excluded:
-                pid, engine = match.groups()
-                value = row["UtilizationPercentage"]
-                if not 0 <= value <= 100:
-                    invalid_gpu_counters += 1
-                    continue
-                engines[engine] += value
-                gpu_processes[pid] = max(gpu_processes[pid], value)
-        gpu = max(engines.values(), default=0)
+        cpu = data["background_cpu_pct"]
+        # None when the GPU counters are missing; gpu_status then says why.
+        gpu = data.get("background_gpu_pct") or 0
         overloaded = cpu > args.max_background_cpu or gpu > args.max_background_gpu
         entry = {
             "qpc_ns": timestamp,
@@ -373,11 +373,11 @@ class LoadMonitor:
             "overloaded": overloaded,
             "background_cpu_percent": cpu,
             "background_gpu_busiest_engine_percent": gpu,
-            "invalid_gpu_counters": invalid_gpu_counters,
-            "top_cpu": sorted(processes, key=lambda row: row["PercentProcessorTime"], reverse=True)[
-                :5
-            ],
-            "top_gpu": gpu_processes.most_common(5),
+            "invalid_gpu_counters": data.get("invalid_gpu_counters", 0),
+            "gpu_status": data.get("gpu_status"),
+            "vram_other_mib": data.get("vram_other_mib"),
+            "ram_other_mib": data.get("ram_other_mib"),
+            "process_count": data.get("process_count"),
         }
         self.log_file.write(json.dumps(entry) + "\n")
         self.log_file.flush()
@@ -649,7 +649,7 @@ def wait_for_scenario(game, run, args, passes, monitor, report):
                 raise RunFailure(
                     "frames_stalled", f"No frames presented for 12 s during {args.scenario}"
                 )
-        samples.append(monitor.sample(phase, args, game.pid))
+        samples.append(monitor.sample(phase, args))
     raise RunFailure(
         "scenario_timeout" if "capture_start_qpc_ns" in report else "startup_timeout",
         f"{args.scenario.capitalize()} timed out waiting for {waiting_for}; "
@@ -883,6 +883,7 @@ def record(args, passes):
     # The game is always started with no save, straight into the world, by virage.dll,
     # which then flies the route and records the frames.
     boot_dll = check_file(args.tools.resolve() / "virage.dll")
+    runner = check_file(args.tools.resolve() / "BenchFlightRunner.exe")
     build = {
         "executable_sha256": executable_digest,
         "victory_sha256": executable_digest,
@@ -1056,7 +1057,7 @@ def record(args, passes):
             (run / "load.stderr.log").open("wb") as load_errors,
             (run / "victory.log").open("wb") as game_log,
         ):
-            monitor = LoadMonitor(load_log, load_errors)
+            monitor = LoadMonitor(load_log, load_errors, runner)
             if not args.scout:
                 monitor.wait_for_idle(args)
             if args.wpr:
@@ -1086,6 +1087,8 @@ def record(args, passes):
             game = subprocess.Popen(
                 command, env=environment, cwd=run, stdout=game_log, stderr=subprocess.STDOUT
             )
+            # From here on the game's own load is not background load.
+            monitor.exclude(game.pid)
             if inject_dll:
                 report["launch"]["inject"] = inject_when_needed(game, run, run_dll, game_exe)
             if args.scout:

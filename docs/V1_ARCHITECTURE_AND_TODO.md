@@ -89,7 +89,7 @@ checklist to ship **v1.0** (Discussion #33).
 ## 2. v1.0 Issue Checklist (Discussion #33)
 
 ### Enzo — Runner, Tracks, Boot Patches, Collectors & Packaging
-- [ ] **E1 · Replace `sample-load.ps1` with `BenchFlightRunner check-idle --stream`**:
+- [x] **E1 · Replace `sample-load.ps1` with `BenchFlightRunner check-idle --stream`**:
   Design the two-phase PID exclusion lifecycle (preflight before `game.pid`
   exists + runtime exclusion after launch), align fields/exit codes with
   `LoadMonitor` in `virage/record.py`, and retire `sample-load.ps1` (also

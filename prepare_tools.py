@@ -1,4 +1,5 @@
-"""Build virage.dll (crates/virage) into the tools folder the runner uses."""
+"""Build virage.dll (crates/virage) and BenchFlightRunner.exe (crates/gui) into the tools
+folder the runner uses."""
 
 import argparse
 import os
@@ -17,12 +18,15 @@ def prepare(root):
     root.mkdir(parents=True, exist_ok=True)
     target = root / "rust-target"
     subprocess.run(
-        ["cargo", "build", "--release", "--locked", "-p", "virage", "--target-dir", target],
+        ["cargo", "build", "--release", "--locked", "-p", "virage", "-p", "benchflight-gui"]
+        + ["--target-dir", target],
         check=True,
         cwd=ROOT,
     )
     output = root / "virage.dll"
     shutil.copy2(target / "release" / "virage.dll", output)
+    # check-idle samples the background load (LoadMonitor in record.py).
+    shutil.copy2(target / "release" / "BenchFlightRunner.exe", root / "BenchFlightRunner.exe")
     # Tools from before 0.7 (ScriptHook VI and its plugins) are no longer used.
     shutil.rmtree(root / "shvi", ignore_errors=True)
     print(f"VIrage DLL: {output}")
