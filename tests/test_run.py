@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import time
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -347,3 +348,20 @@ def test_minixs_play_command_and_its_log(launch, tmp_path, monkeypatch):
     assert report["launch"]["port_log"] == external_log.name
     run = Path(launch.environments[0]["BENCHMARK_RUN_DIR"])
     assert (run / external_log.name).is_file()
+
+
+def test_collector_contract(launch, tmp_path):
+    """docs/collectors.md: the game inherits BENCHMARK_METRICS_DIR, every pass and the
+    whole run get a half-open [capture_start_qpc_ns, capture_end_qpc_ns) window."""
+    code, report = launch("complete")
+    assert code == 0, report.get("reason")
+    [run] = (tmp_path / "runs").glob("*/")
+    environment = launch.environments[-1]
+    assert Path(environment["BENCHMARK_METRICS_DIR"]) == run / "metrics"
+    assert (run / "metrics").is_dir()
+    assert report["metrics"] == {"schema": 1, "directory": "metrics", "clock": "qpc_ns"}
+    windows = [(p["capture_start_qpc_ns"], p["capture_end_qpc_ns"]) for p in report["passes"]]
+    assert all(start < end for start, end in windows)
+    assert all(end <= start for (_, end), (start, _) in pairwise(windows))
+    assert report["capture_start_qpc_ns"] == windows[0][0]
+    assert report["capture_end_qpc_ns"] == windows[-1][1]

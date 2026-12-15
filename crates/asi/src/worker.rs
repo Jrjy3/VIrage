@@ -315,6 +315,46 @@ pub fn new_series_folder(out: &Path, id: &str) -> std::io::Result<(String, PathB
     ))
 }
 
+/// The folder external collectors write `<collector>.jsonl` files into
+/// (`docs/collectors.md`): the one the launcher exported in
+/// `BENCHMARK_METRICS_DIR` (the VIrage runner owns it), else `metrics` in the
+/// series folder. Returns the folder and whether this process chose it.
+pub fn metrics_dir_for(series: &Path, inherited: Option<&str>) -> (PathBuf, bool) {
+    match inherited.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) => (PathBuf::from(d), false),
+        None => (series.join("metrics"), true),
+    }
+}
+
+/// Creates the series' collector folder and, when this process chose it,
+/// exports `BENCHMARK_METRICS_DIR` so plugins loaded later and child
+/// processes inherit it. Raw files in it are never rewritten or removed.
+fn prepare_metrics_dir(series: &Path) -> std::io::Result<()> {
+    let inherited = std::env::var("BENCHMARK_METRICS_DIR").ok();
+    let (dir, own) = metrics_dir_for(series, inherited.as_deref());
+    std::fs::create_dir_all(&dir)?;
+    if own {
+        set_process_env("BENCHMARK_METRICS_DIR", &dir);
+    }
+    // Never log the path itself (privacy).
+    info!("collector folder ready ({})", if own { "series/metrics" } else { "from the launcher" });
+    Ok(())
+}
+
+/// Sets a variable in this process's environment block through Win32
+/// (`std::env::set_var` is unsound while the game's threads run).
+#[cfg(windows)]
+fn set_process_env(name: &str, value: &Path) {
+    use std::os::windows::ffi::OsStrExt as _;
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (name, value) = (wide(name.as_ref()), wide(value.as_os_str()));
+    // SAFETY: both buffers are NUL-terminated UTF-16 that outlive the call.
+    unsafe { windows_sys::Win32::System::Environment::SetEnvironmentVariableW(name.as_ptr(), value.as_ptr()) };
+}
+
+#[cfg(not(windows))]
+fn set_process_env(_name: &str, _value: &Path) {}
+
 /// The run documents of a series folder, `prewarm.json` first and then
 /// `run_NN.json` by number, and a note for every run file that is not
 /// readable JSON (left out). The runner's fresh-process mode builds the
@@ -1295,6 +1335,10 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> b
     };
     // Every file of the series must be written for the series to pass.
     let mut files_ok = true;
+    if let Err(e) = prepare_metrics_dir(&dir) {
+        error!("cannot create the collector folder: {e}");
+        files_ok = false;
+    }
     if let Err(e) = write_atomic(&dir.join(&ctx.route.file_name), &ctx.route.bytes) {
         error!("cannot copy the route file into the series folder: {e}");
         files_ok = false;
@@ -1878,6 +1922,14 @@ mod tests {
     use benchflight_model::config::OverlayMode;
     use benchflight_model::report::GpuInfo;
     use benchflight_model::verify;
+
+    #[test]
+    fn metrics_dir_is_the_launchers_or_the_series_own() {
+        let series = Path::new("out").join("s1");
+        assert_eq!(metrics_dir_for(&series, None), (series.join("metrics"), true));
+        assert_eq!(metrics_dir_for(&series, Some("  ")), (series.join("metrics"), true));
+        assert_eq!(metrics_dir_for(&series, Some(r"D:\run\metrics")), (PathBuf::from(r"D:\run\metrics"), false));
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("bf-worker-{tag}-{}", std::process::id()));
