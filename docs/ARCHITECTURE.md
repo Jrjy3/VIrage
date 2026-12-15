@@ -16,8 +16,9 @@ and what is still open.
 - **Port-independent.** No port API is trusted. The mod finds the title
   image itself, verifies the build byte by byte and talks only to the
   title.
-- **Non-invasive.** There are two entry detours in title code (camera
-  commit, script tick) and nothing else. No DXGI, D3D12, swap-chain or
+- **Interactive play.** There are two entry detours in title code (camera
+  commit, script tick). Unattended direct boot is described in section 4.
+  No DXGI, D3D12, swap-chain or
   input hooks. No remote-thread injection. No game file is written. The
   game settings are only read (memory reads, no title call); BenchFlight
   never changes them and never touches the settings file.
@@ -65,6 +66,19 @@ Unwinding stays enabled because every hook callback catches panics with
 file I/O and no waiting in `DllMain`. ASI loaders that call
 `InitializeASI` get the same single start, guarded by an atomic flag.
 
+The worker and mapped callback share one snapshot of the module's ini and
+environment overrides. With effective `auto_start` and `exit_after_run` both
+enabled, Victory or Kelvaroq can install direct boot before title execution.
+The 11 extra sites in `title/direct.rs` skip the front-end, story introduction,
+script fade-outs, save loading, story save writes and HUD for the process
+lifetime. Profile writes continue. The title's own writer publishes a nearby
+script filter to all four readers, so there is no race to replace a live slot.
+Worker fallback skips these patches because the writer may already have run
+and the file worker patch changes a call's return address. A callback that
+returns 1 leaves preparation unclaimed and logs the reason. The worker can
+then claim a discovered image without waiting for a thread to start inside
+the title. A port can run title code on threads that started elsewhere.
+
 The module must stay pinned: hook thunks call into it for the life of the
 process. If pinning fails, the worker logs it and installs no hook at all
 (`module_pinned()`).
@@ -75,7 +89,13 @@ DLL) and A3 (a three-line `LoadLibraryW` for port developers).
 
 ## 5. Image discovery and build verification (`image.rs`)
 
-The title image is searched in this order:
+The mapped callback checks both code anchors at the supplied base. Victory
+maps a DLL whose PE header can differ from the original executable, so the
+callback uses the same anchor check as the worker's final scan. All required
+code sites and globals are verified before direct boot applies any patches.
+
+The worker reuses a completed preparation or tries the port's base hint
+first. Without a usable hint it searches in this order:
 
 1. the preferred base `0x140000000`,
 2. the process module handle (ports differ: some return the game, some their
@@ -83,7 +103,7 @@ The title image is searched in this order:
 3. every allocation start of a `VirtualQuery` walk whose PE header carries
    the exact identity of the build: machine, timestamp, `SizeOfImage`,
    checksum and entry point,
-4. if no header matches (headers wiped or never mapped): the two code
+4. if no header matches (headers rewritten, wiped or never mapped): the two code
    anchors at their fixed page offsets inside executable memory.
 
 A matching header is not enough on its own: the code anchors must match

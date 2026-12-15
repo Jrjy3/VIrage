@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Optional early-boot title patcher extension slot.
 //!
-//! BenchFlight itself embeds zero boot-patch bytes and registers no
-//! [`BootPatcher`] by default. A downstream integration (for example a port
-//! harness that registers a patcher before the title runs) may register one
-//! patcher via [`register`]. Before [`BootPatcher::apply`] is called:
+//! Unattended exit-after-run sessions register direct boot before either
+//! preparation path can claim the image. Before [`BootPatcher::apply`] is called:
 //!
 //! 1. Build 1.0.2.1 must pass [`crate::image::verify_build`].
 //! 2. If [`BootPatcher::needs_pinned_module`] is true, the DLL must be pinned.
@@ -34,7 +32,7 @@ use windows_sys::Win32::System::Threading::{
 use crate::hook;
 use crate::image::{self, BuildCheck, Image, Memory, Probe, Process, SiteCheck, SiteState};
 use crate::mem;
-use crate::title::{self, CodeSite};
+use crate::title::{self, CodeSite, direct};
 
 /// When the title image was claimed and prepared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +63,10 @@ pub struct BootOutcome {
 pub trait BootPatcher: Send + Sync + 'static {
     fn name(&self) -> &'static str;
 
+    fn requires_mapped_callback(&self) -> bool {
+        false
+    }
+
     fn needs_pinned_module(&self) -> bool {
         true
     }
@@ -78,7 +80,62 @@ pub trait BootPatcher: Send + Sync + 'static {
     fn apply(&self, ctx: &PatchContext<'_>) -> Result<BootOutcome, String>;
 }
 
+pub(crate) fn unattended(config: &benchflight_model::config::Config) -> bool {
+    config.auto_start && config.exit_after_run
+}
+
+pub(crate) struct DirectBoot;
+
+impl BootPatcher for DirectBoot {
+    fn name(&self) -> &'static str {
+        "VIrage direct boot"
+    }
+
+    // The writer may already have run on fallback. The file worker also
+    // moves a call, so neither install nor rollback is safe on a live title.
+    fn requires_mapped_callback(&self) -> bool {
+        true
+    }
+
+    fn required_sites(&self) -> &'static [CodeSite] {
+        &direct::SITES
+    }
+
+    fn required_globals(&self) -> &'static [(usize, usize)] {
+        &[(direct::START_SCRIPT_SLOT, size_of::<usize>())]
+    }
+
+    fn apply(&self, ctx: &PatchContext<'_>) -> Result<BootOutcome, String> {
+        ctx.redirect_start_script()?;
+        for (site, replacement) in direct::PATCHES {
+            ctx.patch_code(site.rva, site.bytes, replacement)?;
+        }
+        Ok(BootOutcome {
+            patches_applied: direct::SITES.len(),
+            note: "front-end, prologue, fade-outs, save loading/writes and HUD skipped".into(),
+        })
+    }
+}
+
+// Windows x64: compare the low 32 bits of the name (ECX). Return thread
+// id zero for refused starts. Tail-jump with all arguments and stack intact.
+fn script_filter(original: usize) -> Vec<u8> {
+    let mut code = Vec::new();
+    for (i, hash) in direct::PROLOGUE_SCRIPTS.iter().enumerate() {
+        code.extend([0x81, 0xF9]); // cmp ecx, imm32
+        code.extend(hash.to_le_bytes());
+        let remaining = direct::PROLOGUE_SCRIPTS.len() - i - 1;
+        code.extend([0x74, (remaining * 8 + 12) as u8]); // je refused
+    }
+    code.extend([0x48, 0xB8]); // mov rax, original
+    code.extend(original.to_le_bytes());
+    code.extend([0xFF, 0xE0]); // jmp rax
+    code.extend([0x31, 0xC0, 0xC3]); // refused: xor eax,eax; ret
+    code
+}
+
 enum AppliedOp {
+    UnpublishedStub(usize),
     Code {
         addr: usize,
         original: Vec<u8>,
@@ -182,6 +239,24 @@ impl<'a> PatchContext<'a> {
             .map_err(|e| format!("alloc_exec_near near rva {near_rva:#x} failed: {e}"))
     }
 
+    /// Redirect the sole LEA before the title publishes the slot. The title
+    /// still owns initialization, with no polling or competing data write.
+    fn redirect_start_script(&self) -> Result<(), String> {
+        if self.timing != BootTiming::PortMappedCallback {
+            return Err("start script writer requires the mapped callback".into());
+        }
+        let site = direct::START_SCRIPT_WRITER;
+        let mut lea: [u8; 7] = site.bytes.try_into().expect("lea rdx,[rip+disp32]");
+        let next = self.base.checked_add(site.rva + lea.len()).ok_or("writer overflow")?;
+        let disp = i32::from_le_bytes(lea[3..].try_into().unwrap());
+        let original = next.checked_add_signed(disp as isize).ok_or("script target overflow")?;
+        let stub = self.alloc_exec_near(site.rva, &script_filter(original))?;
+        self.applied.borrow_mut().push(AppliedOp::UnpublishedStub(stub));
+        let offset = i32::try_from(stub as i128 - next as i128).map_err(|_| "stub out of reach")?;
+        lea[3..].copy_from_slice(&offset.to_le_bytes());
+        self.patch_code(site.rva, site.bytes, &lea)
+    }
+
     fn data_addr(&self, rva: usize) -> Result<usize, String> {
         let end = rva
             .checked_add(size_of::<usize>())
@@ -246,6 +321,17 @@ impl<'a> PatchContext<'a> {
         let ops = std::mem::take(&mut *self.applied.borrow_mut());
         for op in ops.into_iter().rev() {
             match op {
+                AppliedOp::UnpublishedStub(addr) => {
+                    use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
+                    // Keep the stub alive if a failed rollback might still reference it.
+                    if errors.is_empty() {
+                        // SAFETY: fresh allocation, writer restored before title execution.
+                        let freed = unsafe { VirtualFree(addr as _, 0, MEM_RELEASE) };
+                        if freed == 0 {
+                            errors.push("script stub rollback failed".into());
+                        }
+                    }
+                }
                 AppliedOp::Data { addr, original } => {
                     if !mem::write_bytes(addr, &original) {
                         errors.push(format!("data rollback at {addr:#x} failed"));
@@ -575,6 +661,14 @@ pub fn verify_and_apply(
             notes: Vec::new(),
         });
     };
+    if timing == BootTiming::WorkerFallback && patcher.requires_mapped_callback() {
+        return Ok(PreparedTitle {
+            check,
+            boot_sites: Vec::new(),
+            outcome: None,
+            notes: vec![format!("{} skipped: no early mapped callback", patcher.name())],
+        });
+    }
     if patcher.needs_pinned_module() && !pinned {
         return Err(format!(
             "boot patcher '{}' requires a pinned module; refusing to patch",
@@ -894,6 +988,139 @@ mod tests {
                 note: "synthetic boot stub installed".to_owned(),
             })
         }
+    }
+
+    #[test]
+    fn direct_boot_requires_both_effective_harness_flags() {
+        use benchflight_model::config::Config;
+        for auto in [false, true] {
+            for exit in [false, true] {
+                let mut warnings = Vec::new();
+                let mut config = Config::parse(
+                    &format!("auto_start = {auto}\nexit_after_run = {exit}"),
+                    &mut warnings,
+                );
+                assert_eq!(unattended(&config), auto && exit);
+                config.apply_env(|key| match key {
+                    "BENCHFLIGHT_AUTO" => Some((!auto).to_string()),
+                    "BENCHFLIGHT_EXIT" => Some((!exit).to_string()),
+                    _ => None,
+                }, &mut warnings);
+                assert!(warnings.is_empty());
+                assert_eq!(unattended(&config), !auto && !exit);
+            }
+        }
+    }
+
+    #[test]
+    fn direct_sites_are_bounded_disjoint_and_match_patch_widths() {
+        let sites = DirectBoot.required_sites();
+        let lengths = [4, 4, 5, 7, 5, 54, 58, 16, 31, 5, 7];
+        assert_eq!(sites.len(), lengths.len());
+        for (i, s) in sites.iter().enumerate() {
+            assert_eq!(s.bytes.len(), lengths[i], "{}", s.name);
+            let end = s.rva + s.bytes.len();
+            assert!(s.rva >= title::TEXT.0 && end <= title::TEXT.1);
+            for other in benchflight_sites().chain(sites[..i].iter().copied()) {
+                assert!(end <= other.rva || other.rva + other.bytes.len() <= s.rva);
+            }
+        }
+        for (s, bytes) in direct::PATCHES {
+            assert_eq!(bytes.len(), if s.rva == 0x3CE15F0 { 1 } else { s.bytes.len() });
+        }
+        let slot = direct::START_SCRIPT_SLOT;
+        assert!(slot >= title::DATA.0 && slot + 8 <= title::DATA.1);
+        assert!(benchflight_globals().all(|(r, n)| r + n <= slot || slot + 8 <= r));
+    }
+
+    #[test]
+    fn unwinding_restores_the_writer_and_releases_the_unpublished_filter() {
+        let r = Reservation::new();
+        let site = direct::START_SCRIPT_WRITER;
+        install_exec_site(&r, site.rva, site.bytes);
+        let writer = r.base + site.rva;
+        let stop = AtomicBool::new(false);
+        let mut stub = 0;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let ctx = PatchContext {
+                base: r.base,
+                timing: BootTiming::PortMappedCallback,
+                stop: &stop,
+                declared_sites: DirectBoot.required_sites(),
+                declared_globals: DirectBoot.required_globals(),
+                applied: RefCell::new(Vec::new()),
+            };
+            let _guard = RollbackOnDrop(&ctx, true);
+            ctx.redirect_start_script().unwrap();
+            let disp = i32::from_le_bytes(mem::read::<4>(writer + 3).unwrap());
+            stub = (writer + 7).checked_add_signed(disp as isize).unwrap();
+            panic!("simulated failure after redirecting the writer");
+        }));
+        assert!(result.is_err());
+        assert_ne!(stub, 0);
+        assert_eq!(mem::read::<7>(writer).unwrap(), site.bytes);
+        assert!(!mem::query(stub).unwrap().executable);
+    }
+
+    #[test]
+    fn direct_boot_callback_before_worker_with_rewritten_pe_header() {
+        // Victory maps a DLL. Model a rewritten entry point with intact title code.
+        let mut header = image::tests::synthetic_header();
+        let opt = 0x7C + 20;
+        header[opt + 16..opt + 20].fill(0);
+        assert!(!image::parse_pe(&header).unwrap().is_title());
+        let r = Reservation::with_header(&header);
+        let stop = AtomicBool::new(false);
+        let img = Image { base: r.base, source: BaseSource::PortCallback, pe: None };
+        let late = verify_and_apply(&Process, img, BootTiming::WorkerFallback, true, &stop, Some(&DirectBoot)).unwrap();
+        assert!(late.outcome.is_none());
+
+        let writer = r.base + direct::START_SCRIPT_WRITER.rva;
+        let slot = r.base + direct::START_SCRIPT_SLOT;
+        r.write(slot, &123usize.to_le_bytes());
+        let tail = [0x31, 0xFF, 0xE8, 0xA0, 0xF9, 0x4F, 0x02];
+        r.write(r.base + 0x28D1F59, &tail);
+        // Synthetic original returns its second argument (mov rax,rdx; ret).
+        r.write(r.base + 0x29DE990, &[0x48, 0x89, 0xD0, 0xC3]);
+        for s in direct::SITES {
+            r.write(r.base + s.rva, s.bytes);
+        }
+        let hud = r.base + 0xFDAD31;
+        r.write(hud, &[0xCC]);
+        let early = || verify_and_apply(&Process, img, BootTiming::PortMappedCallback, true, &stop, Some(&DirectBoot));
+        assert!(early().unwrap_err().contains("HUD render"));
+        assert_eq!(mem::read::<7>(writer).unwrap(), direct::START_SCRIPT_WRITER.bytes);
+        r.write(hud, &[0xE8]);
+        for s in direct::SITES {
+            let mut old = 0;
+            // SAFETY: all sites are committed and populated before sealing shared pages.
+            let ok = unsafe { VirtualProtect((r.base + s.rva) as _, s.bytes.len(), PAGE_EXECUTE_READ, &mut old) };
+            assert_ne!(ok, 0);
+        }
+        let coord = PrepCoordinator::new();
+        coord.register(&DirectBoot).unwrap();
+        let outcome = coord.claim_from_callback(&Process, r.base, true, &stop);
+        assert!(matches!(outcome, PrepareOutcome::Ready(_)), "{outcome:?}");
+        // The worker must find the result immediately, without a title thread
+        // or a second verification of the now-patched sites.
+        let prep = coord.prepared().unwrap().unwrap();
+        assert_eq!(prep.check.image, img);
+        assert_eq!(prep.outcome.unwrap().patches_applied, 11);
+        assert!(prep.notes[0].contains("boot (port_callback): VIrage direct boot applied 11 patch(es)"));
+        assert_eq!(mem::read_u64(slot), Some(123));
+        assert_eq!(mem::read::<7>(r.base + 0x28D1F59), Some(tail));
+        assert_eq!(mem::read::<16>(r.base + 0x28D1F49).unwrap(), [
+            0xE8, 0xBA, 0xDD, 0xD2, 0x02, 0x84, 0xC0, 0x74, 7, 0x31, 0xC0, 0xE9, 0x95, 0, 0, 0,
+        ]);
+        let disp = i32::from_le_bytes(mem::read::<4>(writer + 3).unwrap());
+        let stub = (writer + 7).checked_add_signed(disp as isize).unwrap();
+        assert!(mem::query(stub).is_some_and(|m| m.executable && !m.writable));
+        // SAFETY: the installed filter and synthetic original use the Windows x64 ABI.
+        let start = unsafe { std::mem::transmute::<usize, extern "C" fn(u64, u64) -> u64>(stub) };
+        for hash in direct::PROLOGUE_SCRIPTS {
+            assert_eq!(start(u64::from(hash), 42), 0);
+        }
+        assert_eq!(start(0, 42), 42);
     }
 
     #[test]

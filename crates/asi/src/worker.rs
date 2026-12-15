@@ -879,6 +879,28 @@ fn exit_process(code: u32) -> ! {
     }
 }
 
+/// The mapped callback can beat the worker. Both must see the same effective
+/// session even if the ini or environment changes during title mapping.
+pub(crate) fn session_config() -> &'static (Config, Vec<String>) {
+    static SESSION: std::sync::OnceLock<(Config, Vec<String>)> = std::sync::OnceLock::new();
+    SESSION.get_or_init(|| {
+        let mut warnings = Vec::new();
+        let mut config = load_config(&Paths::detect().ini, &mut warnings);
+        config.apply_env(|k| std::env::var(k).ok(), &mut warnings);
+        #[cfg(not(feature = "interactive"))]
+        if !config.auto_start {
+            warnings.push("headless build: auto_start enabled automatically".into());
+            config.auto_start = true;
+        }
+        if boot::unattended(&config)
+            && let Err(e) = boot::register(&boot::DirectBoot)
+        {
+            warnings.push(format!("direct boot not registered: {e}"));
+        }
+        (config, warnings)
+    })
+}
+
 /// Entry of the worker thread.
 pub fn run() {
     log::install_panic_hook();
@@ -889,14 +911,7 @@ pub fn run() {
     let _ = log::open(&paths.log);
     info!("==================== session {} ====================", now_utc_ms());
     info!("BenchFlight {MOD_VERSION} (GPL-3.0-or-later) loaded as {}", file_name_of(&paths.module));
-    let mut warnings = Vec::new();
-    let mut config = load_config(&paths.ini, &mut warnings);
-    config.apply_env(|k| std::env::var(k).ok(), &mut warnings);
-    #[cfg(not(feature = "interactive"))]
-    if !config.auto_start {
-        info!("headless build: auto_start enabled automatically");
-        config.auto_start = true;
-    }
+    let (config, warnings) = session_config().clone();
     for w in &warnings {
         warn!("{w}");
     }
@@ -906,7 +921,7 @@ pub fn run() {
     log::flush();
     // Only a harness run ends the process: an interactive session with a
     // leftover `exit_after_run` keeps playing when BenchFlight cannot start.
-    let exit_on_fail = config.auto_start && config.exit_after_run;
+    let exit_on_fail = boot::unattended(&config);
     let mut hotkey = ui::Hotkey::new(config.hotkey_vk);
     let (key_name, beep_on) = (config.hotkey_name.clone(), config.beep);
     match setup(paths, config, warnings, &mut hotkey) {
@@ -916,7 +931,7 @@ pub fn run() {
         }
         Err(e) => {
             error!("setup failed: {e}");
-            error!("BenchFlight is inactive for this session; it does not change the title");
+            error!("BenchFlight setup stopped");
             log::flush();
             ui::set_failed(&e);
             ui::beep_fail(beep_on);
@@ -1008,11 +1023,11 @@ fn setup(
             },
             |s| info!("{s}"),
         )?;
-        // When a boot patcher is registered and the port has not called
-        // `*_on_title_mapped`, wait until a thread runs title code (meaning no
-        // mapped-title callback is coming) before claiming worker fallback.
-        if boot::active().is_some() && boot::prepared().is_none() {
-            while boot::prepared().is_none()
+        // Give the port first chance to patch. After a rejected callback
+        // there may never be a thread whose start address is in the image.
+        if boot::active().is_some() {
+            while !crate::CALLBACK_FINISHED.load(Ordering::Acquire)
+                && boot::prepared().is_none()
                 && !boot::title_code_running(img.base, title::PE_SIZE_OF_IMAGE as usize)
             {
                 if STOP.load(Ordering::Relaxed) {
@@ -1049,6 +1064,7 @@ fn setup(
         info!("{n}");
         notes.push(n.clone());
     }
+    log::flush();
     // Named only now: a process that is not the title is never named.
     info!("host {host_name}, sha256 {port_sha256}");
     let settings = Reader::new(check);

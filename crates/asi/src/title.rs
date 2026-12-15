@@ -7,6 +7,8 @@
 //!
 //! RVAs are relative to the image base, which differs between ports.
 
+pub(crate) mod direct;
+
 /// One verified code location: RVA plus the exact bytes expected there.
 #[derive(Clone, Copy, Debug)]
 pub struct CodeSite {
@@ -697,6 +699,9 @@ mod tests {
         assert_eq!((all.len(), bytes), (29, 1322));
         let readme = include_str!("../../../README.md").replace("\r\n", "\n").replace('\n', " ");
         let claim = format!("{} byte sequences copied from the game executable ({bytes} bytes in total)", all.len());
+        assert!(readme.contains(&claim), "README legal notice must say: {claim}");
+        let boot_bytes: usize = direct::SITES.iter().map(|s| s.bytes.len()).sum();
+        let claim = format!("{} expected byte sequences ({boot_bytes} bytes in total)", direct::SITES.len());
         assert!(readme.contains(&claim), "README legal notice must say: {claim}");
     }
 
