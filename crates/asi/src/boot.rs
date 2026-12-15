@@ -1063,8 +1063,13 @@ mod tests {
     }
 
     #[test]
-    fn direct_boot_only_patches_a_verified_early_image() {
-        let r = Reservation::new();
+    fn direct_boot_callback_before_worker_with_rewritten_pe_header() {
+        // Victory maps a DLL. Model a rewritten entry point with intact title code.
+        let mut header = image::tests::synthetic_header();
+        let opt = 0x7C + 20;
+        header[opt + 16..opt + 20].fill(0);
+        assert!(!image::parse_pe(&header).unwrap().is_title());
+        let r = Reservation::with_header(&header);
         let stop = AtomicBool::new(false);
         let img = Image { base: r.base, source: BaseSource::PortCallback, pe: None };
         let late = verify_and_apply(&Process, img, BootTiming::WorkerFallback, true, &stop, Some(&DirectBoot)).unwrap();
@@ -1092,7 +1097,16 @@ mod tests {
             let ok = unsafe { VirtualProtect((r.base + s.rva) as _, s.bytes.len(), PAGE_EXECUTE_READ, &mut old) };
             assert_ne!(ok, 0);
         }
-        assert_eq!(early().unwrap().outcome.unwrap().patches_applied, 11);
+        let coord = PrepCoordinator::new();
+        coord.register(&DirectBoot).unwrap();
+        let outcome = coord.claim_from_callback(&Process, r.base, true, &stop);
+        assert!(matches!(outcome, PrepareOutcome::Ready(_)), "{outcome:?}");
+        // The worker must find the result immediately, without a title thread
+        // or a second verification of the now-patched sites.
+        let prep = coord.prepared().unwrap().unwrap();
+        assert_eq!(prep.check.image, img);
+        assert_eq!(prep.outcome.unwrap().patches_applied, 11);
+        assert!(prep.notes[0].contains("boot (port_callback): VIrage direct boot applied 11 patch(es)"));
         assert_eq!(mem::read_u64(slot), Some(123));
         assert_eq!(mem::read::<7>(r.base + 0x28D1F59), Some(tail));
         assert_eq!(mem::read::<16>(r.base + 0x28D1F49).unwrap(), [

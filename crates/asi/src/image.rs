@@ -164,39 +164,25 @@ pub enum Probe {
 }
 
 /// Probes a port-supplied image base (`victory_on_title_mapped` /
-/// `kelvaroq_on_title_mapped`). Accepts a matching PE header with matching
-/// code anchors, or wiped headers with matching code anchors; rejects a
-/// foreign PE header and reports [`Probe::HeaderOnly`] while the build's code
-/// is not ready yet.
+/// `kelvaroq_on_title_mapped`). Victory maps the title as a DLL, so its
+/// header can differ from the original executable. Use the anchor scan's
+/// identity rule at this known base. Preparation still verifies the build
+/// and all required patch sites before writing anything.
 pub fn probe_hint(m: &impl Memory, base: usize) -> Probe {
     if base == 0 {
         return Probe::NotFound;
     }
-    let parsed = read_vec(m, base, HEADER_BYTES).and_then(|h| parse_pe(&h));
-    match parsed {
-        Some(pe) if !pe.is_title() => Probe::NotFound,
-        Some(pe) => {
-            if anchors_match(m, base) {
-                Probe::Found(Image {
-                    base,
-                    source: BaseSource::PortCallback,
-                    pe: Some(pe),
-                })
-            } else {
-                Probe::HeaderOnly(base)
-            }
-        }
-        None => {
-            if anchors_match(m, base) {
-                Probe::Found(Image {
-                    base,
-                    source: BaseSource::PortCallback,
-                    pe: None,
-                })
-            } else {
-                Probe::NotFound
-            }
-        }
+    let pe = header_at(m, base);
+    if anchors_match(m, base) {
+        Probe::Found(Image {
+            base,
+            source: BaseSource::PortCallback,
+            pe,
+        })
+    } else if pe.is_some() {
+        Probe::HeaderOnly(base)
+    } else {
+        Probe::NotFound
     }
 }
 
@@ -958,6 +944,10 @@ pub(crate) mod tests {
 
     impl Reservation {
         pub(crate) fn new() -> Self {
+            Self::with_header(&synthetic_header())
+        }
+
+        pub(crate) fn with_header(header: &[u8]) -> Self {
             use windows_sys::Win32::System::Memory::{
                 MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_NOACCESS, PAGE_READONLY, VirtualAlloc, VirtualProtect,
             };
@@ -967,7 +957,7 @@ pub(crate) mod tests {
             let base = unsafe { VirtualAlloc(std::ptr::null(), size, MEM_RESERVE, PAGE_NOACCESS) } as usize;
             assert_ne!(base, 0);
             let r = Self { base, _one_at_a_time: guard };
-            r.write(base, &synthetic_header());
+            r.write(base, header);
             let code = || {
                 all_sites()
                     .chain(title::ANCHORS)

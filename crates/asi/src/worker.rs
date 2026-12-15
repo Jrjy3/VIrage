@@ -1023,11 +1023,11 @@ fn setup(
             },
             |s| info!("{s}"),
         )?;
-        // When a boot patcher is registered and the port has not called
-        // `*_on_title_mapped`, wait until a thread runs title code (meaning no
-        // mapped-title callback is coming) before claiming worker fallback.
-        if boot::active().is_some() && boot::prepared().is_none() {
-            while boot::prepared().is_none()
+        // Give the port first chance to patch. After a rejected callback
+        // there may never be a thread whose start address is in the image.
+        if boot::active().is_some() {
+            while !crate::CALLBACK_FINISHED.load(Ordering::Acquire)
+                && boot::prepared().is_none()
                 && !boot::title_code_running(img.base, title::PE_SIZE_OF_IMAGE as usize)
             {
                 if STOP.load(Ordering::Relaxed) {
@@ -1064,6 +1064,7 @@ fn setup(
         info!("{n}");
         notes.push(n.clone());
     }
+    log::flush();
     // Named only now: a process that is not the title is never named.
     info!("host {host_name}, sha256 {port_sha256}");
     let settings = Reader::new(check);

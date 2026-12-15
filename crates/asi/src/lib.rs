@@ -48,6 +48,8 @@ static PINNED: AtomicBool = AtomicBool::new(false);
 /// Image base reported by `victory_on_title_mapped` / `kelvaroq_on_title_mapped`
 /// (`0` = none received).
 static PORT_BASE_HINT: AtomicUsize = AtomicUsize::new(0);
+/// Even a rejected callback ends the wait for the port's first attempt.
+static CALLBACK_FINISHED: AtomicBool = AtomicBool::new(false);
 
 /// Whether `DllMain` (or another entry point) pinned the module: hooks are
 /// only installed if so.
@@ -236,6 +238,7 @@ unsafe fn dispatch_title_mapped(
     mark("mapped-title call\n");
     ensure_started();
     if title.is_null() {
+        warn!("boot (port_callback): null title descriptor");
         return 1;
     }
     // SAFETY: non-null caller contract guarantees the leading `struct_size`
@@ -244,11 +247,16 @@ unsafe fn dispatch_title_mapped(
     // read or invalid reference creation.
     let struct_size = unsafe { std::ptr::addr_of!((*title).struct_size).read_unaligned() };
     if (struct_size as usize) < size_of::<TitleInfo>() {
+        warn!("boot (port_callback): short title descriptor ({struct_size} bytes)");
         return 1;
     }
     // SAFETY: `struct_size >= size_of::<TitleInfo>()` verified above.
     let info = unsafe { title.read_unaligned() };
     let Some(base) = validate_title_info(&info) else {
+        warn!(
+            "boot (port_callback): invalid base {:p} or image size {:#x} (need {:#x})",
+            info.image_base, info.image_size, title::PE_SIZE_OF_IMAGE
+        );
         return 1;
     };
     record_hint(base);
@@ -265,7 +273,7 @@ unsafe fn dispatch_title_mapped(
 /// `title` must be null or point to a valid [`TitleInfo`] for the duration of
 /// this call.
 unsafe fn on_title_mapped(title: *const TitleInfo) -> i32 {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let status = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: forwarded from the port caller under this function's contract.
         unsafe {
             dispatch_title_mapped(
@@ -277,17 +285,34 @@ unsafe fn on_title_mapped(title: *const TitleInfo) -> i32 {
                 },
                 |base| PORT_BASE_HINT.store(base, Ordering::Release),
                 |base| {
-                    worker::session_config();
+                    let (config, _) = worker::session_config();
                     match boot::claim_from_callback(base) {
-                        boot::PrepareOutcome::Ready(_) => boot::CallbackStatus::Ready,
-                        boot::PrepareOutcome::NotReady(_) => boot::CallbackStatus::NotReady,
-                        boot::PrepareOutcome::Failed(_) => boot::CallbackStatus::Failed,
+                        boot::PrepareOutcome::Ready(_) => {
+                            // The worker logs the cached patch summary from prep.notes.
+                            if !boot::unattended(config) {
+                                info!("boot (port_callback): direct boot disabled by session settings");
+                            }
+                            boot::CallbackStatus::Ready
+                        }
+                        boot::PrepareOutcome::NotReady(reason) => {
+                            warn!("boot (port_callback): {reason}");
+                            boot::CallbackStatus::NotReady
+                        }
+                        boot::PrepareOutcome::Failed(reason) => {
+                            error!("boot (port_callback): {reason}");
+                            boot::CallbackStatus::Failed
+                        }
                     }
                 },
             )
         }
     }))
-    .unwrap_or(2)
+    .unwrap_or_else(|_| {
+        log::push_nonblocking("ERROR", "boot (port_callback): panic during mapped callback");
+        2
+    });
+    CALLBACK_FINISHED.store(true, Ordering::Release);
+    status
 }
 
 /// Entry point called by ports (Victory convention) once the title image is
