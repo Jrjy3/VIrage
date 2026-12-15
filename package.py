@@ -78,7 +78,6 @@ def package(output):
         (work / "dist/virage").rename(app)
         shutil.copytree(work / "tools", app / "tools")
         shutil.copytree(ROOT / "tracks", app / "tracks")
-        shutil.copy2(ROOT / "sample-load.ps1", app)
         fill("README.txt", app / "README.txt", VERSION=version)
         copy_licenses(app / "licenses")
         manifest = {

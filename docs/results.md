@@ -11,7 +11,7 @@ directory under `runs/`.
 | `p<pass>-flight-camera.csv` | Rendered view position, route error and heading error, once a second, per pass |
 | `diagnostics.etl` | Windows Performance Recorder trace when the run uses `--wpr` |
 | `metrics/*.jsonl` | Raw [external collector](collectors.md) samples |
-| `load.jsonl` | Background CPU/GPU usage and top processes |
+| `load.jsonl` | Background CPU/GPU usage (numbers only, no process names) |
 | `victory.log` | The port's log, with the `virage:` lines of `virage.dll` |
 | `virage-loaded.txt` | Written by `virage.dll` as soon as it is in the game, and how it got there |
 
