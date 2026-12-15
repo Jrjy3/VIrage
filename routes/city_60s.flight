@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Waypoints: Downtown Vice City & Brickell street course from the Legend
+# tools/bench reference routes (GPL-3.0), ~3 m above street level along
+# Biscayne Blvd / US 3, under the North Hwy overpass, over the Vice River
+# drawbridge (~3.5 m above deck) into Brickell Avenue. Coordinates only.
+#
+# BenchFlight default route: 60 s at a constant 100 km/h (1,666.7 m).
+# The local player follows 3 m behind the camera with collision disabled, so
+# streaming, simulation and rendering all see the same part of the city.
+name city_60s
+mode player_flight
+warmup_s 10.0
+duration_s 60.0
+speed_kmh 100.0
+fov 58.0
+pitch_deg -1.0
+look_ahead_m 25.0
+time_of_day 15:00
+weather am_clear
+disable_dof true
+
+wp -432.0   737.0   5.5
+wp -433.0   639.0   5.5
+wp -423.0   540.0   5.5
+wp -422.0   393.0   5.5
+wp -422.0   221.0   5.5
+wp -418.0    49.0   5.5
+wp -440.0   -25.0   5.5
+wp -452.0   -98.0   5.5
+wp -442.0  -235.0   5.5
+wp -442.0  -393.0   5.5
+wp -458.0  -510.0   5.5
+wp -479.0  -575.0   9.5
+wp -503.0  -645.0  13.0
+wp -530.0  -705.0  11.0
+wp -554.0  -775.0   5.8
+wp -665.0  -875.0   5.5
+wp -720.0 -1025.0   5.5

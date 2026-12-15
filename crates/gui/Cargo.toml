@@ -1,0 +1,20 @@
+[package]
+name = "benchflight-gui"
+description = "BenchFlight Runner: verifies BenchFlight results and builds the offline report.html over series folders (command line; the graphical runner is planned)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "BenchFlightRunner"
+path = "src/main.rs"
+
+[dependencies]
+benchflight-model.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

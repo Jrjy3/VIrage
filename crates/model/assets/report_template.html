@@ -1,0 +1,1342 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later
+     BenchFlight offline report. One self-contained file: no network access
+     (see the Content-Security-Policy), no external scripts, fonts or images. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BenchFlight report</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9;
+  --surface-1: #ffffff;
+  --text-primary: #191919;
+  --text-secondary: #666666;
+  --grid: #e7e7e7;
+  --axis: #c2c2c2;
+  --border: rgba(11, 11, 11, 0.10);
+  --brush: rgba(37, 125, 224, 0.14);
+  --good-text: #006c10;
+  --critical: #dc3c3d;
+  --warning: #fbb315;
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600;
+  --series-5: #ee7fac; --series-6: #008a17; --series-7: #6a4ce2; --series-8: #ec4647;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255, 255, 255, 0.10); --brush: rgba(51, 140, 237, 0.20);
+    --good-text: #53c556;
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+    --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
+  --grid: #303030; --axis: #474747; --border: rgba(255, 255, 255, 0.10); --brush: rgba(51, 140, 237, 0.20);
+  --good-text: #53c556;
+  --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+  --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
+}
+* { box-sizing: border-box; }
+body.viz-root {
+  margin: 0; background: var(--page); color: var(--text-primary);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+main { max-width: 1280px; margin: 0 auto; padding: 24px 20px 48px; }
+header { display: flex; align-items: flex-start; gap: 16px; }
+header .grow { flex: 1; }
+h1 { font-size: 22px; margin: 0 0 4px; font-weight: 650; }
+h2 { font-size: 16px; margin: 0 0 4px; font-weight: 650; }
+.sub, .hint, figcaption { color: var(--text-secondary); }
+.hint { font-size: 12px; margin: 0 0 10px; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; margin-top: 16px; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; margin-top: 16px; }
+.controls label { display: inline-flex; gap: 6px; align-items: center; color: var(--text-secondary); }
+select, button {
+  font: inherit; color: var(--text-primary); background: var(--surface-1);
+  border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px;
+}
+button { cursor: pointer; }
+button[aria-pressed="true"] { border-color: var(--text-secondary); font-weight: 600; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 4px 0 8px; }
+.key { display: inline-flex; align-items: center; gap: 6px; }
+.swatch { display: inline-block; width: 16px; height: 0; border-top: 2px solid; border-radius: 2px; }
+.chart { position: relative; width: 100%; }
+.chart canvas { position: absolute; left: 0; top: 0; }
+.chart canvas:last-child { cursor: crosshair; outline: none; }
+.chart canvas:last-child:focus-visible { box-shadow: 0 0 0 2px var(--axis); border-radius: 4px; }
+.panel + .panel { margin-top: 10px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 12px 24px; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 5px 10px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--text-secondary); font-weight: 600; }
+td.l, th.l { text-align: left; }
+caption { text-align: left; font-weight: 600; padding: 14px 0 4px; }
+tbody tr.click { cursor: pointer; }
+tbody tr.click:hover, tbody tr.click:focus { background: var(--brush); outline: none; }
+.good { color: var(--good-text); font-weight: 600; }
+.bad { color: var(--critical); font-weight: 600; }
+.muted { color: var(--text-secondary); }
+.scroll { overflow-x: auto; }
+.warnings { margin: 8px 0 0; padding-left: 18px; }
+.banner { background: var(--critical); color: #ffffff; padding: 10px 14px; border-radius: 8px; margin-top: 12px; }
+dl.defs { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+dl.defs dt { font-weight: 600; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+dl.defs dd { margin: 0; color: var(--text-secondary); }
+.tip {
+  position: fixed; z-index: 10; pointer-events: none; min-width: 180px; max-width: 420px;
+  background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border);
+  border-radius: 8px; padding: 8px 10px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18); font-size: 12px;
+}
+.tip .head { color: var(--text-secondary); margin-bottom: 4px; }
+.tip .row { display: flex; align-items: baseline; gap: 8px; }
+.tip .row strong { font-size: 13px; font-variant-numeric: tabular-nums; }
+.tip .row .extra { color: var(--text-secondary); }
+footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 32px; }
+footer .about { flex: 1 1 420px; }
+/* The datasheet line, bottom right: plain type, no outline, no effects. */
+footer .mark { margin-left: auto; white-space: nowrap; }
+footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 18px; }
+.export { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+.graphic { margin: 0; }
+.graphic svg { display: block; width: 100%; height: auto; border: 1px solid var(--grid); }
+</style>
+</head>
+<body class="viz-root">
+<main>
+  <header>
+    <div class="grow">
+      <h1>BenchFlight report</h1>
+      <div class="sub" id="subtitle"></div>
+    </div>
+    <button type="button" id="theme" title="Switch between system, light and dark theme">Theme: system</button>
+  </header>
+  <div id="err" class="banner" role="alert" hidden></div>
+  <div class="controls" id="controls"></div>
+  <section class="card">
+    <h2>Comparison</h2>
+    <p class="hint">Mean over the valid measured runs of each side (prewarm runs excluded). A difference counts only when it is larger than the run-to-run spread of both sides. Game settings are read from the game's memory at the start and end of every measurement: FAIR MATCH only when every valid run of both sides has the same settings.</p>
+    <div class="scroll" id="compare"></div>
+    <ul class="warnings" id="warnings"></ul>
+    <div class="scroll" id="settings-diff"></div>
+  </section>
+  <section class="card">
+    <h2>Comparison graphic</h2>
+    <p class="hint">One picture of this comparison to share: the frame times of the runs shown in the charts (with their zoom and scale), the main metrics of every side and the verification line. It takes the theme of the page.</p>
+    <div class="export"><button type="button" id="export-png">Download PNG</button><button type="button" id="export-svg">Download SVG</button></div>
+    <figure class="graphic"><svg id="bf-graphic" role="img" aria-label="Comparison graphic"></svg></figure>
+  </section>
+  <section class="card">
+    <h2>Frame times (ms)</h2>
+    <p class="hint">One point per native engine frame. Drag to zoom, double-click or Esc to reset. With the chart focused: arrow keys move the cursor, + / - zoom. Markers #1-#3 are the worst spikes.</p>
+    <div class="legend" id="ft-legend"></div>
+    <div id="ft"></div>
+  </section>
+  <section class="card">
+    <h2>Frame-time percentiles (ms)</h2>
+    <p class="hint">Sorted frame times; the right side is the slow tail (P99, P99.9).</p>
+    <div class="legend" id="pc-legend"></div>
+    <div id="pc"></div>
+  </section>
+  <section class="card">
+    <h2>Memory (MB, sampled every 0.5 s during the flight)</h2>
+    <p class="hint" id="mem-hint">DXGI video memory of the game process and its RAM / commit.</p>
+    <div class="grid2" id="mem"></div>
+  </section>
+  <section class="card">
+    <h2>Worst spikes</h2>
+    <p class="hint">Click a row (or press Enter) to zoom the frame-time chart to that moment.</p>
+    <div class="scroll" id="spikes"></div>
+  </section>
+  <section class="card">
+    <h2>All runs</h2>
+    <p class="hint">Click a row to show that run in the charts.</p>
+    <div class="scroll" id="runs"></div>
+  </section>
+  <section class="card">
+    <h2>Definitions</h2>
+    <dl class="defs" id="defs"></dl>
+  </section>
+  <footer id="footer"><span class="about" id="about"></span><span class="mark" id="mark"></span></footer>
+</main>
+<div id="tip" class="tip" hidden></div>
+<script type="application/json" id="bf-data">@@BENCHFLIGHT_DATA@@</script>
+<script>
+(function () {
+  'use strict';
+
+  function fail(msg) {
+    const b = document.getElementById('err');
+    b.hidden = false;
+    b.textContent = 'This report could not be fully rendered: ' + msg;
+  }
+  window.addEventListener('error', function (e) { fail(e.message || String(e)); });
+
+  let DATA;
+  try {
+    DATA = JSON.parse(document.getElementById('bf-data').textContent);
+  } catch (e) {
+    fail('the embedded data is unreadable (' + e.message + ')');
+    return;
+  }
+
+  // ---------- helpers ----------
+  const ROOT = document.body;
+  const LETTERS = 'ABCDEFGH';
+
+  // Creates an element; text always goes through textContent (labels are data).
+  function el(tag, attrs) {
+    const e = document.createElement(tag);
+    if (attrs) {
+      for (const k of Object.keys(attrs)) {
+        const v = attrs[k];
+        if (v === null || v === undefined || v === false) continue;
+        if (k === 'text') e.textContent = String(v);
+        else if (k === 'class') e.className = v;
+        else if (k.slice(0, 2) === 'on') e.addEventListener(k.slice(2), v);
+        else e.setAttribute(k, v === true ? '' : String(v));
+      }
+    }
+    for (let i = 2; i < arguments.length; i++) {
+      const kid = arguments[i];
+      if (kid === null || kid === undefined) continue;
+      e.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+    }
+    return e;
+  }
+  function cssVar(name) { return getComputedStyle(ROOT).getPropertyValue(name).trim(); }
+  function color(slot) { return cssVar('--series-' + (slot + 1)); }
+  function fmt(v, d) {
+    if (v === null || v === undefined || typeof v !== 'number' || !isFinite(v)) return 'n/a';
+    return v.toFixed(d);
+  }
+  function lowerBound(arr, v) {
+    let lo = 0, hi = arr.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (arr[mid] < v) lo = mid + 1; else hi = mid; }
+    return lo;
+  }
+  function nearest(arr, v) {
+    const i = lowerBound(arr, v);
+    if (i <= 0) return 0;
+    if (i >= arr.length) return arr.length - 1;
+    return (v - arr[i - 1] <= arr[i] - v) ? i - 1 : i;
+  }
+  function niceStep(span, count) {
+    const raw = span / Math.max(1, count);
+    const p = Math.pow(10, Math.floor(Math.log10(raw)));
+    const m = raw / p;
+    return (m < 1.5 ? 1 : m < 3 ? 2 : m < 7 ? 5 : 10) * p;
+  }
+  function ticks(a, b, count) {
+    if (!(b > a)) return [a];
+    const step = niceStep(b - a, count);
+    const first = Math.ceil(a / step - 1e-9);
+    const out = [];
+    // By index and at most 1000: a step below the resolution of the numbers
+    // can never make this loop run forever.
+    for (let k = 0; k < 1000; k++) {
+      const v = (first + k) * step;
+      if (v > b + step * 1e-9) break;
+      out.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+    }
+    return out;
+  }
+  // Zoom stops at a 50 ms window (a few frames) and stays inside the recording.
+  const MIN_SPAN_S = 0.05;
+  function clampDom(d, tmax) {
+    const hi = Math.max(tmax, MIN_SPAN_S);
+    let a = Math.max(0, Math.min(d[0], d[1])), b = Math.min(hi, Math.max(d[0], d[1]));
+    if (!(b - a >= MIN_SPAN_S)) {
+      const c = Math.min(Math.max((a + b) / 2, MIN_SPAN_S / 2), hi - MIN_SPAN_S / 2);
+      a = c - MIN_SPAN_S / 2;
+      b = c + MIN_SPAN_S / 2;
+    }
+    return [a, b];
+  }
+  function niceCeil(v) {
+    if (!(v > 0)) return 1;
+    const step = niceStep(v, 5);
+    return Math.ceil(v / step) * step;
+  }
+  function decimals(step) { return step >= 1 ? 0 : Math.min(4, Math.ceil(-Math.log10(step))); }
+  // Pixel points of a line, broken at nulls: [[x, y, x, y, ...], ...]. Above
+  // two points per pixel column it keeps the first, lowest, highest and last
+  // value of each column, so no spike can disappear when zoomed out.
+  function trace(xs, ys, dom, pw, X, Y) {
+    const out = [], n = xs.length;
+    if (!n) return out;
+    const i0 = Math.max(0, lowerBound(xs, dom[0]) - 1);
+    const i1 = Math.min(n - 1, lowerBound(xs, dom[1]) + 1);
+    let seg = null;
+    const put = function (px, py) { if (seg === null) { seg = []; out.push(seg); } seg.push(px, py); };
+    if (i1 - i0 + 1 <= pw * 2) {
+      for (let i = i0; i <= i1; i++) {
+        if (ys[i] === null) { seg = null; continue; }
+        put(X(xs[i]), Y(ys[i]));
+      }
+      return out;
+    }
+    let col = null, first = 0, mn = 0, mx = 0, last = 0;
+    const flush = function () {
+      if (col === null) return;
+      const px = col + 0.5;
+      put(px, Y(first)); put(px, Y(mn)); put(px, Y(mx)); put(px, Y(last));
+    };
+    for (let i = i0; i <= i1; i++) {
+      const v = ys[i];
+      if (v === null) { flush(); col = null; seg = null; continue; }
+      const c = Math.floor(X(xs[i]));
+      if (c !== col) { flush(); col = c; first = mn = mx = last = v; }
+      else { if (v < mn) mn = v; if (v > mx) mx = v; last = v; }
+    }
+    flush();
+    return out;
+  }
+
+  // ---------- tooltip ----------
+  const TIP = document.getElementById('tip');
+  function showTip(head, rows, cx, cy) {
+    TIP.replaceChildren(el('div', { class: 'head', text: head }));
+    for (const r of rows) {
+      const sw = el('span', { class: 'swatch' });
+      sw.style.borderTopColor = r.color;
+      TIP.append(el('div', { class: 'row' }, sw, el('strong', { text: r.value }), el('span', { text: r.name }), r.extra ? el('span', { class: 'extra', text: r.extra }) : null));
+    }
+    TIP.hidden = false;
+    const w = TIP.offsetWidth, h = TIP.offsetHeight;
+    let x = cx + 14, y = cy + 14;
+    if (x + w > window.innerWidth - 8) x = cx - w - 14;
+    if (y + h > window.innerHeight - 8) y = cy - h - 14;
+    TIP.style.left = Math.max(8, x) + 'px';
+    TIP.style.top = Math.max(8, y) + 'px';
+  }
+  function hideTip() { TIP.hidden = true; }
+
+  // ---------- canvas line chart ----------
+  // series: [{ xs, ys, color, name }], markers: [{ x, y, color, label }],
+  // refs: [{ y, label }] (labelled hairlines), opts: { height, xFmt, yFmt, xTicks,
+  // xDom, yDom, tip(x) -> { head, rows }, onZoom(dom), onReset(), endLabels }
+  function Chart(host, opts) {
+    this.o = opts;
+    this.wrap = el('div', { class: 'chart' });
+    this.wrap.style.height = opts.height + 'px';
+    this.base = el('canvas');
+    this.over = el('canvas', { tabindex: 0, role: 'img', 'aria-label': opts.label || 'chart' });
+    this.wrap.append(this.base, this.over);
+    host.append(this.wrap);
+    this.series = opts.series || [];
+    this.markers = opts.markers || [];
+    this.refs = opts.refs || [];
+    this.xDom = opts.xDom;
+    this.yDom = opts.yDom;
+    this.cursor = null;
+    this.brush = null;
+    const self = this;
+    this.over.addEventListener('pointermove', function (e) { self.onMove(e); });
+    this.over.addEventListener('pointerleave', function () { if (!self.brush) { self.cursor = null; self.drawOver(); hideTip(); } });
+    this.over.addEventListener('pointerdown', function (e) { self.onDown(e); });
+    this.over.addEventListener('pointerup', function (e) { self.onUp(e); });
+    this.over.addEventListener('dblclick', function () { if (self.o.onReset) self.o.onReset(); });
+    this.over.addEventListener('keydown', function (e) { self.onKey(e); });
+    this.over.addEventListener('focus', function () {
+      if (self.cursor === null) self.cursor = (self.xDom[0] + self.xDom[1]) / 2;
+      self.drawOver();
+      self.tipAtCursor();
+    });
+    this.over.addEventListener('blur', function () { self.cursor = null; self.drawOver(); hideTip(); });
+    this.draw();
+  }
+  Chart.prototype.layout = function () {
+    const w = Math.max(200, this.wrap.clientWidth), h = this.o.height;
+    const dpr = window.devicePixelRatio || 1;
+    for (const c of [this.base, this.over]) {
+      c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+      c.style.width = w + 'px'; c.style.height = h + 'px';
+    }
+    this.w = w; this.h = h; this.dpr = dpr;
+    this.pad = { l: 58, r: this.o.endLabels ? 86 : 18, t: 12, b: 30 };
+    this.pw = w - this.pad.l - this.pad.r;
+    this.ph = h - this.pad.t - this.pad.b;
+  };
+  Chart.prototype.X = function (x) { return this.pad.l + (x - this.xDom[0]) / (this.xDom[1] - this.xDom[0]) * this.pw; };
+  Chart.prototype.Y = function (y) { return this.pad.t + (1 - (y - this.yDom[0]) / (this.yDom[1] - this.yDom[0])) * this.ph; };
+  Chart.prototype.invX = function (px) { return this.xDom[0] + (px - this.pad.l) / this.pw * (this.xDom[1] - this.xDom[0]); };
+  Chart.prototype.ctx = function (c) {
+    const g = c.getContext('2d');
+    g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    g.clearRect(0, 0, this.w, this.h);
+    return g;
+  };
+  Chart.prototype.draw = function () {
+    // Degenerate domains (one sample, flat line) still get a drawable span.
+    if (!(this.xDom[1] > this.xDom[0])) this.xDom = [this.xDom[0], this.xDom[0] + 1];
+    if (!(this.yDom[1] > this.yDom[0])) this.yDom = [this.yDom[0], this.yDom[0] + 1];
+    this.layout();
+    const g = this.ctx(this.base), p = this.pad;
+    const font = '12px system-ui, -apple-system, "Segoe UI", sans-serif';
+    g.font = font;
+    g.lineWidth = 1;
+    // y grid and tick labels
+    const ys = ticks(this.yDom[0], this.yDom[1], Math.max(3, Math.floor(this.ph / 45)));
+    const yd = decimals(ys.length > 1 ? ys[1] - ys[0] : 1);
+    g.textAlign = 'right'; g.textBaseline = 'middle';
+    for (const v of ys) {
+      const y = Math.round(this.Y(v)) + 0.5;
+      g.strokeStyle = cssVar('--grid');
+      g.beginPath(); g.moveTo(p.l, y); g.lineTo(p.l + this.pw, y); g.stroke();
+      g.fillStyle = cssVar('--text-secondary');
+      g.fillText(this.o.yFmt ? this.o.yFmt(v) : v.toFixed(yd), p.l - 8, y);
+    }
+    // labelled reference hairlines (e.g. 60 / 30 fps, VRAM budget)
+    for (const r of this.refs) {
+      if (r.y <= this.yDom[0] || r.y >= this.yDom[1]) continue;
+      const y = Math.round(this.Y(r.y)) + 0.5;
+      g.strokeStyle = cssVar('--axis');
+      g.beginPath(); g.moveTo(p.l, y); g.lineTo(p.l + this.pw, y); g.stroke();
+    }
+    // x ticks
+    const xt = this.o.xTicks ? this.o.xTicks(this.xDom) : ticks(this.xDom[0], this.xDom[1], Math.max(2, Math.floor(this.pw / 90)));
+    const xd = decimals(xt.length > 1 ? xt[1] - xt[0] : 1);
+    g.textAlign = 'center'; g.textBaseline = 'top'; g.fillStyle = cssVar('--text-secondary');
+    for (const v of xt) {
+      const x = this.X(v);
+      if (x < p.l - 1 || x > p.l + this.pw + 1) continue;
+      g.fillText(this.o.xFmt ? this.o.xFmt(v) : v.toFixed(xd), x, p.t + this.ph + 8);
+    }
+    g.strokeStyle = cssVar('--axis');
+    g.beginPath(); g.moveTo(p.l, p.t + this.ph + 0.5); g.lineTo(p.l + this.pw, p.t + this.ph + 0.5); g.stroke();
+    // series lines, clipped to the plot
+    g.save();
+    g.beginPath(); g.rect(p.l, p.t - 1, this.pw, this.ph + 2); g.clip();
+    g.lineWidth = this.o.thin ? 1.25 : 2;
+    g.lineJoin = 'round'; g.lineCap = 'round';
+    for (const s of this.series) { g.strokeStyle = s.color; this.line(g, s); }
+    g.restore();
+    // direct labels at the right end of each line (text in text ink)
+    if (this.o.endLabels && this.series.length > 1 && this.series.length <= 4) {
+      const ends = [];
+      for (const s of this.series) {
+        let i = Math.min(s.xs.length - 1, lowerBound(s.xs, this.xDom[1]));
+        while (i > 0 && (s.ys[i] === null || s.xs[i] > this.xDom[1])) i--;
+        if (i >= 0 && s.ys[i] !== null) ends.push({ y: this.Y(Math.min(s.ys[i], this.yDom[1])), name: s.short || s.name });
+      }
+      ends.sort(function (a, b) { return a.y - b.y; });
+      for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 14) ends[i].y = ends[i - 1].y + 14;
+      g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillStyle = cssVar('--text-primary');
+      g.font = '600 12px system-ui, -apple-system, "Segoe UI", sans-serif';
+      for (const e of ends) g.fillText(e.name, p.l + this.pw + 8, Math.max(p.t + 6, Math.min(p.t + this.ph - 6, e.y)));
+    }
+    // reference labels on a surface plate, above the data
+    g.font = font; g.textAlign = 'right'; g.textBaseline = 'middle';
+    for (const r of this.refs) {
+      if (r.y <= this.yDom[0] || r.y >= this.yDom[1]) continue;
+      const y = this.Y(r.y), w = g.measureText(r.label).width;
+      g.fillStyle = cssVar('--surface-1');
+      g.fillRect(p.l + this.pw - w - 10, y - 8, w + 8, 16);
+      g.fillStyle = cssVar('--text-secondary');
+      g.fillText(r.label, p.l + this.pw - 6, y);
+    }
+    // markers: 10 px dots with a 2 px surface ring, labelled
+    g.font = '600 12px system-ui, -apple-system, "Segoe UI", sans-serif';
+    for (const m of this.markers) {
+      const x = this.X(m.x);
+      if (x < p.l || x > p.l + this.pw) continue;
+      let y = this.Y(m.y);
+      const clipped = y < p.t;
+      if (clipped) y = p.t + 5;
+      g.beginPath(); g.arc(x, y, 5, 0, 2 * Math.PI);
+      g.fillStyle = m.color; g.fill();
+      g.lineWidth = 2; g.strokeStyle = cssVar('--surface-1'); g.stroke();
+      g.fillStyle = cssVar('--text-primary');
+      g.textAlign = x > p.l + this.pw - 60 ? 'right' : 'left';
+      g.textBaseline = 'middle';
+      g.fillText(m.label + (clipped ? ' (off scale)' : ''), x + (g.textAlign === 'right' ? -9 : 9), y);
+    }
+    this.drawOver();
+  };
+  Chart.prototype.line = function (g, s) {
+    const self = this;
+    const segs = trace(s.xs, s.ys, this.xDom, this.pw, function (x) { return self.X(x); }, function (y) { return self.Y(y); });
+    g.beginPath();
+    for (const seg of segs) {
+      g.moveTo(seg[0], seg[1]);
+      for (let k = 2; k < seg.length; k += 2) g.lineTo(seg[k], seg[k + 1]);
+    }
+    g.stroke();
+  };
+  Chart.prototype.snap = function (x) {
+    const s = this.series.find(function (q) { return q.xs.length; });
+    if (!s) return x;
+    return s.xs[nearest(s.xs, x)];
+  };
+  Chart.prototype.drawOver = function () {
+    const g = this.ctx(this.over), p = this.pad;
+    if (this.brush) {
+      const a = Math.min(this.brush.a, this.brush.b), b = Math.max(this.brush.a, this.brush.b);
+      g.fillStyle = cssVar('--brush');
+      g.fillRect(a, p.t, b - a, this.ph);
+    }
+    if (this.cursor === null) return;
+    const xs = this.snap(this.cursor);
+    const x = Math.round(this.X(xs)) + 0.5;
+    g.strokeStyle = cssVar('--text-secondary'); g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x, p.t); g.lineTo(x, p.t + this.ph); g.stroke();
+    for (const s of this.series) {
+      if (!s.xs.length) continue;
+      const i = nearest(s.xs, this.cursor);
+      if (s.ys[i] === null) continue;
+      const y = Math.max(p.t, Math.min(p.t + this.ph, this.Y(s.ys[i])));
+      g.beginPath(); g.arc(this.X(s.xs[i]), y, 4, 0, 2 * Math.PI);
+      g.fillStyle = s.color; g.fill();
+      g.lineWidth = 2; g.strokeStyle = cssVar('--surface-1'); g.stroke();
+    }
+  };
+  Chart.prototype.localX = function (e) { return e.clientX - this.over.getBoundingClientRect().left; };
+  Chart.prototype.onMove = function (e) {
+    const px = Math.max(this.pad.l, Math.min(this.pad.l + this.pw, this.localX(e)));
+    if (this.brush) { this.brush.b = px; this.drawOver(); return; }
+    this.cursor = this.invX(px);
+    this.drawOver();
+    const t = this.o.tip ? this.o.tip(this.cursor) : null;
+    if (t) showTip(t.head, t.rows, e.clientX, e.clientY); else hideTip();
+  };
+  Chart.prototype.onDown = function (e) {
+    if (!this.o.onZoom || e.button !== 0) return;
+    const px = Math.max(this.pad.l, Math.min(this.pad.l + this.pw, this.localX(e)));
+    this.brush = { a: px, b: px };
+    this.over.setPointerCapture(e.pointerId);
+    hideTip();
+  };
+  Chart.prototype.onUp = function (e) {
+    if (!this.brush) return;
+    const a = Math.min(this.brush.a, this.brush.b), b = Math.max(this.brush.a, this.brush.b);
+    this.brush = null;
+    if (this.over.hasPointerCapture(e.pointerId)) this.over.releasePointerCapture(e.pointerId);
+    if (b - a >= 6) this.o.onZoom([this.invX(a), this.invX(b)]);
+    else this.drawOver();
+  };
+  Chart.prototype.tipAtCursor = function () {
+    const t = this.o.tip ? this.o.tip(this.cursor) : null;
+    if (!t) return;
+    const r = this.over.getBoundingClientRect();
+    showTip(t.head, t.rows, r.left + this.X(this.snap(this.cursor)), r.top + this.pad.t);
+  };
+  Chart.prototype.onKey = function (e) {
+    const span = this.xDom[1] - this.xDom[0];
+    const step = span * (e.shiftKey ? 0.1 : 0.01);
+    if (this.cursor === null) this.cursor = this.xDom[0] + span / 2;
+    if (e.key === 'ArrowLeft') this.cursor = Math.max(this.xDom[0], this.cursor - step);
+    else if (e.key === 'ArrowRight') this.cursor = Math.min(this.xDom[1], this.cursor + step);
+    else if (e.key === 'Home') this.cursor = this.xDom[0];
+    else if (e.key === 'End') this.cursor = this.xDom[1];
+    else if ((e.key === '+' || e.key === '=') && this.o.onZoom) { this.o.onZoom([this.cursor - span / 4, this.cursor + span / 4]); e.preventDefault(); return; }
+    else if (e.key === '-' && this.o.onZoom) { this.o.onZoom([this.cursor - span, this.cursor + span]); e.preventDefault(); return; }
+    else if (e.key === 'Escape' && this.o.onReset) { this.o.onReset(); e.preventDefault(); return; }
+    else return;
+    e.preventDefault();
+    this.drawOver();
+    this.tipAtCursor();
+  };
+
+  // ---------- data preparation ----------
+  const GROUPS = DATA.groups;
+  const RUNS = DATA.runs;
+  // Hitch thresholds of the statistics (ms): a frame above the first is a hitch.
+  const HITCH_MS = DATA.hitch_ms || [50, 100, 250];
+  for (const r of RUNS) {
+    r.sorted = r.dt.slice().sort(function (a, b) { return a - b; });
+    r.dur = r.t.length ? r.t[r.t.length - 1] : 0;
+    const streaming = {};
+    for (const i of r.sp) streaming[i] = true;
+    r.streaming = streaming;
+  }
+  function runsOf(g) { return RUNS.filter(function (r) { return r.group === g; }); }
+  function defaultRun(g) {
+    const all = runsOf(g);
+    const valid = all.filter(function (r) { return !r.prewarm && r.valid && r.dt.length; });
+    if (valid.length) {
+      valid.sort(function (a, b) { return a.m.avg_fps - b.m.avg_fps; });
+      return valid[(valid.length - 1) >> 1];
+    }
+    return all.find(function (r) { return r.dt.length; }) || null;
+  }
+  const STATE = { mode: 'overlay', ymax: 'auto', xDom: null, sel: GROUPS.map(function (g, i) { return defaultRun(i); }) };
+  if (/view=side/.test(location.hash)) STATE.mode = 'side';
+  function short(g) { return GROUPS.length > 1 ? LETTERS[g] : ''; }
+  function sideName(g) { return (GROUPS.length > 1 ? LETTERS[g] + ' · ' : '') + GROUPS[g].name; }
+  function selected() {
+    const out = [];
+    STATE.sel.forEach(function (r, g) { if (r) out.push({ g: g, r: r }); });
+    return out;
+  }
+
+  // ---------- header, controls, theme ----------
+  const first = RUNS[0];
+  document.getElementById('subtitle').textContent =
+    'Route ' + first.route + ' (sha256 ' + first.route_sha.slice(0, 12) + '…) · ' + RUNS.length + ' run file(s) · generated ' + DATA.generated + ' by BenchFlight ' + DATA.version;
+  const themeBtn = document.getElementById('theme');
+  const THEMES = ['system', 'light', 'dark'];
+  let theme = 0;
+  const wanted = /theme=(light|dark)/.exec(location.hash);
+  if (wanted) {
+    theme = THEMES.indexOf(wanted[1]);
+    document.documentElement.setAttribute('data-theme', wanted[1]);
+    themeBtn.textContent = 'Theme: ' + wanted[1];
+  }
+  themeBtn.addEventListener('click', function () {
+    theme = (theme + 1) % 3;
+    if (THEMES[theme] === 'system') document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.setAttribute('data-theme', THEMES[theme]);
+    themeBtn.textContent = 'Theme: ' + THEMES[theme];
+    renderCharts();
+  });
+
+  function buildControls() {
+    const c = document.getElementById('controls');
+    c.replaceChildren();
+    const modeOverlay = el('button', { type: 'button', 'aria-pressed': STATE.mode === 'overlay' ? 'true' : 'false', text: 'Overlay', onclick: function () { STATE.mode = 'overlay'; buildControls(); renderCharts(); } });
+    const modeSide = el('button', { type: 'button', 'aria-pressed': STATE.mode === 'side' ? 'true' : 'false', text: 'Side by side', onclick: function () { STATE.mode = 'side'; buildControls(); renderCharts(); } });
+    c.append(el('label', null, 'View', modeOverlay, modeSide));
+    const ysel = el('select', { onchange: function (e) { STATE.ymax = e.target.value; renderCharts(); } });
+    for (const v of ['auto', '50', '100', '250', '1000']) {
+      ysel.append(el('option', { value: v, selected: STATE.ymax === v, text: v === 'auto' ? 'auto' : '0 - ' + v + ' ms' }));
+    }
+    c.append(el('label', null, 'Frame-time scale', ysel));
+    GROUPS.forEach(function (grp, g) {
+      const s = el('select', { onchange: function (e) { STATE.sel[g] = RUNS[Number(e.target.value)]; STATE.xDom = null; renderCharts(); } });
+      RUNS.forEach(function (r, i) {
+        if (r.group !== g) return;
+        const what = r.prewarm ? 'prewarm (not measured)' : 'run ' + r.index;
+        s.append(el('option', { value: i, selected: STATE.sel[g] === r, disabled: !r.dt.length, text: what + (r.valid ? '' : ' - invalid') + ' · ' + fmt(r.m.avg_fps, 1) + ' fps' }));
+      });
+      c.append(el('label', null, sideName(g), s));
+    });
+    c.append(el('button', { type: 'button', text: 'Reset zoom', onclick: function () { STATE.xDom = null; renderCharts(); } }));
+  }
+
+  // ---------- comparison table ----------
+  const METRICS = [
+    ['avg_fps', 'Avg FPS (native engine frames)', 1, true],
+    ['low_1pct_avg_fps', '1% low FPS - average of slowest 1%', 1, true],
+    ['p99_fps', '1% low FPS - percentile (1000 / P99)', 1, true],
+    ['low_0_1pct_avg_fps', '0.1% low FPS - average of slowest 0.1%', 1, true],
+    ['p99_9_fps', '0.1% low FPS - percentile (1000 / P99.9)', 1, true],
+    ['p50_ms', 'P50 frame time (ms)', 2, false],
+    ['p95_ms', 'P95 frame time (ms)', 2, false],
+    ['p99_ms', 'P99 frame time (ms)', 2, false],
+    ['p99_9_ms', 'P99.9 frame time (ms)', 2, false],
+    ['worst_ms', 'Worst frame (ms)', 2, false],
+    ['delta_p95_ms', 'Pacing jitter dP95 (ms)', 2, false],
+    ['stutter_pct', 'Stutter (% of time)', 2, false],
+    ['hitches_50ms', 'Hitches > 50 ms', 1, false],
+    ['hitches_100ms', 'Hitches > 100 ms', 1, false],
+    ['hitches_250ms', 'Hitches > 250 ms', 1, false],
+    ['vram_peak_mb', 'VRAM peak (MiB)', 0, false],
+    ['shared_vram_peak_mb', 'Shared VRAM peak (MiB)', 0, false],
+    ['process_ram_peak_mb', 'Process RAM peak (MiB)', 0, false],
+    ['commit_peak_mb', 'Commit peak (MiB)', 0, false]
+  ];
+  function verdictText(c) {
+    if (!c) return { text: 'n/a', cls: 'muted' };
+    if (c.beyond_noise === null) return { text: 'no verdict (too few runs)', cls: 'muted', title: 'fewer than 2 valid runs on a side: no noise measured' };
+    if (!c.beyond_noise) return { text: '≈ within noise', cls: 'muted' };
+    const pct = c.delta_pct === null ? '' : (c.delta_pct > 0 ? '+' : '') + c.delta_pct.toFixed(1) + ' % ';
+    return c.b_better ? { text: '▲ ' + pct + 'better', cls: 'good' } : { text: '▼ ' + pct + 'worse', cls: 'bad' };
+  }
+  function verdictCell(c) {
+    const v = verdictText(c);
+    return el('td', { class: v.cls, title: v.title, text: v.text });
+  }
+  function settingsCell(s) {
+    return el('td', { class: s.class, title: s.title || s.cfg, text: (s.class === 'good' ? '✔ ' : '') + s.verdict });
+  }
+  function buildCompare() {
+    const head = el('tr', null, el('th', { text: 'Metric' }));
+    GROUPS.forEach(function (grp, g) {
+      const sw = el('span', { class: 'swatch' });
+      sw.style.borderTopColor = color(g);
+      head.append(el('th', null, el('span', { class: 'key' }, sw, sideName(g))));
+      if (g > 0) head.append(el('th', { text: LETTERS[g] + ' vs A' }));
+    });
+    const body = el('tbody');
+    const runsRow = el('tr', null, el('td', { text: 'Valid measured runs' }));
+    GROUPS.forEach(function (grp, g) {
+      runsRow.append(el('td', { text: grp.summary.runs_valid + ' / ' + grp.summary.runs_completed }));
+      if (g > 0) runsRow.append(el('td'));
+    });
+    body.append(runsRow);
+    const setRow = el('tr', null, el('td', { text: 'Game settings' }));
+    GROUPS.forEach(function (grp, g) {
+      setRow.append(settingsCell(grp.settings));
+      if (g > 0) setRow.append(settingsCell(grp.settings_vs_a));
+    });
+    body.append(setRow);
+    for (const m of METRICS) {
+      const row = el('tr', null, el('td', { text: m[1] }));
+      let any = false;
+      GROUPS.forEach(function (grp, g) {
+        const s = grp.summary.metrics[m[0]];
+        if (s) any = true;
+        const cell = el('td', { text: s ? fmt(s.mean, m[2]) : 'n/a' });
+        if (s && s.n > 1) cell.append(el('span', { class: 'muted', text: ' ±' + fmt(s.spread_pct, 1) + '%' }));
+        row.append(cell);
+        if (g > 0) row.append(verdictCell(grp.compare ? grp.compare.metrics[m[0]] : null));
+      });
+      if (any) body.append(row);
+    }
+    const t = el('table', null, el('thead', null, head), body);
+    document.getElementById('compare').replaceChildren(t);
+    const w = document.getElementById('warnings');
+    w.replaceChildren();
+    const shown = new Set();
+    function warn(text) {
+      if (shown.has(text)) return; // e.g. a note about A, once per side
+      shown.add(text);
+      w.append(el('li', { text: text }));
+    }
+    GROUPS.forEach(function (grp, g) {
+      for (const x of (grp.problems || [])) warn(sideName(g) + ': SERIES CHECK FAILED: ' + x);
+      if (!grp.series_checked) warn(sideName(g) + ': the series folder was not checked (copied, missing or renamed run files would go unnoticed)');
+    });
+    GROUPS.forEach(function (grp, g) {
+      for (const x of grp.summary.warnings) warn(sideName(g) + ': ' + x);
+      if (grp.compare) for (const x of grp.compare.notes) warn(x);
+      if (grp.settings_vs_a) for (const x of grp.settings_vs_a.notes) warn(x);
+    });
+    // Every game setting that differs between a side and A, with the values of each side.
+    const diff = document.getElementById('settings-diff');
+    diff.replaceChildren();
+    GROUPS.forEach(function (grp, g) {
+      const s = grp.settings_vs_a;
+      if (!s || !s.rows.length) return;
+      const tb = el('tbody');
+      for (const r of s.rows) {
+        tb.append(el('tr', { class: r.compared ? null : 'muted' },
+          el('td', { text: r.setting + (r.compared ? '' : ' (not compared)') }),
+          el('td', { class: 'l', text: r.a }),
+          el('td', { class: 'l', text: r.b })));
+      }
+      const hd = el('tr', null, el('th', { text: 'Game setting' }), el('th', { class: 'l', text: sideName(0) }), el('th', { class: 'l', text: sideName(g) }));
+      diff.append(el('table', null, el('caption', { text: LETTERS[g] + ' vs A: game settings that differ' }), el('thead', null, hd), tb));
+    });
+  }
+
+  // ---------- charts ----------
+  function yTop(series) {
+    if (STATE.ymax !== 'auto') return Number(STATE.ymax);
+    let mx = 0;
+    for (const s of series) {
+      const i0 = Math.max(0, lowerBound(s.xs, s.dom[0]) - 1), i1 = Math.min(s.xs.length - 1, lowerBound(s.xs, s.dom[1]));
+      for (let i = i0; i <= i1; i++) if (s.ys[i] !== null && s.ys[i] > mx) mx = s.ys[i];
+    }
+    return niceCeil(mx * 1.08);
+  }
+  const FPS_REFS = [{ y: 1000 / 60, label: '60 fps' }, { y: 1000 / 30, label: '30 fps' }];
+  function frameTip(list) {
+    return function (x) {
+      const rows = [];
+      let head = null;
+      for (const q of list) {
+        const r = q.r, i = nearest(r.t, x);
+        if (head === null) head = 't = ' + r.t[i].toFixed(3) + ' s';
+        rows.push({
+          color: color(q.g), value: r.dt[i].toFixed(2) + ' ms', name: sideName(q.g),
+          extra: (1000 / r.dt[i]).toFixed(1) + ' fps · frame ' + i + ' · (' + r.x[i].toFixed(1) + ', ' + r.y[i].toFixed(1) + ', ' + r.z[i].toFixed(1) + ')' + (r.streaming[i] ? ' · streaming' : '')
+        });
+      }
+      return head === null ? null : { head: head, rows: rows };
+    };
+  }
+  function spikeMarkers(q) {
+    return q.r.spikes.map(function (s) { return { x: s.t_s, y: s.dt_ms, color: color(q.g), label: '#' + s.rank + (short(q.g) ? ' ' + short(q.g) : '') }; });
+  }
+  function legend(host, list) {
+    host.replaceChildren();
+    for (const q of list) {
+      const sw = el('span', { class: 'swatch' });
+      sw.style.borderTopColor = color(q.g);
+      host.append(el('span', { class: 'key' }, sw, sideName(q.g) + ' · ' + (q.r.prewarm ? 'prewarm' : 'run ' + q.r.index)));
+    }
+  }
+  function renderFrameTimes() {
+    const host = document.getElementById('ft');
+    host.replaceChildren();
+    const list = selected().filter(function (q) { return q.r.dt.length; });
+    legend(document.getElementById('ft-legend'), list);
+    if (!list.length) { host.append(el('p', { class: 'muted', text: 'No measured frames.' })); return; }
+    const tmax = Math.max.apply(null, list.map(function (q) { return q.r.dur; }));
+    const dom = STATE.xDom || [0, tmax];
+    const series = list.map(function (q) { return { xs: q.r.t, ys: q.r.dt, color: color(q.g), name: sideName(q.g), short: short(q.g), dom: dom }; });
+    const ytop = yTop(series);
+    const common = {
+      xDom: dom, yDom: [0, ytop], refs: FPS_REFS, thin: true,
+      xFmt: function (v) { return v.toFixed(decimals(niceStep(dom[1] - dom[0], 8))) + ' s'; },
+      onZoom: function (d) { STATE.xDom = clampDom(d, tmax); renderFrameTimes(); },
+      onReset: function () { STATE.xDom = null; renderFrameTimes(); }
+    };
+    if (STATE.mode === 'overlay' || list.length === 1) {
+      charts.push(new Chart(host, Object.assign({}, common, {
+        height: 340, series: series, label: 'Frame times over flight time',
+        markers: [].concat.apply([], list.map(spikeMarkers)), tip: frameTip(list), endLabels: list.length > 1
+      })));
+    } else {
+      list.forEach(function (q, k) {
+        const panel = el('figure', { class: 'panel' });
+        panel.style.margin = '0';
+        const sw = el('span', { class: 'swatch' });
+        sw.style.borderTopColor = color(q.g);
+        panel.append(el('figcaption', null, el('span', { class: 'key' }, sw, sideName(q.g))));
+        host.append(panel);
+        charts.push(new Chart(panel, Object.assign({}, common, {
+          height: 220, series: [series[k]], label: 'Frame times of ' + sideName(q.g),
+          markers: spikeMarkers(q), tip: frameTip([q])
+        })));
+      });
+    }
+  }
+  function renderPercentiles() {
+    const host = document.getElementById('pc');
+    host.replaceChildren();
+    const list = selected().filter(function (q) { return q.r.dt.length; });
+    legend(document.getElementById('pc-legend'), list);
+    if (!list.length) return;
+    // x = -log10(1 - q): P50, P90, P99, P99.9 are evenly spaced.
+    const series = list.map(function (q) {
+      const s = q.r.sorted, n = s.length, xs = new Array(n);
+      for (let i = 0; i < n; i++) xs[i] = -Math.log10(1 - (i + 0.5) / n);
+      return { xs: xs, ys: s, color: color(q.g), name: sideName(q.g), short: short(q.g), dom: [0, xs[n - 1]] };
+    });
+    const xmax = Math.max.apply(null, series.map(function (s) { return s.xs[s.xs.length - 1]; }));
+    const PCT = [[0, 'P0'], [Math.log10(2), 'P50'], [1, 'P90'], [2, 'P99'], [3, 'P99.9'], [4, 'P99.99'], [5, 'P99.999']];
+    charts.push(new Chart(host, {
+      height: 300, series: series, xDom: [0, xmax], yDom: [0, yTop(series)], refs: FPS_REFS,
+      label: 'Frame-time percentile curve', endLabels: series.length > 1,
+      xTicks: function () { return PCT.filter(function (p) { return p[0] <= xmax; }).map(function (p) { return p[0]; }); },
+      xFmt: function (v) { const p = PCT.find(function (q) { return Math.abs(q[0] - v) < 1e-9; }); return p ? p[1] : ''; },
+      tip: function (x) {
+        const q = 1 - Math.pow(10, -x);
+        const rows = series.map(function (s, k) {
+          const i = nearest(s.xs, x);
+          return { color: s.color, value: s.ys[i].toFixed(2) + ' ms', name: s.name, extra: (1000 / s.ys[i]).toFixed(1) + ' fps' };
+        });
+        return { head: 'P' + (q * 100).toFixed(q > 0.999 ? 3 : q > 0.99 ? 2 : 1) + ' (slower than ' + (q * 100).toFixed(q > 0.999 ? 3 : 1) + '% of frames)', rows: rows };
+      }
+    }));
+  }
+  const MEM = [
+    [1, 'VRAM (dedicated, DXGI local)', 'vram_budget_mb'],
+    [2, 'Shared VRAM (DXGI non-local)', 'shared_vram_budget_mb'],
+    [3, 'Process RAM (working set)', null],
+    [4, 'Commit (private bytes)', null]
+  ];
+  function renderMemory() {
+    const host = document.getElementById('mem');
+    host.replaceChildren();
+    const list = selected().filter(function (q) { return q.r.tel.length; });
+    if (!list.length) { host.append(el('p', { class: 'muted', text: 'No telemetry recorded in the shown runs.' })); return; }
+    const figs = MEM.map(function (m) {
+      const fig = el('figure', { class: 'panel' });
+      fig.style.margin = '0';
+      fig.append(el('figcaption', { text: m[1] }));
+      host.append(fig);
+      return fig;
+    });
+    MEM.forEach(function (m, k) {
+      const fig = figs[k];
+      const series = list.map(function (q) {
+        return { xs: q.r.tel.map(function (row) { return row[0]; }), ys: q.r.tel.map(function (row) { return row[m[0]]; }), color: color(q.g), name: sideName(q.g), short: short(q.g) };
+      });
+      let mx = 0;
+      for (const s of series) for (const v of s.ys) if (v !== null && v > mx) mx = v;
+      // One budget line per distinct value; the side letter only when they differ.
+      const budgets = [];
+      if (m[2]) for (const q of list) { const b = q.r.budget[m[2]]; if (b) budgets.push({ b: b, g: q.g }); }
+      const distinct = budgets.filter(function (x, i) { return budgets.findIndex(function (y) { return y.b === x.b; }) === i; });
+      const refs = distinct.map(function (x) {
+        if (x.b > mx) mx = x.b;
+        return { y: x.b, label: 'budget ' + (distinct.length > 1 ? short(x.g) + ' ' : '') + x.b.toFixed(0) };
+      });
+      if (mx === 0) { fig.append(el('p', { class: 'muted', text: 'Not available (no DXGI adapter or not sampled).' })); return; }
+      const tmax = Math.max.apply(null, series.map(function (s) { return s.xs[s.xs.length - 1] || 0; }));
+      charts.push(new Chart(fig, {
+        height: 180, series: series, xDom: [0, Math.max(0.5, tmax)], yDom: [0, niceCeil(mx * 1.05)], refs: refs,
+        label: m[1], endLabels: series.length > 1,
+        xFmt: function (v) { return v.toFixed(0) + ' s'; },
+        tip: function (x) {
+          let head = null;
+          const rows = [];
+          for (const s of series) {
+            const i = nearest(s.xs, x);
+            if (head === null) head = 't = ' + s.xs[i].toFixed(1) + ' s';
+            rows.push({ color: s.color, value: s.ys[i] === null ? 'n/a' : s.ys[i].toFixed(0) + ' MB', name: s.name });
+          }
+          return head === null ? null : { head: head, rows: rows };
+        }
+      }));
+    });
+  }
+  function buildSpikes() {
+    const t = el('table');
+    t.append(el('thead', null, el('tr', null,
+      el('th', { class: 'l', text: 'Side' }), el('th', { text: '#' }), el('th', { text: 'Flight time (s)' }), el('th', { text: 'Frame (ms)' }),
+      el('th', { text: 'Local median (ms)' }), el('th', { text: 'x' }), el('th', { text: 'y' }), el('th', { text: 'z' }), el('th', { class: 'l', text: 'Cause hint' }))));
+    const body = el('tbody');
+    for (const q of selected()) {
+      for (const s of q.r.spikes) {
+        const zoom = function () { STATE.xDom = [Math.max(0, s.t_s - 2), Math.min(q.r.dur, s.t_s + 2)]; renderCharts(); document.getElementById('ft').scrollIntoView({ behavior: 'smooth', block: 'center' }); };
+        body.append(el('tr', { class: 'click', tabindex: 0, onclick: zoom, onkeydown: function (e) { if (e.key === 'Enter') zoom(); } },
+          el('td', { text: sideName(q.g) }), el('td', { text: s.rank }), el('td', { text: s.t_s.toFixed(3) }), el('td', { text: s.dt_ms.toFixed(2) }),
+          el('td', { text: s.local_median_ms.toFixed(2) }), el('td', { text: s.x.toFixed(1) }), el('td', { text: s.y.toFixed(1) }), el('td', { text: s.z.toFixed(1) }),
+          el('td', { class: 'l', text: s.streaming ? 'streaming wait' : (s.dt_ms > HITCH_MS[2] ? 'compile-scale spike' : s.dt_ms > HITCH_MS[0] ? 'hitch' : 'spike') })));
+      }
+    }
+    t.append(body);
+    document.getElementById('spikes').replaceChildren(body.children.length ? t : el('p', { class: 'muted', text: 'No spikes recorded.' }));
+  }
+  function buildRuns() {
+    const t = el('table');
+    t.append(el('thead', null, el('tr', null,
+      el('th', { class: 'l', text: 'Side' }), el('th', { class: 'l', text: 'File' }), el('th', { class: 'l', text: 'Status' }), el('th', { text: 'Avg FPS' }),
+      el('th', { text: '1% low avg' }), el('th', { text: 'P99 fps' }), el('th', { text: 'P99 ms' }), el('th', { text: 'Stutter %' }),
+      el('th', { text: '> 250 ms' }), el('th', { text: 'VRAM peak MB' }), el('th', { class: 'l', text: 'Cold cache' }),
+      el('th', { class: 'l', text: 'Frame gen' }), el('th', { class: 'l', text: 'Background' }), el('th', { class: 'l', text: 'Settings' }),
+      el('th', { class: 'l', text: 'Verified' }))));
+    const body = el('tbody');
+    RUNS.forEach(function (r) {
+      const status = r.prewarm ? 'prewarm (not measured)' : (r.valid ? 'valid' : 'invalid: ' + (r.invalid_reason || '?'));
+      const verified = r.verified === null ? el('td', { class: 'l muted', text: 'not checked' })
+        : (r.verified ? el('td', { class: 'l good', text: '✔ PASS' }) : el('td', { class: 'l bad', text: '✖ FAIL' }));
+      const pick = function () { if (r.dt.length) { STATE.sel[r.group] = r; STATE.xDom = null; buildControls(); renderCharts(); } };
+      body.append(el('tr', { class: r.dt.length ? 'click' : null, tabindex: r.dt.length ? 0 : null, onclick: pick, onkeydown: function (e) { if (e.key === 'Enter') pick(); } },
+        el('td', { text: sideName(r.group) }), el('td', { class: 'l', text: r.file }), el('td', { class: 'l', text: status }),
+        el('td', { text: fmt(r.m.avg_fps, 1) }), el('td', { text: fmt(r.m.low_1pct_avg_fps, 1) }), el('td', { text: fmt(r.m.p99_fps, 1) }),
+        el('td', { text: fmt(r.m.p99_ms, 2) }), el('td', { text: fmt(r.m.stutter_pct, 2) }), el('td', { text: fmt(r.m.hitches_250ms, 0) }),
+        el('td', { text: fmt(r.m.vram_peak_mb, 0) }), el('td', { class: r.cold ? 'l bad' : 'l muted', text: r.cold ? '⚠ suspected' : 'no' }),
+        el('td', { class: r.fg === 'FG:Off' ? 'l muted' : 'l bad', text: r.fg }),
+        el('td', { class: r.clean === 'CLEAN' ? 'l muted' : (r.clean === null ? 'l muted' : 'l bad'), text: (r.clean === 'CLEAN' || r.clean === null ? '' : '⚠ ') + r.clean_text }),
+        el('td', { class: 'l ' + r.seal_class, title: r.settings_label, text: (r.seal_class === 'good' ? '✔ ' : '') + r.seal }),
+        verified));
+    });
+    t.append(body);
+    document.getElementById('runs').replaceChildren(t);
+  }
+  function buildDefs() {
+    const dl = document.getElementById('defs');
+    dl.replaceChildren();
+    for (const k of Object.keys(DATA.definitions)) dl.append(el('dt', { text: k }), el('dd', { text: DATA.definitions[k] }));
+  }
+
+  // ---------- verification mark (page footer and comparison graphic) ----------
+  const PROJECT_URL = 'github.com/fixafail/BenchFlight';
+  // The claim stands only when every run file of this report passed the
+  // verifier (statistics recomputed from the raw CSV, every SHA-256 checked)
+  // and every side's folder was checked as one intact series (no run file
+  // copied, missing, renamed or from another series); otherwise the line
+  // says what did not hold.
+  function verifyNote(runs, groups, version) {
+    const n = runs.length;
+    const failed = runs.filter(function (r) { return r.verified === false; }).length;
+    const unchecked = runs.filter(function (r) { return r.verified !== true && r.verified !== false; }).length;
+    const broken = groups.filter(function (g) { return (g.problems || []).length > 0; }).length;
+    const unseen = groups.filter(function (g) { return !g.series_checked; }).length;
+    const sides = function (k) { return k + ' of ' + groups.length + ' side' + (groups.length === 1 ? '' : 's'); };
+    const head = 'BenchFlight v' + version + ' · ';
+    if (n > 0 && failed === 0 && unchecked === 0 && broken === 0 && unseen === 0) return head + 'verified against raw CSV & SHA-256';
+    if (failed > 0) return head + 'NOT verified: ' + failed + ' of ' + n + ' run files failed the check against raw CSV & SHA-256';
+    if (broken > 0) return head + 'NOT verified: the series check failed for ' + sides(broken);
+    if (unchecked > 0) return head + 'not verified: ' + unchecked + ' of ' + n + ' run files were not checked against raw CSV & SHA-256';
+    return head + 'not verified: the series folder of ' + sides(unseen) + ' was not checked';
+  }
+  const MARK = verifyNote(RUNS, GROUPS, DATA.version);
+  function buildFooter() {
+    document.getElementById('about').textContent =
+      'Generated by BenchFlight ' + DATA.version + ' at ' + DATA.generated + '. This file works offline and cannot load anything from the network. ' +
+      'Every frame-derived number comes from the run CSV files and can be recomputed with "BenchFlightRunner verify".';
+    document.getElementById('mark').replaceChildren(el('span', { text: MARK }), el('span', { class: 'url', text: PROJECT_URL }));
+  }
+
+  // ---------- comparison graphic (preview, PNG, SVG) ----------
+  // The graphic is drawn once into a list of commands. That list is replayed
+  // into the inline SVG (the preview and the SVG file) and into a canvas (the
+  // PNG file), so both files show the same picture. Every width the layout
+  // needs comes from one canvas measure.
+  const GRAPHIC = document.getElementById('bf-graphic');
+  const SVG_NS = GRAPHIC.namespaceURI;
+  const GFONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+  const GW = 1200, GPAD = 28, PNG_SCALE = 2;
+  const MEASURE = document.createElement('canvas').getContext('2d');
+  function gfont(size, weight) { return (weight || 400) + ' ' + size + 'px ' + GFONT; }
+  function measure(s, size, weight) { MEASURE.font = gfont(size, weight); return MEASURE.measureText(s).width; }
+  // The text, cut with an ellipsis where it would be wider than w.
+  function fit(s, w, size, weight) {
+    s = String(s);
+    if (measure(s, size, weight) <= w) return s;
+    let lo = 0, hi = s.length;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (measure(s.slice(0, mid) + '…', size, weight) <= w) lo = mid; else hi = mid - 1;
+    }
+    return s.slice(0, lo) + '…';
+  }
+  function r2(v) { return Math.round(v * 100) / 100; }
+
+  function Recorder() { this.ops = []; }
+  for (const m of ['rect', 'line', 'path', 'text', 'textRun', 'clip', 'unclip']) {
+    Recorder.prototype[m] = function () { this.ops.push([m, Array.prototype.slice.call(arguments)]); };
+  }
+  Recorder.prototype.replay = function (p) { for (const op of this.ops) p[op[0]].apply(p, op[1]); };
+
+  function SvgPainter(svg, w, h, title) {
+    svg.replaceChildren();
+    svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+    svg.setAttribute('width', w);
+    svg.setAttribute('height', h);
+    svg.setAttribute('font-family', GFONT);
+    this.stack = [svg];
+    this.node('title', {}).textContent = title;
+  }
+  SvgPainter.prototype.node = function (tag, attrs) {
+    const e = document.createElementNS(SVG_NS, tag);
+    for (const k of Object.keys(attrs)) e.setAttribute(k, String(attrs[k]));
+    this.stack[this.stack.length - 1].append(e);
+    return e;
+  };
+  SvgPainter.prototype.rect = function (x, y, w, h, fill) {
+    this.node('rect', { x: r2(x), y: r2(y), width: r2(w), height: r2(h), fill: fill });
+  };
+  SvgPainter.prototype.line = function (x1, y1, x2, y2, stroke, width) {
+    this.node('line', { x1: r2(x1), y1: r2(y1), x2: r2(x2), y2: r2(y2), stroke: stroke, 'stroke-width': width });
+  };
+  SvgPainter.prototype.path = function (segs, stroke, width) {
+    const d = [];
+    for (const s of segs) {
+      d.push('M' + r2(s[0]) + ' ' + r2(s[1]));
+      for (let k = 2; k < s.length; k += 2) d.push('L' + r2(s[k]) + ' ' + r2(s[k + 1]));
+    }
+    if (d.length) this.node('path', { d: d.join(''), fill: 'none', stroke: stroke, 'stroke-width': width, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' });
+  };
+  SvgPainter.prototype.text = function (x, y, s, o) {
+    this.node('text', { x: r2(x), y: r2(y), fill: o.fill, 'font-size': o.size, 'font-weight': o.weight || 400, 'text-anchor': o.anchor || 'start' }).textContent = s;
+  };
+  // Pieces of one line that ends at x; a piece's gap is the space before it.
+  SvgPainter.prototype.textRun = function (x, y, parts, size) {
+    const t = this.node('text', { x: r2(x), y: r2(y), 'font-size': size, 'text-anchor': 'end' });
+    parts.forEach(function (p, i) {
+      const s = document.createElementNS(SVG_NS, 'tspan');
+      s.setAttribute('fill', p.fill);
+      s.setAttribute('font-weight', p.weight || 400);
+      if (i > 0 && p.gap) s.setAttribute('dx', p.gap);
+      s.textContent = p.text;
+      t.append(s);
+    });
+  };
+  // A nested viewport clips what is drawn into it.
+  SvgPainter.prototype.clip = function (x, y, w, h) {
+    this.stack.push(this.node('svg', { x: r2(x), y: r2(y), width: r2(w), height: r2(h), viewBox: [r2(x), r2(y), r2(w), r2(h)].join(' '), overflow: 'hidden' }));
+  };
+  SvgPainter.prototype.unclip = function () { this.stack.pop(); };
+
+  function CanvasPainter(canvas, w, h, scale) {
+    canvas.width = Math.round(w * scale);
+    canvas.height = Math.round(h * scale);
+    this.g = canvas.getContext('2d');
+    this.g.setTransform(scale, 0, 0, scale, 0, 0);
+    this.g.textBaseline = 'alphabetic';
+  }
+  CanvasPainter.prototype.rect = function (x, y, w, h, fill) { this.g.fillStyle = fill; this.g.fillRect(x, y, w, h); };
+  CanvasPainter.prototype.line = function (x1, y1, x2, y2, stroke, width) {
+    const g = this.g;
+    g.strokeStyle = stroke; g.lineWidth = width;
+    g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+  };
+  CanvasPainter.prototype.path = function (segs, stroke, width) {
+    const g = this.g;
+    g.strokeStyle = stroke; g.lineWidth = width; g.lineJoin = 'round'; g.lineCap = 'round';
+    g.beginPath();
+    for (const s of segs) {
+      g.moveTo(s[0], s[1]);
+      for (let k = 2; k < s.length; k += 2) g.lineTo(s[k], s[k + 1]);
+    }
+    g.stroke();
+  };
+  CanvasPainter.prototype.text = function (x, y, s, o) {
+    const g = this.g;
+    g.font = gfont(o.size, o.weight); g.fillStyle = o.fill;
+    g.textAlign = o.anchor === 'end' ? 'right' : o.anchor === 'middle' ? 'center' : 'left';
+    g.fillText(s, x, y);
+  };
+  CanvasPainter.prototype.textRun = function (x, y, parts, size) {
+    const g = this.g;
+    g.textAlign = 'right';
+    let right = x;
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i];
+      g.font = gfont(size, p.weight); g.fillStyle = p.fill;
+      g.fillText(p.text, right, y);
+      right -= g.measureText(p.text).width + (i > 0 && p.gap ? p.gap : 0);
+    }
+  };
+  CanvasPainter.prototype.clip = function (x, y, w, h) { const g = this.g; g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip(); };
+  CanvasPainter.prototype.unclip = function () { this.g.restore(); };
+
+  const GKEYS = ['avg_fps', 'low_1pct_avg_fps', 'low_0_1pct_avg_fps', 'p99_ms', 'stutter_pct', 'hitches_50ms', 'hitches_100ms', 'vram_peak_mb'];
+  // The machine of a side (html.rs system_json), from the runs behind its
+  // numbers: one text per row, or how many different ones there are.
+  const SYS_ROWS = [
+    ['CPU', function (s) { return s.cpu ? s.cpu + (s.threads ? ' · ' + s.threads + ' threads' : '') : null; }],
+    ['RAM', function (s) { return s.ram_gib != null ? s.ram_gib + ' GiB' : null; }],
+    ['GPU', function (s) { return s.gpu ? s.gpu + (s.gpu_pick === 'largest' ? ' (assumed)' : '') : null; }],
+    ['VRAM', function (s) { return s.vram_gib != null ? s.vram_gib + ' GiB' : null; }],
+    ['GPU driver', function (s) { return s.driver || null; }],
+    ['Windows', function (s) { return s.os || null; }]
+  ];
+  function sysText(g, show) {
+    const list = behind(g);
+    if (!list.length) return 'no valid measured run';
+    const seen = [];
+    for (const r of list) {
+      const v = r.sys ? show(r.sys) : null;
+      if (v !== null && seen.indexOf(v) < 0) seen.push(v);
+    }
+    return seen.length === 0 ? 'not recorded' : seen.length === 1 ? seen[0] : seen.length + ' different';
+  }
+  function inkOf(cls) { return cssVar(cls === 'good' ? '--good-text' : cls === 'bad' ? '--critical' : '--text-secondary'); }
+  // The runs behind a side's numbers: valid, measured, not failed by the verifier.
+  function behind(g) { return runsOf(g).filter(function (r) { return !r.prewarm && r.valid && r.verified !== false; }); }
+  function common(list, key, none, many) {
+    const seen = [];
+    for (const r of list) if (seen.indexOf(r[key]) < 0) seen.push(r[key]);
+    return seen.length === 0 ? none : seen.length === 1 ? seen[0] : many(seen.length);
+  }
+  function drawFrames(p, list, left, top, width, height) {
+    const ink2 = cssVar('--text-secondary');
+    p.text(left, top + 12, 'Frame time (ms) over flight time (s), one run per side', { size: 12, fill: ink2 });
+    top += 20;
+    if (!list.length) { p.text(left, top + 24, 'No measured frames.', { size: 13, fill: ink2 }); return top + 40; }
+    const tmax = Math.max.apply(null, list.map(function (q) { return q.r.dur; }));
+    let dom = STATE.xDom || [0, tmax];
+    if (!(dom[1] > dom[0])) dom = [dom[0], dom[0] + 1];
+    const series = list.map(function (q) { return { xs: q.r.t, ys: q.r.dt, color: color(q.g), short: short(q.g), dom: dom }; });
+    const ytop = yTop(series);
+    const ends = series.length > 1 && series.length <= 4;
+    const pl = left + 52, pr = left + width - (ends ? 34 : 8), pt = top + 8, pb = top + height - 28;
+    const pw = pr - pl, ph = pb - pt;
+    const X = function (x) { return pl + (x - dom[0]) / (dom[1] - dom[0]) * pw; };
+    const Y = function (v) { return pt + (1 - v / ytop) * ph; };
+    const ys = ticks(0, ytop, Math.max(3, Math.floor(ph / 45)));
+    const yd = decimals(ys.length > 1 ? ys[1] - ys[0] : 1);
+    for (const v of ys) {
+      const yy = Math.round(Y(v)) + 0.5;
+      p.line(pl, yy, pr, yy, cssVar('--grid'), 1);
+      p.text(pl - 8, yy + 4, v.toFixed(yd), { size: 12, fill: ink2, anchor: 'end' });
+    }
+    const refs = FPS_REFS.filter(function (r) { return r.y > 0 && r.y < ytop; });
+    for (const r of refs) { const yy = Math.round(Y(r.y)) + 0.5; p.line(pl, yy, pr, yy, cssVar('--axis'), 1); }
+    const xd = decimals(niceStep(dom[1] - dom[0], 8));
+    for (const v of ticks(dom[0], dom[1], Math.max(2, Math.floor(pw / 90)))) {
+      const xx = X(v);
+      if (xx < pl - 1 || xx > pr + 1) continue;
+      p.text(xx, pb + 18, v.toFixed(xd) + ' s', { size: 12, fill: ink2, anchor: 'middle' });
+    }
+    p.line(pl, pb + 0.5, pr, pb + 0.5, cssVar('--axis'), 1);
+    p.clip(pl, pt - 1, pw, ph + 2);
+    for (const s of series) p.path(trace(s.xs, s.ys, dom, pw, X, Y), s.color, 1.25);
+    p.unclip();
+    for (const r of refs) {
+      const yy = Y(r.y), tw = measure(r.label, 12);
+      p.rect(pr - tw - 10, yy - 8, tw + 8, 16, cssVar('--surface-1'));
+      p.text(pr - 6, yy + 4, r.label, { size: 12, fill: ink2, anchor: 'end' });
+    }
+    if (ends) {
+      const tags = [];
+      for (const s of series) {
+        let i = Math.min(s.xs.length - 1, lowerBound(s.xs, dom[1]));
+        while (i > 0 && (s.ys[i] === null || s.xs[i] > dom[1])) i--;
+        if (i >= 0 && s.ys[i] !== null) tags.push({ y: Y(Math.min(s.ys[i], ytop)), name: s.short });
+      }
+      tags.sort(function (a, b) { return a.y - b.y; });
+      for (let i = 1; i < tags.length; i++) if (tags[i].y - tags[i - 1].y < 14) tags[i].y = tags[i - 1].y + 14;
+      for (const t of tags) p.text(pr + 8, Math.max(pt + 6, Math.min(pb - 6, t.y)) + 4, t.name, { size: 12, weight: 600, fill: cssVar('--text-primary') });
+    }
+    return top + height;
+  }
+  function drawTable(p, top) {
+    const ink = cssVar('--text-primary'), ink2 = cssVar('--text-secondary'), grid = cssVar('--grid');
+    const x0 = GPAD, x1 = GW - GPAD, lab = 260, n = GROUPS.length, two = n > 1;
+    const cw = Math.min(240, (x1 - x0 - lab) / n);
+    let y = top + 18;
+    p.text(x0, y, 'Metric', { size: 12, weight: 600, fill: ink2 });
+    GROUPS.forEach(function (grp, g) {
+      const cx = x0 + lab + g * cw;
+      p.line(cx, y - 4, cx + 14, y - 4, color(g), 2);
+      p.text(cx + 20, y, fit(sideName(g), cw - 28, 12, 600), { size: 12, weight: 600, fill: ink });
+    });
+    y += 9;
+    p.line(x0, y + 0.5, x1, y + 0.5, grid, 1);
+    const rows = [
+      { label: 'Valid measured runs', cell: function (grp) { return { text: grp.summary.runs_valid + ' / ' + grp.summary.runs_completed, cls: null }; } },
+      {
+        label: 'Seal',
+        cell: function (grp, g) {
+          const b = behind(g);
+          return {
+            text: common(b, 'seal', 'n/a', function (k) { return k + ' different seals'; }),
+            cls: common(b, 'seal_class', 'muted', function () { return 'muted'; })
+          };
+        }
+      },
+      {
+        label: 'Game settings',
+        cell: function (grp) { return { text: (grp.settings.class === 'good' ? '✔ ' : '') + grp.settings.verdict, cls: grp.settings.class }; },
+        vs: function (grp) { const s = grp.settings_vs_a; return s ? { text: (s.class === 'good' ? '✔ ' : '') + s.verdict, cls: s.class } : null; }
+      }
+    ];
+    for (const m of METRICS) {
+      if (GKEYS.indexOf(m[0]) < 0) continue;
+      rows.push({
+        label: m[1],
+        cell: function (grp) {
+          const s = grp.summary.metrics[m[0]];
+          return { text: s ? fmt(s.mean, m[2]) + (s.n > 1 ? ' ±' + fmt(s.spread_pct, 1) + '%' : '') : 'n/a', cls: null };
+        },
+        vs: function (grp) { return verdictText(grp.compare ? grp.compare.metrics[m[0]] : null); }
+      });
+    }
+    rows.push({ header: 'System' });
+    for (const s of SYS_ROWS) {
+      rows.push({ label: s[0], small: true, cell: function (grp, g) { return { text: sysText(g, s[1]), cls: null }; } });
+    }
+    for (const row of rows) {
+      if (row.header) {
+        p.text(x0, y + 26, row.header, { size: 12, weight: 600, fill: ink2 });
+        y += 34;
+        p.line(x0, y + 0.5, x1, y + 0.5, grid, 1);
+        continue;
+      }
+      const vs = two && row.vs;
+      const base = y + 18;
+      p.text(x0, base, fit(row.label, lab - 12, 13), { size: 13, fill: ink });
+      GROUPS.forEach(function (grp, g) {
+        const cx = x0 + lab + g * cw;
+        const c = row.cell(grp, g);
+        const size = row.small ? 13 : 14, weight = row.small ? 400 : 500;
+        p.text(cx, base, fit(c.text, cw - 12, size, weight), { size: size, weight: weight, fill: c.cls ? inkOf(c.cls) : ink });
+        if (vs && g > 0) {
+          const v = row.vs(grp);
+          if (v) p.text(cx, base + 16, fit((n > 2 ? LETTERS[g] + ' vs A: ' : 'vs A: ') + v.text, cw - 12, 11), { size: 11, fill: inkOf(v.cls) });
+        }
+      });
+      y += vs ? 40 : 26;
+      p.line(x0, y + 0.5, x1, y + 0.5, grid, 1);
+    }
+    // The settings of the runs behind each side's numbers.
+    y += 4;
+    GROUPS.forEach(function (grp, g) {
+      y += 18;
+      const label = common(behind(g), 'settings_label', 'no valid measured run', function (k) { return k + ' different settings'; });
+      p.text(x0, y, fit(sideName(g) + ': ' + label, x1 - x0, 12), { size: 12, fill: ink2 });
+    });
+    return y;
+  }
+  // Draws the whole graphic; returns its height.
+  function drawGraphic(p) {
+    const ink = cssVar('--text-primary'), ink2 = cssVar('--text-secondary'), x0 = GPAD, x1 = GW - GPAD, w = x1 - x0;
+    let y = GPAD + 20;
+    p.text(x0, y, fit('BenchFlight · ' + first.route, w, 22, 650), { size: 22, weight: 650, fill: ink });
+    y += 22;
+    p.text(x0, y, fit('Route sha256 ' + first.route_sha.slice(0, 12) + '… · ' + RUNS.length + ' run files · generated ' + DATA.generated, w, 13), { size: 13, fill: ink2 });
+    // Legend: one entry per run shown, wrapped.
+    const list = selected().filter(function (q) { return q.r.dt.length; });
+    y += 28;
+    let lx = x0;
+    for (const q of list) {
+      const label = fit(sideName(q.g) + ' · ' + (q.r.prewarm ? 'prewarm' : 'run ' + q.r.index), 360, 13);
+      const step = 22 + measure(label, 13) + 24;
+      if (lx > x0 && lx + step > x1) { lx = x0; y += 20; }
+      p.line(lx, y - 4, lx + 16, y - 4, color(q.g), 2);
+      p.text(lx + 22, y, label, { size: 13, fill: ink });
+      lx += step;
+    }
+    y = drawFrames(p, list, x0, y + 14, w, 300);
+    y = drawTable(p, y + 10);
+    // The datasheet line, bottom right: plain type, no outline, no effects.
+    y += 30;
+    p.textRun(x1, y, [{ text: MARK, fill: ink2 }, { text: PROJECT_URL, fill: ink, weight: 500, gap: 18 }], 12);
+    return y + GPAD - 8;
+  }
+  let GRAPHIC_REC = null;
+  function graphicTitle() {
+    return 'BenchFlight comparison · ' + first.route + ' · ' + GROUPS.map(function (grp, g) { return sideName(g); }).join(' vs ');
+  }
+  function renderGraphic() {
+    const rec = new Recorder();
+    const h = Math.ceil(drawGraphic(rec));
+    rec.ops.unshift(['rect', [0, 0, GW, h, cssVar('--surface-1')]]);
+    GRAPHIC_REC = { rec: rec, h: h };
+    rec.replay(new SvgPainter(GRAPHIC, GW, h, graphicTitle()));
+  }
+  function fileStem() {
+    const slug = function (s) { return String(s).replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 40).replace(/^[._-]+|[._-]+$/g, '') || 'side'; };
+    return ('benchflight_' + slug(first.route) + '_' + GROUPS.map(function (grp) { return slug(grp.name); }).join('_vs_')).slice(0, 160);
+  }
+  function save(name, blob) {
+    const link = URL.createObjectURL(blob);
+    const a = el('a', { href: link, download: name, hidden: true });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(link); }, 60000);
+  }
+  document.getElementById('export-svg').addEventListener('click', function () {
+    const svg = GRAPHIC.cloneNode(true);
+    for (const k of ['id', 'role', 'aria-label']) svg.removeAttribute(k);
+    const text = '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(svg) + '\n';
+    save(fileStem() + '.svg', new Blob([text], { type: 'image/svg+xml' }));
+  });
+  document.getElementById('export-png').addEventListener('click', function () {
+    if (!GRAPHIC_REC) return;
+    const c = document.createElement('canvas');
+    GRAPHIC_REC.rec.replay(new CanvasPainter(c, GW, GRAPHIC_REC.h, PNG_SCALE));
+    c.toBlob(function (b) { if (b) save(fileStem() + '.png', b); else fail('the PNG could not be made'); }, 'image/png');
+  });
+
+  let charts = [];
+  function renderCharts() {
+    charts = [];
+    hideTip();
+    renderFrameTimes();
+    renderPercentiles();
+    renderMemory();
+    buildSpikes();
+    buildCompare();
+    renderGraphic();
+    // Sizes are final once every element is in place: draw again at that size.
+    requestAnimationFrame(function () { for (const c of charts) c.draw(); });
+  }
+  let resizeTimer = 0;
+  window.addEventListener('resize', function () {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(function () { for (const c of charts) c.draw(); }, 100);
+  });
+  if (window.matchMedia) {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    if (mq.addEventListener) mq.addEventListener('change', function () { renderCharts(); });
+  }
+
+  buildControls();
+  buildRuns();
+  buildDefs();
+  buildFooter();
+  renderCharts();
+  document.body.setAttribute('data-rendered', 'true');
+})();
+</script>
+</body>
+</html>

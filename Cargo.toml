@@ -1,8 +1,35 @@
 [workspace]
-members = ["crates/virage"]
 resolver = "3"
+members = ["crates/model", "crates/asi", "crates/gui", "crates/virage"]
+default-members = ["crates/model", "crates/asi", "crates/gui", "crates/virage"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/VIrage-bench/VIrage"
+publish = false
+
+[workspace.dependencies]
+benchflight-model = { path = "crates/model" }
+serde_json = { version = "1.0.140", features = ["float_roundtrip"] }
+sha2 = "0.10.9"
+windows-sys = "0.59"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
 
 [profile.release]
-panic = "abort"
-lto = true
+opt-level = 3
+lto = "fat"
 codegen-units = 1
+# Hook callbacks catch panics with `catch_unwind`; unwinding must stay enabled.
+panic = "unwind"
+debug = false
+strip = "symbols"
+incremental = false

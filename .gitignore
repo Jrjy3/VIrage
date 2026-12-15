@@ -1,11 +1,20 @@
+# Rust / BenchFlight
+/target/
+/dist/
+/build/
+*.pdb
+*.log
+/BenchFlight/
+# Local port installations (third-party binaries, never part of the repo)
+/ports/
+
+# VIrage Python / runner artifacts
 /local/
 /runs/
 __pycache__/
 /.venv/
 /.env
 /.env.*
-/dist/
-/build/
 *.dmp
 *.asi
 *.dll
