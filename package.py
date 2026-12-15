@@ -60,6 +60,9 @@ def package_headless(work, version):
         + ["-File", ROOT / "tools/package.ps1", "-Headless"],
         check=True,
         cwd=ROOT,
+        # Started from PowerShell 7 (as on CI), Windows PowerShell would inherit its module
+        # path and miss its own modules (Get-FileHash); without it, it builds its own.
+        env={k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"},
     )
     [built] = (ROOT / "dist").glob("BenchFlight-*-headless")
     folder = work / f"virage-v{version}-headless-win-x64"
