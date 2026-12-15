@@ -33,8 +33,9 @@ use benchflight_model::config::{Config, RunKind, SHIPPED_INI};
 use benchflight_model::framegen::FrameGenCheck;
 use benchflight_model::reasons;
 use benchflight_model::report::{
-    BuildInfo, Integrity, OverlayRecord, QpcWindow, RouteInfo, RunReport, StoryIntro, SystemInfo, Telemetry,
-    finish_run, series_folder_name, series_id_of_folder, sha256_hex, utc_iso8601, utc_iso8601_ms, validate_run,
+    BuildInfo, Integrity, OverlayRecord, QpcWindow, RouteInfo, RunReport, SnapshotEntry,
+    SnapshotsRecord, StoryIntro, SystemInfo, Telemetry, UpscalerRecord, finish_run,
+    series_folder_name, series_id_of_folder, sha256_hex, utc_iso8601, utc_iso8601_ms, validate_run,
 };
 use benchflight_model::route::{ArcSpline, FlightRoute, MAX_ROUTE_BYTES, SHIPPED_ROUTES};
 use benchflight_model::settings::{PrewarmRef, Preset, SettingsRecord, Snapshot, snapshot_problems};
@@ -417,6 +418,10 @@ pub struct Extras {
     /// The overlay's mode and whether it was on screen while the run
     /// measured (`None`: not recorded).
     pub overlay: Option<OverlayRecord>,
+    /// Upscaler runtimes detected in the title's own process (`None`: not probed).
+    pub upscalers: Option<UpscalerRecord>,
+    /// Non-invasive post-run verification snapshots (`None`: not recorded).
+    pub snapshots: Option<SnapshotsRecord>,
 }
 
 impl Context {
@@ -437,13 +442,23 @@ impl Context {
                 .expect("non-static route always has a built ArcSpline");
             Arc::new(FlightPass::new(route, spline, env))
         };
-        Plan::from_pass(
+        #[cfg_attr(not(feature = "interactive"), allow(unused_mut))]
+        let mut plan = Plan::from_pass(
             kind,
             pass,
             self.config.strict_sys_pause,
             self.config.max_streaming_pause_ms,
             max_frames,
-        )
+        );
+        #[cfg(feature = "interactive")]
+        if self.config.proof_screenshots && kind != RunKind::Prewarm {
+            plan.snapshot_times_s = if self.route.route.static_camera {
+                vec![0.0]
+            } else {
+                vec![0.0, self.route.route.duration_s * 0.5]
+            };
+        }
+        plan
     }
 
     fn route_info(&self, weather_applied: bool) -> RouteInfo {
@@ -492,6 +507,8 @@ impl Context {
             qpc_window: extras.qpc_window,
             overlay: extras.overlay,
             story_intro: result.story_intro,
+            upscalers: extras.upscalers,
+            snapshots: extras.snapshots,
             notes,
             integrity: Integrity {
                 mod_sha256: self.mod_sha256.clone(),
@@ -587,7 +604,7 @@ pub fn write_report_with_metrics(
             csv: csv.as_deref(),
             route: route.as_deref(),
         };
-        let mut run = html::report_run(group, &files)?;
+        let mut run = html::report_run_in_dir(group, &files, Some(dir))?;
         if let Some(m) = metrics_dir {
             run.attach_collectors_from_metrics_dir(m);
         } else {
@@ -780,6 +797,10 @@ mod ui {
         overlay::record(run_id)
     }
 
+    pub(super) fn ensure_overlay_hidden() {
+        overlay::ensure_hidden();
+    }
+
     /// After a failed setup the hotkey still answers: the failure sound, a log
     /// line and the overlay's failure panel, so a press is never silent.
     pub(super) fn inactive_loop(hotkey: &mut Hotkey, key_name: &str, beep_on: bool, why: &str) {
@@ -938,6 +959,8 @@ mod ui {
             shown_while_measuring: false,
         })
     }
+
+    pub(super) fn ensure_overlay_hidden() {}
 
     pub(super) fn inactive_loop(_hotkey: &mut Hotkey, _key_name: &str, _beep_on: bool, _why: &str) {}
 
@@ -1452,7 +1475,7 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> b
             }
         }
         let run_started = now_utc();
-        let flown = fly(ctx, rt, kind, i, hotkey, &mut cancel);
+        let flown = fly(ctx, rt, &dir, kind, i, hotkey, &mut cancel);
         ui::set_writing(i);
         let flight = match flown {
             Flown::Result(flight) => *flight,
@@ -1801,7 +1824,7 @@ fn frame_generation_check(trace: &Result<PresentTrace, TraceError>, result: &Run
 /// happens before the engine starts; during the run the worker only reads
 /// the status copy and takes the engine lock for cancel, watchdog and the
 /// result.
-fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey: &mut ui::Hotkey, cancel: &mut bool) -> Flown {
+fn fly(ctx: &Context, rt: &'static Runtime, dir: &Path, kind: RunKind, index: usize, hotkey: &mut ui::Hotkey, cancel: &mut bool) -> Flown {
     let c = &ctx.config;
     if let Some(why) = runtime_fault(rt) {
         error!("{}: not flown: {why}", kind.stem());
@@ -1858,6 +1881,7 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
     // Prepared before the start: the plan (a copy of the route spline), the
     // adapter choice, the PDH query and the ETW session.
     let plan = ctx.plan(kind);
+    let expected_snapshots = plan.snapshot_times_s.len();
     let telemetry = Sampler::new(ctx.dxgi.as_ref());
     let mut background = bg::Sampler::new(telemetry.adapter_identity());
     let trace = PresentTrace::start();
@@ -1939,6 +1963,9 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
     let mut last_progress = Instant::now();
     let mut next_report = 10.0f64;
     let mut settings = SettingsReads::default();
+    let mut snapshot_items: Vec<SnapshotEntry> = Vec::new();
+    let mut snapshot_failed: Option<String> = None;
+    let mut last_snapshot_idx: Option<u32> = None;
     loop {
         sleep(POLL);
         log::flush();
@@ -1961,6 +1988,58 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
             return Flown::Skipped(reasons::RUN_REPLACED.into());
         }
         settings.poll(st.phase == Phase::Measuring, || read_settings(&ctx.settings, &Process));
+        if st.phase == Phase::Snapshots
+            && st.snapshot_ready
+            && let Some(idx) = st.snapshot_index
+            && last_snapshot_idx != Some(idx)
+        {
+            last_snapshot_idx = Some(idx);
+            ui::ensure_overlay_hidden();
+            // Confirm the engine is still holding the exact same pose after
+            // hiding the overlay (no timeout/cancel raced ahead).
+            let still_holding = {
+                let cur = rt.status();
+                cur.run_id == run_id && cur.phase == Phase::Snapshots && cur.snapshot_index == Some(idx)
+            };
+            if still_holding {
+                match crate::snapshot::capture_and_write(dir, &kind.stem(), idx, st.snapshot_t_s) {
+                    Ok(entry) => {
+                        // Reject if the pose timed out/changed mid-capture so
+                        // we never seal pixels from a later pose under `idx`.
+                        let still_same = {
+                            let cur = rt.status();
+                            cur.run_id == run_id
+                                && cur.phase == Phase::Snapshots
+                                && cur.snapshot_index == Some(idx)
+                        };
+                        if still_same {
+                            info!(
+                                "{}: snapshot {} captured ({}x{}, sha256 {}...)",
+                                kind.stem(),
+                                entry.file,
+                                entry.width,
+                                entry.height,
+                                &entry.sha256[..12]
+                            );
+                            snapshot_items.push(entry);
+                        } else {
+                            let _ = std::fs::remove_file(dir.join(&entry.file));
+                            warn!("{}: snapshot pose {idx} timed out mid-capture; discarding", kind.stem());
+                            if snapshot_failed.is_none() {
+                                snapshot_failed = Some("pose timed out mid-capture".to_owned());
+                            }
+                        }
+                    }
+                    Err(why) => {
+                        warn!("{}: snapshot pose {} skipped ({why})", kind.stem(), idx + 1);
+                        if snapshot_failed.is_none() {
+                            snapshot_failed = Some(why);
+                        }
+                    }
+                }
+            }
+            rt.with_engine(|e| e.advance_snapshot(idx));
+        }
         if st.frames_seen != last_frames {
             last_frames = st.frames_seen;
             last_progress = Instant::now();
@@ -2019,6 +2098,35 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
                 warn!("{}: settings at the {edge} of the measurement: {e}", kind.stem());
             }
         }
+        let upscalers = crate::upscaler::detect_loaded();
+        info!("{}: upscalers {}", kind.stem(), upscalers.short());
+        let snapshots = if !c.proof_screenshots || kind == RunKind::Prewarm {
+            SnapshotsRecord::disabled()
+        } else if cfg!(not(feature = "interactive")) || snapshot_failed.as_deref() == Some("headless_disabled") {
+            SnapshotsRecord {
+                enabled: true,
+                status: "headless_disabled".to_owned(),
+                items: Vec::new(),
+            }
+        } else if expected_snapshots > 0 && snapshot_items.len() == expected_snapshots && snapshot_failed.is_none() {
+            SnapshotsRecord {
+                enabled: true,
+                status: "ok".to_owned(),
+                items: snapshot_items,
+            }
+        } else if !snapshot_items.is_empty() {
+            SnapshotsRecord {
+                enabled: true,
+                status: "partial".to_owned(),
+                items: snapshot_items,
+            }
+        } else {
+            SnapshotsRecord {
+                enabled: true,
+                status: "unavailable".to_owned(),
+                items: Vec::new(),
+            }
+        };
         return Flown::Result(Box::new(Flight {
             result,
             extras: Extras {
@@ -2030,6 +2138,8 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
                 measurement_start_utc,
                 qpc_window,
                 overlay: ui::overlay_record(run_id),
+                upscalers: Some(upscalers),
+                snapshots: Some(snapshots),
             },
         }));
     }
@@ -2235,6 +2345,7 @@ mod tests {
                     }
                 }),
                 overlay: Some(OverlayRecord { mode: OverlayMode::BetweenRuns, shown_while_measuring: false }),
+                ..Extras::default()
             };
             if kind != RunKind::Prewarm {
                 extras.settings.prewarm = prewarm.clone();
@@ -2281,6 +2392,7 @@ mod tests {
                 route: Some(&route_bytes),
                 official_mod_sha256: &[],
                 restore_tolerance_m: None,
+                snapshot_dir: Some(&dir),
             });
             assert!(check.passed(), "{}:\n{}", kind.stem(), check.to_text());
             // The simulated title runs no start-up script: checked, not running,
@@ -2800,5 +2912,82 @@ mod tests {
         assert!(html.contains("shader_stalls"), "launcher-owned BENCHMARK_METRICS_DIR must reach report.html");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&ext_metrics);
+    }
+
+    #[test]
+    fn upscaler_and_snapshot_records_seal_verify_and_detect_tampered_png() {
+        let dir = temp_dir("f4-upscaler-snap");
+        let config = Config {
+            route: PathBuf::from(r"routes\static_gpu_30s.flight"),
+            measured_runs: 1,
+            warmup_runs: Some(0),
+            proof_screenshots: true,
+            ..Config::default()
+        };
+        let ctx = context(&dir, config);
+        std::fs::write(dir.join(&ctx.route.file_name), &ctx.route.bytes).unwrap();
+        let mut sim = Sim::new();
+        #[cfg_attr(feature = "interactive", allow(unused_mut))]
+        let mut p = ctx.plan(RunKind::Measured(1));
+        #[cfg(feature = "interactive")]
+        assert_eq!(p.snapshot_times_s, vec![0.0]);
+        #[cfg(not(feature = "interactive"))]
+        {
+            assert!(p.snapshot_times_s.is_empty(), "headless plan must not schedule snapshot poses");
+            p.snapshot_times_s = vec![0.0];
+        }
+        sim.engine.start(p).unwrap();
+
+        let mut captured = Vec::new();
+        for n in 0..10_000 {
+            sim.frame(16.0 + (n % 3) as f64 * 0.1, 0, false, 1);
+            let st = sim.engine.status();
+            if st.phase == Phase::Snapshots && st.snapshot_ready {
+                let idx = st.snapshot_index.unwrap();
+                let rgb = vec![0x44u8; 32 * 18 * 3];
+                let entry = crate::snapshot::write_rgb_snapshot(
+                    &dir,
+                    "run_01",
+                    idx,
+                    st.snapshot_t_s,
+                    32,
+                    18,
+                    &rgb,
+                )
+                .unwrap();
+                captured.push(entry);
+                sim.engine.advance_snapshot(idx);
+            }
+            if sim.engine.phase() == Phase::Done {
+                break;
+            }
+        }
+        let result = sim.engine.take_result().unwrap();
+        assert!(result.valid());
+        assert_eq!(captured.len(), 1);
+        let extras = Extras {
+            upscalers: Some(crate::upscaler::detect_with_probe(|d| d == "nvngx_dlss.dll")),
+            snapshots: Some(SnapshotsRecord {
+                enabled: true,
+                status: "ok".into(),
+                items: captured.clone(),
+            }),
+            ..Extras::default()
+        };
+        let (file, doc) = ctx
+            .write_run(&dir, &result, extras, "20261215-140000Z_f4", &now_utc())
+            .unwrap();
+        assert_eq!(doc["upscalers"]["detected"], serde_json::json!(["DLSS"]));
+        assert_eq!(doc["snapshots"]["items"][0]["file"], serde_json::json!("run_01_snap_01.png"));
+        validate_run(&doc).unwrap();
+        assert!(write_series_files(&ctx, &dir, None, "20261215-140000Z_f4", vec![(file.clone(), doc.clone())], false));
+
+        // Tamper with the PNG bytes on disk -> verifier must reject the series.
+        std::fs::write(dir.join("run_01_snap_01.png"), b"corrupted").unwrap();
+        assert!(
+            !write_series_files(&ctx, &dir, None, "20261215-140000Z_f4", vec![(file, doc)], false),
+            "tampered snapshot PNG must fail verification"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

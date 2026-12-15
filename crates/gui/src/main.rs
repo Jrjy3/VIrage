@@ -535,6 +535,7 @@ fn verify_run_file(path: &Path, a: &VerifyArgs) -> verify::Verification {
         route: route.as_deref(),
         official_mod_sha256: &a.official,
         restore_tolerance_m: a.restore_tolerance_m,
+        snapshot_dir: Some(dir),
     })
 }
 
@@ -631,7 +632,7 @@ fn build_report(a: &ReportArgs, generated_utc: &str) -> Result<(String, usize, u
             let csv = std::fs::read(dir.join(file).with_extension("csv")).ok();
             let route = folder::route_file_of(dir, doc);
             let files = html::RunFiles { file, json: &json, csv: csv.as_deref(), route: route.as_deref() };
-            let mut run = html::report_run(&side, &files).map_err(UsageError)?;
+            let mut run = html::report_run_in_dir(&side, &files, Some(dir)).map_err(UsageError)?;
             run.attach_collectors_from_dir(dir);
             runs.push(run);
         }

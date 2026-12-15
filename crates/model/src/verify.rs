@@ -108,6 +108,8 @@ pub struct RunInputs<'a> {
     /// Official `BenchFlight.asi` hashes (e.g. from the GitHub release).
     pub official_mod_sha256: &'a [String],
     pub restore_tolerance_m: Option<f64>,
+    /// Optional folder holding post-run verification snapshots named in `snapshots.items`.
+    pub snapshot_dir: Option<&'a std::path::Path>,
 }
 
 /// The `# key: value` lines before the column header of a `run_NN.csv`.
@@ -506,6 +508,8 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
     );
     check_qpc_window(&mut v, &doc, &frames);
     check_passes(&mut v, &doc);
+    check_upscalers(&mut v, &doc);
+    check_snapshots(&mut v, &doc, inp.snapshot_dir);
 
     // Statistics recomputed from the CSV.
     let dts: Vec<f64> = frames.iter().map(|f| f.dt_ms).collect();
@@ -1009,6 +1013,79 @@ fn check_passes(v: &mut Verification, doc: &Value) {
         bad.is_empty(),
         if bad.is_empty() {
             format!("{} pass(es) verified", passes.len())
+        } else {
+            bad.join("; ")
+        },
+    );
+}
+
+fn check_upscalers(v: &mut Verification, doc: &Value) {
+    let Some(up) = doc.get("upscalers").filter(|x| !x.is_null()) else {
+        return;
+    };
+    match report::UpscalerRecord::from_json(up) {
+        Some(rec) => v.info("upscalers", format!("{} ({})", rec.short(), rec.method)),
+        None => v.add("upscalers", false, "upscalers member malformed"),
+    }
+}
+
+fn check_snapshots(v: &mut Verification, doc: &Value, dir: Option<&std::path::Path>) {
+    let Some(sn) = doc.get("snapshots").filter(|x| !x.is_null()) else {
+        return;
+    };
+    let Some(rec) = report::SnapshotsRecord::from_json(sn) else {
+        v.add("snapshots", false, "snapshots member malformed");
+        return;
+    };
+    if rec.items.is_empty() {
+        v.info("snapshots", format!("{} (0 images)", rec.status));
+        return;
+    }
+    let Some(dir) = dir else {
+        v.info(
+            "snapshots",
+            format!("{} image(s) listed (folder not provided: SHA-256 check skipped)", rec.items.len()),
+        );
+        return;
+    };
+    // Cap snapshot file reads at 16 MiB and refuse symlinks / non-regular files
+    // (matching `collectors.rs`) so verification cannot be used as a hash oracle
+    // or OOM vector.
+    const MAX_SNAPSHOT_BYTES: u64 = 16 * 1024 * 1024;
+    let mut bad = Vec::new();
+    for item in &rec.items {
+        if !crate::report::valid_snapshot_filename(&item.file) {
+            bad.push(format!("unsafe snapshot filename '{}'", item.file));
+            continue;
+        }
+        let path = dir.join(&item.file);
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            bad.push(format!("{} missing", item.file));
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            bad.push(format!("{} is not a regular file", item.file));
+            continue;
+        }
+        if meta.len() > MAX_SNAPSHOT_BYTES {
+            bad.push(format!("{} exceeds 16 MiB snapshot limit", item.file));
+            continue;
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let got = sha256_hex(&bytes);
+                if !got.eq_ignore_ascii_case(&item.sha256) {
+                    bad.push(format!("{} hash mismatch ({got})", item.file));
+                }
+            }
+            Err(_) => bad.push(format!("{} unreadable", item.file)),
+        }
+    }
+    v.add(
+        "snapshots",
+        bad.is_empty(),
+        if bad.is_empty() {
+            format!("all {} verification snapshot(s) match SHA-256", rec.items.len())
         } else {
             bad.join("; ")
         },
@@ -2181,5 +2258,42 @@ pub(crate) mod tests {
             ..RunInputs::default()
         });
         assert!(hz_chk.checks.iter().any(|c| c.name == "passes" && c.ok == Some(false)), "{}", hz_chk.to_text());
+    }
+
+    #[test]
+    fn check_snapshots_rejects_non_regular_file_entries() {
+        let dir = std::env::temp_dir().join(format!("bf-snap-nonfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("run_01_snap_01.png")).unwrap();
+
+        let (raw_json, csv, route) = honest_run(0);
+        let mut doc: Value = serde_json::from_str(&raw_json).unwrap();
+        doc["snapshots"] = json!({
+            "enabled": true,
+            "status": "ok",
+            "items": [{
+                "pose_index": 0,
+                "t_s": 0.0,
+                "file": "run_01_snap_01.png",
+                "width": 32,
+                "height": 18,
+                "sha256": "0".repeat(64)
+            }]
+        });
+        doc["integrity"]["report_sha256"] = json!(report::report_sha256(&doc));
+        let json = serde_json::to_string(&doc).unwrap();
+        let chk = verify_run(&RunInputs {
+            json: &json,
+            csv: Some(&csv),
+            route: Some(route.as_bytes()),
+            snapshot_dir: Some(&dir),
+            ..RunInputs::default()
+        });
+        assert!(
+            chk.checks.iter().any(|c| c.name == "snapshots" && c.ok == Some(false) && c.detail.contains("not a regular file")),
+            "{}",
+            chk.to_text()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
