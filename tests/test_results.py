@@ -88,7 +88,7 @@ def test_the_game_is_excluded_by_restarting_the_stream(monkeypatch):
     monkeypatch.setattr(record.subprocess, "Popen", Process)
     monitor = record.LoadMonitor(io.StringIO(), None, "BenchFlightRunner.exe")
     monitor.exclude(4242)
-    assert started[0][:3] == ["BenchFlightRunner.exe", "check-idle", "--stream"]
+    assert started[0][:5] == ["BenchFlightRunner.exe", "check-idle", "--stream", "--timeout", "0"]
     assert "--exclude-pid" not in started[0]
     assert started[1][-2:] == ["--exclude-pid", "4242"]
 

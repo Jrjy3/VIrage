@@ -325,7 +325,9 @@ class LoadMonitor:
         self.start()
 
     def start(self, *exclude):
-        command = [self.runner, "check-idle", "--stream", "--interval-ms", str(self.INTERVAL_MS)]
+        # --timeout 0: the stream runs until it is stopped (its default ends it after 30 s).
+        command = [self.runner, "check-idle", "--stream", "--timeout", "0"]
+        command += ["--interval-ms", str(self.INTERVAL_MS)]
         for pid in exclude:
             command += ["--exclude-pid", str(pid)]
         self.process = subprocess.Popen(
