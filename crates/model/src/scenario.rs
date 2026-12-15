@@ -165,7 +165,33 @@ pub struct EnvSchedule {
     pub changes: Vec<EnvKeyframe>,
 }
 
+/// Version of the pose conventions [`PoseSource`] and [`ScenarioPass`] use,
+/// recorded with results so a change stays visible across versions.
+///
+/// Version 1: `roll_rad` is the camera roll in radians, positive clockwise as
+/// seen from behind the camera, `0.0` when a source has none; `fov_deg` is the
+/// vertical field of view in degrees, `None` keeping the game's own.
+pub const POSE_SEMANTICS_VERSION: u32 = 1;
+
 impl EnvSchedule {
+    /// A schedule checked against a pass of `duration_s` seconds: every change
+    /// at a finite time strictly inside the pass, in increasing order. Use
+    /// this rather than building the struct, which [`Self::step_at`] trusts.
+    pub fn new(initial: EnvState, changes: Vec<EnvKeyframe>, duration_s: f64) -> Result<Self, String> {
+        let mut last = 0.0;
+        for (i, kf) in changes.iter().enumerate() {
+            if !(kf.at_s.is_finite() && kf.at_s > last && kf.at_s < duration_s) {
+                return Err(format!(
+                    "environment change {} at {} s must come after {last} s and before the end ({duration_s} s)",
+                    i + 1,
+                    kf.at_s
+                ));
+            }
+            last = kf.at_s;
+        }
+        Ok(Self { initial, changes })
+    }
+
     /// A schedule with no mid-pass changes.
     pub fn constant(initial: EnvState) -> Self {
         Self {
@@ -713,6 +739,15 @@ mod tests {
     use crate::route::SHIPPED_ROUTES;
 
     fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn env_schedule_rejects_unordered_or_outside_changes() {
+        let kf = |at_s| EnvKeyframe { at_s, time: Some((12, 0)), weather: None };
+        assert!(EnvSchedule::new(EnvState::default(), vec![kf(10.0), kf(20.0)], 60.0).is_ok());
+        for bad in [vec![kf(20.0), kf(10.0)], vec![kf(10.0), kf(10.0)], vec![kf(0.0)], vec![kf(60.0)], vec![kf(f64::NAN)]] {
+            assert!(EnvSchedule::new(EnvState::default(), bad, 60.0).is_err());
+        }
+    }
 
     #[test]
     fn weather_target_hashes_and_dryness() {
