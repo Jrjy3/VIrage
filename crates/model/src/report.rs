@@ -60,7 +60,7 @@ impl RouteInfo {
     pub fn of_route(r: &crate::route::FlightRoute, length_m: f64) -> Self {
         Self {
             name: r.name.clone(),
-            mode: if r.player_flight { "player_flight" } else { "camera" }.to_owned(),
+            mode: r.mode_name().to_owned(),
             warmup_s: r.warmup_s,
             duration_s: r.duration_s,
             speed_kmh: r.speed_mps(length_m) * 3.6,
@@ -1311,6 +1311,13 @@ pub fn validate_run(doc: &Value) -> Result<(), Vec<String>> {
             errs.push(format!("`{path}` must be a string"));
         }
     }
+    if let Some(mode) = doc.pointer("/route/mode").and_then(Value::as_str)
+        && !matches!(mode, "player_flight" | "camera" | "static_camera")
+    {
+        errs.push(format!(
+            "`/route/mode` must be player_flight, camera or static_camera (got `{mode}`)"
+        ));
+    }
     for path in [
         "/run/index",
         "/run/of",
@@ -2122,5 +2129,9 @@ pub(crate) mod tests {
             assert_ne!(report_sha256(&tampered), orig_hash, "{ptr}");
             assert!(validate_run(&tampered).is_err(), "{ptr} should fail validate_run");
         }
+        // Invalid /route/mode enum value is rejected by validate_run.
+        let mut bad_mode = back.clone();
+        *bad_mode.pointer_mut("/route/mode").unwrap() = json!("bogus_mode");
+        assert!(validate_run(&bad_mode).is_err());
     }
 }

@@ -403,6 +403,14 @@ pub(crate) mod tests {
         use benchflight_model::route::{ArcSpline, FlightRoute, SHIPPED_ROUTES};
         for (name, text) in SHIPPED_ROUTES {
             let route = FlightRoute::parse(text).unwrap();
+            if route.static_camera {
+                let cam = route.waypoints[0];
+                let fwd = route.static_forward().unwrap();
+                let t = follow_target(cam, fwd).unwrap();
+                let dir = fwd.normalize().unwrap();
+                assert!(((cam - t).dot(dir) - BEHIND_M).abs() < 1e-3, "{name}");
+                continue;
+            }
             let sp = ArcSpline::build(&route.waypoints).unwrap();
             let mut s = 0.0;
             while s < sp.total_len() {

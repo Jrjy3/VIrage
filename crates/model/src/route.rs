@@ -7,7 +7,7 @@
 //! (`auto_exit`, `capture_*`, ...) are accepted and reported as ignored, so a
 //! Legend route can be dropped in unchanged.
 
-use crate::math::{Vec3, apply_pitch_deg};
+use crate::math::{Vec3, apply_pitch_deg, forward_from_pitch_yaw};
 
 /// Largest route file read from disk.
 pub const MAX_ROUTE_BYTES: u64 = 1 << 20;
@@ -32,6 +32,14 @@ pub struct FlightRoute {
     /// Move the local player three metres behind the camera (streaming and
     /// simulation follow the flight) instead of flying the camera alone.
     pub player_flight: bool,
+    /// Standing camera at a single fixed position looking at `look_at` or
+    /// `(yaw_deg, pitch_deg)`.
+    pub static_camera: bool,
+    /// World point the static camera aims at (`look_at x y z` or 6-float `wp`).
+    pub look_at: Option<Vec3>,
+    /// Optional explicit azimuth in degrees (`yaw_deg`, RAGE convention: 0 = +Y)
+    /// used by `static_camera` when `look_at` is absent.
+    pub yaw_deg: Option<f32>,
     pub waypoints: Vec<Vec3>,
     /// Directives accepted for compatibility but without effect here.
     pub ignored: Vec<String>,
@@ -51,10 +59,16 @@ impl FlightRoute {
             weather: None,
             disable_dof: false,
             player_flight: false,
+            static_camera: false,
+            look_at: None,
+            yaw_deg: None,
             waypoints: Vec::new(),
             ignored: Vec::new(),
         };
-        let mut look_at_ignored = false;
+        let mut speed_explicit = false;
+        let mut wp_look_at: Option<Vec3> = None;
+        let mut has_explicit_look_at = false;
+        let mut has_yaw_deg = false;
         for (idx, raw) in text.trim_start_matches('\u{FEFF}').lines().enumerate() {
             let n = idx + 1;
             let line = raw.split('#').next().unwrap_or_default().trim();
@@ -83,11 +97,21 @@ impl FlightRoute {
                     }
                     route.name = (*v).to_owned();
                 }
-                ["mode", "player_flight"] => route.player_flight = true,
-                ["mode", "camera"] => route.player_flight = false,
+                ["mode", "player_flight"] => {
+                    route.player_flight = true;
+                    route.static_camera = false;
+                }
+                ["mode", "camera"] => {
+                    route.player_flight = false;
+                    route.static_camera = false;
+                }
+                ["mode", "static_camera"] => {
+                    route.player_flight = false;
+                    route.static_camera = true;
+                }
                 ["mode", other] => {
                     return Err(format!(
-                        "line {n}: mode `{}` is not supported by BenchFlight.asi (use player_flight or camera)",
+                        "line {n}: mode `{}` is not supported by BenchFlight.asi (use player_flight, camera or static_camera)",
                         shown(other)
                     ));
                 }
@@ -105,12 +129,16 @@ impl FlightRoute {
                         ));
                     }
                 }
-                ["speed_kmh", "auto"] => route.speed_kmh = 0.0,
+                ["speed_kmh", "auto"] => {
+                    route.speed_kmh = 0.0;
+                    speed_explicit = true;
+                }
                 ["speed_kmh", v] => {
                     route.speed_kmh = f64v(v)?;
                     if !(0.0..=1000.0).contains(&route.speed_kmh) {
                         return Err(format!("line {n}: speed_kmh must be in 0..=1000"));
                     }
+                    speed_explicit = true;
                 }
                 ["fov", "keep" | "title" | "default"] => route.fov_deg = None,
                 ["fov", v] => {
@@ -121,6 +149,14 @@ impl FlightRoute {
                     route.fov_deg = Some(fov);
                 }
                 ["pitch_deg", v] => route.pitch_deg = f32v(v)?.clamp(-85.0, 85.0),
+                ["yaw_deg", v] => {
+                    route.yaw_deg = Some(f32v(v)?);
+                    has_yaw_deg = true;
+                }
+                ["look_at", x, y, z] => {
+                    route.look_at = Some(Vec3::new(f32v(x)?, f32v(y)?, f32v(z)?));
+                    has_explicit_look_at = true;
+                }
                 ["look_ahead_m", v] => {
                     route.look_ahead_m = f32v(v)?;
                     if route.look_ahead_m < 0.5 {
@@ -146,16 +182,12 @@ impl FlightRoute {
                     .waypoints
                     .push(Vec3::new(f32v(x)?, f32v(y)?, f32v(z)?)),
                 ["wp", x, y, z, lx, ly, lz] => {
-                    // Legend parses look-at targets but never uses them.
-                    for v in [lx, ly, lz] {
-                        f32v(v)?;
-                    }
+                    let target = Vec3::new(f32v(lx)?, f32v(ly)?, f32v(lz)?);
                     route
                         .waypoints
                         .push(Vec3::new(f32v(x)?, f32v(y)?, f32v(z)?));
-                    if !look_at_ignored {
-                        look_at_ignored = true;
-                        route.ignored.push("wp look-at".to_owned());
+                    if wp_look_at.is_none() {
+                        wp_look_at = Some(target);
                     }
                 }
                 [
@@ -178,18 +210,84 @@ impl FlightRoute {
                 return Err(format!("more than {MAX_WAYPOINTS} waypoints"));
             }
         }
-        if route.waypoints.len() < 2 {
-            return Err("route needs at least 2 `wp` waypoints".to_owned());
-        }
-        if route.player_flight && route.warmup_s < 1.0 {
-            return Err("player_flight needs at least 1 s warmup".to_owned());
+        if route.static_camera {
+            if !speed_explicit {
+                route.speed_kmh = 0.0;
+            } else if route.speed_kmh > 0.0 {
+                return Err("static_camera requires speed_kmh 0 (or omitted)".to_owned());
+            }
+            if route.look_at.is_none()
+                && let Some(target) = wp_look_at
+            {
+                route.look_at = Some(target);
+            } else if has_explicit_look_at && wp_look_at.is_some() {
+                route.ignored.push("wp look-at".to_owned());
+            }
+            if route.look_at.is_some() && has_yaw_deg {
+                route.ignored.push("yaw_deg".to_owned());
+            }
+            if route.waypoints.len() != 1 {
+                return Err("static_camera needs exactly 1 `wp` camera position".to_owned());
+            }
+            if route.static_forward().is_none() {
+                return Err(
+                    "static_camera needs `look_at x y z` (distinct from `wp`) or `yaw_deg`"
+                        .to_owned(),
+                );
+            }
+        } else {
+            if wp_look_at.is_some() {
+                route.ignored.push("wp look-at".to_owned());
+            }
+            if has_explicit_look_at {
+                route.ignored.push("look_at".to_owned());
+            }
+            if has_yaw_deg {
+                route.ignored.push("yaw_deg".to_owned());
+            }
+            if route.waypoints.len() < 2 {
+                return Err("route needs at least 2 `wp` waypoints".to_owned());
+            }
+            if route.player_flight && route.warmup_s < 1.0 {
+                return Err("player_flight needs at least 1 s warmup".to_owned());
+            }
         }
         Ok(route)
     }
 
+    /// Mode identifier written into `route.mode` of the run document.
+    pub fn mode_name(&self) -> &'static str {
+        if self.static_camera {
+            "static_camera"
+        } else if self.player_flight {
+            "player_flight"
+        } else {
+            "camera"
+        }
+    }
+
+    /// Normalized viewing direction for a `static_camera` route.
+    pub fn static_forward(&self) -> Option<Vec3> {
+        if !self.static_camera {
+            return None;
+        }
+        let pos = *self.waypoints.first()?;
+        if let Some(target) = self.look_at {
+            let delta = target - pos;
+            if delta.len() < 0.01 {
+                return None;
+            }
+            return delta.normalize();
+        }
+        self.yaw_deg
+            .map(|yaw| forward_from_pitch_yaw(self.pitch_deg.to_radians(), yaw.to_radians()))
+    }
+
     /// Effective speed in m/s for a spline of `total_len` metres.
     pub fn speed_mps(&self, total_len: f64) -> f64 {
-        if self.speed_kmh > 0.0 {
+        if self.static_camera {
+            0.0
+        } else if self.speed_kmh > 0.0 {
             self.speed_kmh / 3.6
         } else {
             total_len / self.duration_s
@@ -414,6 +512,14 @@ pub const SHIPPED_ROUTES: &[(&str, &str)] = &[
         "city_brickell_50kmh_60s.flight",
         include_str!("../../../routes/city_brickell_50kmh_60s.flight"),
     ),
+    (
+        "static_gpu_30s.flight",
+        include_str!("../../../routes/static_gpu_30s.flight"),
+    ),
+    (
+        "night_fog_60s.flight",
+        include_str!("../../../routes/night_fog_60s.flight"),
+    ),
 ];
 
 #[cfg(test)]
@@ -455,15 +561,54 @@ mod tests {
                 *file,
                 "name must match file name"
             );
-            let sp = ArcSpline::build(&r.waypoints).unwrap();
-            let needed = r.speed_mps(sp.total_len()) * r.duration_s;
-            assert!(
-                sp.total_len() + 1.0 >= needed,
-                "{file}: {} m < {needed} m",
-                sp.total_len()
-            );
+            if r.static_camera {
+                assert_eq!(r.waypoints.len(), 1, "{file}");
+                assert_eq!(r.speed_kmh, 0.0, "{file}");
+                assert!(r.static_forward().is_some(), "{file}");
+            } else {
+                let sp = ArcSpline::build(&r.waypoints).unwrap();
+                let needed = r.speed_mps(sp.total_len()) * r.duration_s;
+                assert!(
+                    sp.total_len() + 1.0 >= needed,
+                    "{file}: {} m < {needed} m",
+                    sp.total_len()
+                );
+            }
             assert!(r.ignored.is_empty(), "{file}: {:?}", r.ignored);
         }
+    }
+
+    #[test]
+    fn static_camera_routes_parse_with_look_at_or_yaw_and_reject_bad_forms() {
+        let by_look = FlightRoute::parse(
+            "name spot\nmode static_camera\nduration_s 30\nwp 10 20 5\nlook_at 10 120 5\n",
+        )
+        .unwrap();
+        assert!(by_look.static_camera && !by_look.player_flight);
+        assert_eq!(by_look.mode_name(), "static_camera");
+        assert_eq!(by_look.speed_kmh, 0.0);
+        assert_eq!(by_look.speed_mps(0.0), 0.0);
+        assert!(by_look.static_forward().unwrap().dist(Vec3::new(0.0, 1.0, 0.0)) < 1e-5);
+
+        let by_yaw = FlightRoute::parse(
+            "name spot_yaw\nmode static_camera\nduration_s 15\nyaw_deg 90\npitch_deg 0\nwp 0 0 10\n",
+        )
+        .unwrap();
+        assert!(by_yaw.static_forward().unwrap().dist(Vec3::new(-1.0, 0.0, 0.0)) < 1e-5);
+
+        // 6-float Legend waypoint also provides look_at for static_camera.
+        let by_wp6 = FlightRoute::parse(
+            "name spot_wp6\nmode static_camera\nduration_s 15\nwp 0 0 10 100 0 10\n",
+        )
+        .unwrap();
+        assert!(by_wp6.ignored.is_empty());
+        assert!(by_wp6.static_forward().unwrap().dist(Vec3::new(1.0, 0.0, 0.0)) < 1e-5);
+
+        // Invalid static_camera definitions.
+        assert!(FlightRoute::parse("mode static_camera\nwp 0 0 5\n").is_err());
+        assert!(FlightRoute::parse("mode static_camera\nwp 0 0 5\nlook_at 0 0 5\n").is_err());
+        assert!(FlightRoute::parse("mode static_camera\nwp 0 0 5\nwp 10 0 5\nlook_at 20 0 5\n").is_err());
+        assert!(FlightRoute::parse("mode static_camera\nspeed_kmh 50\nwp 0 0 5\nlook_at 10 0 5\n").is_err());
     }
 
     #[test]

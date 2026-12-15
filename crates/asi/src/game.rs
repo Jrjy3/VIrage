@@ -454,8 +454,22 @@ impl EnvAccess for Title {
         WeatherState {
             prev: self.get(title::WEATHER_PREV),
             next: self.get(title::WEATHER_NEXT),
+            interp: self.get(title::WEATHER_INTERP),
+            override_flag: self.get(title::WEATHER_OVERRIDE_FLAG),
+            transition_target: self.get(title::WEATHER_TRANSITION_TARGET),
+            transition_duration: self.get(title::WEATHER_TRANSITION_DURATION),
+            transition_remaining: self.get(title::WEATHER_TRANSITION_REMAINING),
+            transition_progress: self.get(title::WEATHER_TRANSITION_PROGRESS),
+            cycle_duration: self.get(title::WEATHER_CYCLE_DURATION),
+            transition_flag: self.get(title::WEATHER_TRANSITION_FLAG),
+            transition_persist: self.get(title::WEATHER_TRANSITION_PERSIST),
+            cycle_pending: self.get(title::WEATHER_CYCLE_PENDING),
+            cycle_next_time: self.get(title::WEATHER_CYCLE_NEXT_TIME),
             forced: self.get(title::WEATHER_FORCED),
             frozen: self.get(title::WEATHER_FROZEN),
+            blend_pair: self.get(title::WEATHER_BLEND_PAIR),
+            blend_timing: self.get(title::WEATHER_BLEND_TIMING),
+            blend_elapsed: self.get(title::WEATHER_BLEND_ELAPSED),
         }
     }
     fn set_weather(&self, hash: u32, dry: bool) {
@@ -471,8 +485,25 @@ impl EnvAccess for Title {
         unsafe { (self.clear_weather)() };
     }
     fn write_weather(&self, w: WeatherState) {
+        // Write durations/timings before transition_target/blend_pair, and
+        // unfreeze last so no intermediate state ever exposes a zero divisor
+        // with an active target/pair.
         self.put(title::WEATHER_PREV, w.prev);
         self.put(title::WEATHER_NEXT, w.next);
+        self.put(title::WEATHER_INTERP, w.interp);
+        self.put(title::WEATHER_OVERRIDE_FLAG, w.override_flag);
+        self.put(title::WEATHER_TRANSITION_DURATION, w.transition_duration);
+        self.put(title::WEATHER_TRANSITION_REMAINING, w.transition_remaining);
+        self.put(title::WEATHER_TRANSITION_PROGRESS, w.transition_progress);
+        self.put(title::WEATHER_CYCLE_DURATION, w.cycle_duration);
+        self.put(title::WEATHER_TRANSITION_FLAG, w.transition_flag);
+        self.put(title::WEATHER_TRANSITION_PERSIST, w.transition_persist);
+        self.put(title::WEATHER_CYCLE_PENDING, w.cycle_pending);
+        self.put(title::WEATHER_CYCLE_NEXT_TIME, w.cycle_next_time);
+        self.put(title::WEATHER_BLEND_TIMING, w.blend_timing);
+        self.put(title::WEATHER_BLEND_ELAPSED, w.blend_elapsed);
+        self.put(title::WEATHER_TRANSITION_TARGET, w.transition_target);
+        self.put(title::WEATHER_BLEND_PAIR, w.blend_pair);
         self.put(title::WEATHER_FORCED, w.forced);
         self.put(title::WEATHER_FROZEN, w.frozen);
     }

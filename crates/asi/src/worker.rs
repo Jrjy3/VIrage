@@ -23,6 +23,7 @@
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use benchflight_model::scenario::{EnvSchedule, FlightPass, ScenarioPass, StaticCameraPass};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -179,7 +180,8 @@ pub fn load_config(ini: &Path, warnings: &mut Vec<String>) -> Config {
 #[derive(Clone, Debug)]
 pub struct LoadedRoute {
     pub route: FlightRoute,
-    pub spline: ArcSpline,
+    pub spline: Option<ArcSpline>,
+    pub length_m: f64,
     pub bytes: Vec<u8>,
     pub file_name: String,
     pub sha256: String,
@@ -215,11 +217,18 @@ pub fn load_route(root: &Path, config: &Config) -> Result<LoadedRoute, String> {
     };
     let text = std::str::from_utf8(&bytes).map_err(|_| format!("route {file_name} is not UTF-8"))?;
     let route = FlightRoute::parse(text).map_err(|e| format!("route {file_name}: {e}"))?;
-    let spline = ArcSpline::build(&route.waypoints).map_err(|e| format!("route {file_name}: {e}"))?;
+    let (spline, length_m) = if route.static_camera {
+        (None, 0.0)
+    } else {
+        let sp = ArcSpline::build(&route.waypoints).map_err(|e| format!("route {file_name}: {e}"))?;
+        let len = sp.total_len();
+        (Some(sp), len)
+    };
     Ok(LoadedRoute {
         sha256: sha256_hex(&bytes),
         route,
         spline,
+        length_m,
         bytes,
         file_name,
         note,
@@ -404,16 +413,28 @@ pub struct Extras {
 impl Context {
     pub fn plan(&self, kind: RunKind) -> Plan {
         let route = self.route.route.clone();
-        Plan {
+        let env = EnvSchedule::constant(self.env.to_env_state());
+        let max_frames = Plan::frame_capacity(&route, self.config.max_streaming_pause_ms);
+        let pass: Arc<dyn ScenarioPass> = if route.static_camera {
+            Arc::new(
+                StaticCameraPass::from_route(route, env)
+                    .expect("validated static_camera route builds a StaticCameraPass"),
+            )
+        } else {
+            let spline = self
+                .route
+                .spline
+                .clone()
+                .expect("non-static route always has a built ArcSpline");
+            Arc::new(FlightPass::new(route, spline, env))
+        };
+        Plan::from_pass(
             kind,
-            max_frames: Plan::frame_capacity(&route, self.config.max_streaming_pause_ms),
-            route,
-            spline: self.route.spline.clone(),
-            env: self.env.clone(),
-            pass: None,
-            strict_sys_pause: self.config.strict_sys_pause,
-            max_streaming_pause_ms: self.config.max_streaming_pause_ms,
-        }
+            pass,
+            self.config.strict_sys_pause,
+            self.config.max_streaming_pause_ms,
+            max_frames,
+        )
     }
 
     fn route_info(&self, weather_applied: bool) -> RouteInfo {
@@ -423,7 +444,7 @@ impl Context {
             time_of_day: self.env.time,
             weather: self.env.weather.clone().filter(|_| weather_applied),
             disable_dof: self.env.disable_dof,
-            ..RouteInfo::of_route(&self.route.route, self.route.spline.total_len())
+            ..RouteInfo::of_route(&self.route.route, self.route.length_m)
         }
     }
 
@@ -1004,8 +1025,8 @@ fn setup(
         "route {} ({}, {:.0} m, {:.1} km/h, {} s, warm-up {} s), time {}, weather {}, depth of field {}",
         route.route.name,
         config.route.display(),
-        route.spline.total_len(),
-        route.route.speed_mps(route.spline.total_len()) * 3.6,
+        route.length_m,
+        route.route.speed_mps(route.length_m) * 3.6,
         route.route.duration_s,
         route.route.warmup_s,
         env.time.map_or_else(|| "as the title has it".to_owned(), |(h, m)| format!("{h:02}:{m:02}")),
@@ -2546,5 +2567,68 @@ mod tests {
         assert!(write_atomic(&blocked, b"x").is_err());
         assert!(!dir.join("b.json.tmp").exists());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn camera_static_and_night_fog_routes_fly_via_scenario_pass_and_pass_verifier() {
+        for (route_file, expected_mode, expected_weather) in [
+            ("static_gpu_30s.flight", "static_camera", "am_clear"),
+            ("city_60s_camera.flight", "camera", "am_clear"),
+            ("night_fog_60s.flight", "player_flight", "am_fog"),
+        ] {
+            let dir = temp_dir(&format!("f2-{expected_mode}"));
+            let config = Config {
+                route: PathBuf::from(format!(r"routes\{route_file}")),
+                measured_runs: 1,
+                warmup_runs: Some(0),
+                ..Config::default()
+            };
+            let ctx = context(&dir, config);
+            let plan = ctx.plan(RunKind::Measured(1));
+            assert!(
+                plan.pass.is_some(),
+                "{route_file}: Context::plan must delegate to a ScenarioPass"
+            );
+            let mut sim = Sim::new();
+            sim.engine.start(plan).unwrap();
+            for n in 0..15_000 {
+                let dt = 16.0 + (n % 5) as f64 * 0.2;
+                sim.frame(dt, 0, false, 1);
+                if sim.engine.phase() == Phase::Done {
+                    break;
+                }
+            }
+            let result = sim.engine.take_result().unwrap();
+            assert!(result.valid(), "{route_file}: {:?}", result.invalid_reason);
+            assert!(result.weather_applied, "{route_file}: weather must apply");
+            let extras = Extras {
+                first_flight_in_process: true,
+                qpc_window: result
+                    .measure_start_qpc
+                    .zip(result.measure_end_qpc)
+                    .map(|(start_ticks, end_ticks)| QpcWindow {
+                        qpc_hz: FREQ,
+                        start_ticks,
+                        end_ticks,
+                    }),
+                ..Extras::default()
+            };
+            let (file, doc) = ctx
+                .write_run(&dir, &result, extras, "20261215-120000Z_f2", &now_utc())
+                .unwrap();
+            assert_eq!(doc["route"]["mode"], Value::String(expected_mode.into()));
+            assert_eq!(doc["route"]["weather"], Value::String(expected_weather.into()));
+            validate_run(&doc).unwrap();
+            let json = std::fs::read_to_string(dir.join(&file)).unwrap();
+            let csv = std::fs::read(dir.join("run_01.csv")).unwrap();
+            let check = verify::verify_run(&verify::RunInputs {
+                json: &json,
+                csv: Some(&csv),
+                route: Some(&ctx.route.bytes),
+                ..verify::RunInputs::default()
+            });
+            assert!(check.passed(), "{route_file}:\n{}", check.to_text());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
