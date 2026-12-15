@@ -11,11 +11,10 @@ checklist to ship **v1.0** (Discussion #33).
 ### Repository, History & Licensing
 - **Preserved dual histories**: both `VIrage` and `BenchFlight` git histories
   are merged cleanly without squashing attribution.
-- **License layout**:
-  - `LICENSE` (GPL-3.0-or-later): workspace crates (`crates/model`,
-    `crates/sys`, `crates/asi`, `crates/gui`) and BenchFlight tooling.
-  - `LICENSE-VIRAGE` (MIT): `crates/virage` and the Python runner (`virage/`,
-    `package.py`, `pyproject.toml`, `CREDITS.md`).
+- **Unified license (`GPL-3.0-or-later`)**:
+  - Single root `LICENSE` (GNU GPL v3.0-or-later) across the entire workspace
+    and Python orchestrator (with third-party MIT/CC-BY-4.0 attributions
+    preserved in `CREDITS.md` and `packaging/`), as agreed in Discussion #33.
 - **Post-merge fixes landed**:
   - `crates/virage/src/title.rs`: test module placed at end of file
     (`clippy::items_after_test_module` clean).

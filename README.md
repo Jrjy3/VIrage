@@ -6,7 +6,7 @@
 >
 > - **VIrage CLI & Track Documentation:** [docs/VIRAGE.md](docs/VIRAGE.md) · [docs/usage.md](docs/usage.md) · [docs/scenarios.md](docs/scenarios.md) · [docs/collectors.md](docs/collectors.md)
 > - **v1.0 Architecture & Integration Plan:** [docs/V1_ARCHITECTURE_AND_TODO.md](docs/V1_ARCHITECTURE_AND_TODO.md) · [GitHub Discussion #33](https://github.com/VIrage-bench/VIrage/discussions/33)
-> - **Credits & Licenses:** [CREDITS.md](CREDITS.md) · [LICENSE](LICENSE) (BenchFlight: GPL-3.0-or-later) · [LICENSE-VIRAGE](LICENSE-VIRAGE) (VIrage: MIT)
+> - **Credits & License:** [CREDITS.md](CREDITS.md) · [LICENSE](LICENSE) (GPL-3.0-or-later)
 
 ---
 # BenchFlight

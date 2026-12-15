@@ -18,5 +18,4 @@ crates/model/assets/** text eol=lf
 # Copied into release folders byte for byte (SHA256SUMS.txt / licenses):
 # the same bytes from every checkout.
 LICENSE text eol=lf
-LICENSE-VIRAGE text eol=lf
 *.md text eol=lf

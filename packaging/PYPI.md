@@ -24,9 +24,10 @@ loaded into the port by VIrage. A full run takes about 11 minutes; results go in
 
 ## Licenses
 
-VIrage's own code is under the MIT License. `virage/tools/virage.dll` is built
-from VIrage's Rust sources with the windows-sys crate (MIT). Its native addresses
-come from ScriptHook VI's GTA VI NativeDB (CC BY 4.0), credited in CREDITS.md.
+VIrage's own code is under the GNU General Public License, version 3 or later
+(GPL-3.0-or-later). `virage/tools/virage.dll` is built from VIrage's Rust sources
+with the windows-sys crate (MIT). Its native addresses come from ScriptHook VI's
+GTA VI NativeDB (CC BY 4.0), credited in CREDITS.md.
 The sources of each version are in `virage-v<version>-source.zip` on its release
 page. `virage/licenses` holds every license.
 

@@ -19,7 +19,8 @@ Sources: virage-v@VERSION@-source.zip, on the same release page:
 
 LICENSES
 
-VIrage's own code is under the MIT License (licenses\VIrage.txt).
+VIrage's own code is under the GNU General Public License, version 3 or later
+(GPL-3.0-or-later, licenses\VIrage.txt).
 tools\virage.dll is built from VIrage's Rust sources with the windows-sys crate
 (MIT, licenses\windows-sys.txt). Its native addresses come from ScriptHook VI's
 GTA VI NativeDB (https://github.com/modpapi/scripthook-vi, CC BY 4.0).
