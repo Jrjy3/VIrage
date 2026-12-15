@@ -228,6 +228,20 @@ pub fn local_absolute_dir(v: &str) -> Option<PathBuf> {
     rest_ok.then(|| PathBuf::from(v))
 }
 
+/// A section name as it may appear in a warning: a plain identifier, else
+/// nothing (prevents echoing paths, usernames or arbitrary text from `[...]`).
+fn shown_section(section: &str) -> String {
+    if (1..=32).contains(&section.len())
+        && section
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        format!("[{section}]")
+    } else {
+        "an unknown section".into()
+    }
+}
+
 /// A setting name as it may appear in a warning: a plain identifier, else
 /// nothing (the INI may hold anything left of `=`; warnings reach the
 /// result files and never echo what the user typed beyond a known shape).
@@ -262,7 +276,7 @@ impl Config {
             // Inline comments: `value ; comment`.
             let value = value.split([';', '#']).next().unwrap_or_default().trim();
             if !section.is_empty() && section != "benchflight" {
-                warnings.push(format!("ini line {n}: unknown section [{section}]"));
+                warnings.push(format!("ini line {n}: unknown section {}", shown_section(&section)));
                 continue;
             }
             if !c.apply(&key, value) {
@@ -648,15 +662,20 @@ mod tests {
                 assert!(bad.is_empty() || !warning.contains(bad), "{warning} repeats {bad}");
             }
         }
-        // Unknown keys are named only when they look like a setting name.
+        // Unknown keys and sections are named only when they look like plain identifiers.
         let mut w = Vec::new();
-        Config::parse("ruote = x\nlabel = alice smith\nC:\\Users\\alice\\x = 1\n", &mut w);
+        Config::parse(
+            "ruote = x\nlabel = alice smith\nC:\\Users\\alice\\x = 1\n[C:\\Users\\alice]\nx = 1\n[other_sec]\nx = 1\n",
+            &mut w,
+        );
         assert_eq!(
             w,
             vec![
                 "ini line 1: unknown setting `ruote` (ignored)".to_owned(),
                 "ini line 2: invalid value for `label` (kept the default)".to_owned(),
                 "ini line 3: unknown setting a setting (ignored)".to_owned(),
+                "ini line 5: unknown section an unknown section".to_owned(),
+                "ini line 7: unknown section [other_sec]".to_owned(),
             ]
         );
         assert!(w.iter().all(|x| !x.contains("alice")));

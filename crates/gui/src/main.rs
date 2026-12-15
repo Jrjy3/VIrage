@@ -15,9 +15,9 @@
 //!   streams JSONL samples with `--stream`.
 //!
 //! Exit codes: 0 every check passed / host idle / report written, 1 a check
-//! failed or host busy/timed out, 2 a usage, read or fatal counter error. The
-//! graphical runner (port profiles, install, series and A/B runs) is planned
-//! (`docs/ROADMAP.md`, F3).
+//! failed or host busy/timed out, 2 a usage or file-read error, 3 a runtime
+//! counter/sampling error in `check-idle`. The graphical runner (port
+//! profiles, install, series and A/B runs) is planned (`docs/ROADMAP.md`, F3).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -56,12 +56,27 @@ BenchFlightRunner check-idle [--timeout <secs>] [--interval-ms <ms>] [--consecut
     process names) via native Windows counters and waits until the machine is
     idle for --consecutive samples (default: 2, or 1 when --timeout 0).
     Writes JSON to stdout (or JSONL lines with --stream). Exit code 0 when idle
-    (or --stream ends cleanly), 1 when busy/timed out, 2 on usage or counter error.
+    (or --stream ends cleanly), 1 when busy/timed out, 2 on usage error, 3 on
+    runtime/counter error.
 ";
 
-/// Why a command could not run (exit code 2).
+/// Why a command could not run (exit code 2 with `USAGE`).
 #[derive(Debug, PartialEq)]
 struct UsageError(String);
+
+/// Top-level CLI error distinguishing bad arguments (exit 2 + `USAGE`) from
+/// runtime/counter failures (exit 3, single-line diagnostic on stderr).
+#[derive(Debug, PartialEq)]
+enum CliError {
+    Usage(String),
+    Runtime(String),
+}
+
+impl From<UsageError> for CliError {
+    fn from(e: UsageError) -> Self {
+        Self::Usage(e.0)
+    }
+}
 
 #[derive(Debug, Default, PartialEq)]
 struct VerifyArgs {
@@ -293,23 +308,34 @@ impl From<benchflight_sys::background::IdleSample> for IdleReading {
 }
 
 /// Evaluates one background-load sample against `args`, returning
-/// `(is_idle, numeric_reasons)`. Unavailable GPU/VRAM counters (`None`) do not
-/// fail the check.
+/// `(is_idle, numeric_reasons)`. Counters permanently absent on the machine
+/// (`unavailable: ...`) do not fail the check, whereas a mid-run counter
+/// collection error (`error: ...`) refuses to certify the host as idle.
 #[cfg(any(windows, test))]
 fn evaluate_idle(sample: &IdleReading, args: &CheckIdleArgs) -> (bool, Vec<String>) {
     let mut reasons = Vec::new();
     if sample.background_cpu_pct > args.max_cpu_pct {
         reasons.push(format!("background_cpu={:.1}%", sample.background_cpu_pct));
     }
-    if let Some(gpu) = sample.background_gpu_pct
-        && gpu > args.max_gpu_pct
-    {
-        reasons.push(format!("background_gpu={gpu:.1}%"));
+    match sample.background_gpu_pct {
+        Some(gpu) if gpu > args.max_gpu_pct => {
+            reasons.push(format!("background_gpu={gpu:.1}%"));
+        }
+        None if sample.gpu_status.starts_with("error:") => {
+            reasons.push("gpu_counter=error".to_owned());
+        }
+        _ => {}
     }
-    if let (Some(vram), Some(limit)) = (sample.vram_other_mib, args.max_vram_mib)
-        && vram > limit
-    {
-        reasons.push(format!("background_vram={vram:.0} MiB"));
+    if let Some(limit) = args.max_vram_mib {
+        match sample.vram_other_mib {
+            Some(vram) if vram > limit => {
+                reasons.push(format!("background_vram={vram:.0} MiB"));
+            }
+            None if sample.vram_status.starts_with("error:") => {
+                reasons.push("vram_counter=error".to_owned());
+            }
+            _ => {}
+        }
     }
     if sample.ram_available_mib < args.min_ram_mib {
         reasons.push(format!("ram_available={:.0} MiB", sample.ram_available_mib));
@@ -387,7 +413,7 @@ fn idle_result_json(args: &CheckIdleArgs, summary: &IdleSummary<'_>) -> Value {
 }
 
 #[cfg(windows)]
-fn run_check_idle(a: &CheckIdleArgs) -> Result<bool, UsageError> {
+fn run_check_idle(a: &CheckIdleArgs) -> Result<bool, CliError> {
     use std::io::{self, Write as _};
     use std::time::{Duration, Instant};
 
@@ -401,14 +427,14 @@ fn run_check_idle(a: &CheckIdleArgs) -> Result<bool, UsageError> {
         let mut stdout = io::stdout().lock();
         loop {
             std::thread::sleep(interval);
-            let reading: IdleReading = sampler.sample().map_err(UsageError)?.into();
+            let reading: IdleReading = sampler.sample().map_err(CliError::Runtime)?.into();
             let (idle, reasons) = evaluate_idle(&reading, a);
             let line = serde_json::to_string(&idle_sample_json(&reading, idle, &reasons))
-                .map_err(|e| UsageError(format!("cannot encode idle sample: {e}")))?;
+                .map_err(|e| CliError::Runtime(format!("cannot encode idle sample: {e}")))?;
             match writeln!(stdout, "{line}").and_then(|()| stdout.flush()) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(true),
-                Err(e) => return Err(UsageError(format!("cannot write stdout: {e}"))),
+                Err(e) => return Err(CliError::Runtime(format!("cannot write stdout: {e}"))),
             }
             if a.timeout_s > 0.0 && started.elapsed().as_secs_f64() >= a.timeout_s {
                 return Ok(true);
@@ -420,7 +446,7 @@ fn run_check_idle(a: &CheckIdleArgs) -> Result<bool, UsageError> {
     let mut consecutive_idle = 0u32;
     loop {
         std::thread::sleep(interval);
-        let reading: IdleReading = sampler.sample().map_err(UsageError)?.into();
+        let reading: IdleReading = sampler.sample().map_err(CliError::Runtime)?.into();
         samples_taken = samples_taken.saturating_add(1);
         let (idle, mut reasons) = evaluate_idle(&reading, a);
         consecutive_idle = if idle { consecutive_idle.saturating_add(1) } else { 0 };
@@ -437,7 +463,7 @@ fn run_check_idle(a: &CheckIdleArgs) -> Result<bool, UsageError> {
                 },
             );
             let out = serde_json::to_string_pretty(&doc)
-                .map_err(|e| UsageError(format!("cannot encode idle result: {e}")))?;
+                .map_err(|e| CliError::Runtime(format!("cannot encode idle result: {e}")))?;
             println!("{out}");
             return Ok(true);
         }
@@ -457,7 +483,7 @@ fn run_check_idle(a: &CheckIdleArgs) -> Result<bool, UsageError> {
                 },
             );
             let out = serde_json::to_string_pretty(&doc)
-                .map_err(|e| UsageError(format!("cannot encode idle result: {e}")))?;
+                .map_err(|e| CliError::Runtime(format!("cannot encode idle result: {e}")))?;
             println!("{out}");
             return Ok(false);
         }
@@ -465,8 +491,8 @@ fn run_check_idle(a: &CheckIdleArgs) -> Result<bool, UsageError> {
 }
 
 #[cfg(not(windows))]
-fn run_check_idle(_a: &CheckIdleArgs) -> Result<bool, UsageError> {
-    Err(UsageError("check-idle is only supported on Windows".to_owned()))
+fn run_check_idle(_a: &CheckIdleArgs) -> Result<bool, CliError> {
+    Err(CliError::Runtime("check-idle is only supported on Windows".to_owned()))
 }
 
 /// The last part of a path as shown; `.` and `..` are resolved first, so
@@ -608,7 +634,7 @@ fn now_utc() -> String {
     utc_iso8601(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()))
 }
 
-fn run(args: &[String]) -> Result<bool, UsageError> {
+fn run(args: &[String]) -> Result<bool, CliError> {
     match parse_args(args)? {
         Command::Help => {
             print!("{USAGE}");
@@ -649,9 +675,13 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
-        Err(UsageError(m)) => {
+        Err(CliError::Usage(m)) => {
             eprintln!("BenchFlightRunner: {m}\n\n{USAGE}");
             ExitCode::from(2)
+        }
+        Err(CliError::Runtime(m)) => {
+            eprintln!("BenchFlightRunner: {m}");
+            ExitCode::from(3)
         }
     }
 }
@@ -962,9 +992,34 @@ mod tests {
         };
         assert_eq!(evaluate_idle(&boundary, &args), (true, Vec::new()));
 
-        // Unavailable GPU counters stay null and do not fail idle.
-        let no_gpu = IdleReading { background_gpu_pct: None, vram_other_mib: None, ..base.clone() };
+        // Permanently unavailable GPU/VRAM counters stay null and do not fail idle.
+        let no_gpu = IdleReading {
+            background_gpu_pct: None,
+            vram_other_mib: None,
+            gpu_status: "unavailable: PDH counter missing".to_owned(),
+            vram_status: "unavailable: PDH counter missing".to_owned(),
+            ..base.clone()
+        };
         assert_eq!(evaluate_idle(&no_gpu, &args), (true, Vec::new()));
+
+        // A mid-run PDH collection error (`error: ...`) must NOT certify idle.
+        let gpu_err = IdleReading {
+            background_gpu_pct: None,
+            gpu_status: "error: PdhCollectQueryData failed".to_owned(),
+            ..base.clone()
+        };
+        assert_eq!(evaluate_idle(&gpu_err, &args), (false, vec!["gpu_counter=error".to_owned()]));
+
+        let vram_err = IdleReading {
+            vram_other_mib: None,
+            vram_status: "error: PDH memory counter read failed".to_owned(),
+            ..base.clone()
+        };
+        let with_vram_limit = CheckIdleArgs { max_vram_mib: Some(2048.0), ..args.clone() };
+        assert_eq!(
+            evaluate_idle(&vram_err, &with_vram_limit),
+            (false, vec!["vram_counter=error".to_owned()])
+        );
 
         // Each threshold produces its numeric-only reason.
         let busy = IdleReading {

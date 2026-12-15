@@ -99,14 +99,30 @@ pub fn has_absolute_path(s: &str) -> bool {
     (0..b.len()).any(|i| path_at(b, i))
 }
 
+/// True when `prefix_with_sep` ends with a Windows profile directory prefix
+/// (`:\users\` or `:/users/`, case-insensitive), so whatever follows it in the
+/// same path is the account folder name and must not be kept as a "last part".
+fn ends_with_users_prefix(prefix_with_sep: &[u8]) -> bool {
+    const KEY_LEN: usize = r":\users\".len();
+    if prefix_with_sep.len() < KEY_LEN {
+        return false;
+    }
+    let tail = &prefix_with_sep[prefix_with_sep.len() - KEY_LEN..];
+    tail[0] == b':'
+        && matches!(tail[1], b'\\' | b'/')
+        && tail[2..7].eq_ignore_ascii_case(b"users")
+        && matches!(tail[7], b'\\' | b'/')
+}
+
 /// Replaces the folders of every absolute Windows path in `s` (drive, UNC,
 /// device and NT paths) with `<path>`: from the start of the path to its
 /// last separator before the path ends at a quote, `<`, `>`, `|`, a line
 /// break or the end of the text. `C:\Users\Al\mods\x.flight not found`
-/// becomes `<path>\x.flight not found`; a path followed by more text loses
-/// that text up to its last separator too (over-redaction is the safe
-/// side). Returns the input unchanged (borrowed) when there is nothing to
-/// redact.
+/// becomes `<path>\x.flight not found`; a bare profile directory such as
+/// `C:\Users\Al` becomes `<path>\<user>` so the account name never survives
+/// as the final component; a path followed by more text loses that text up to
+/// its last separator too (over-redaction is the safe side). Returns the input
+/// unchanged (borrowed) when there is nothing to redact.
 pub fn redact_paths(s: &str) -> Cow<'_, str> {
     let b = s.as_bytes();
     let mut out = String::new();
@@ -126,7 +142,15 @@ pub fn redact_paths(s: &str) -> Cow<'_, str> {
         let last_sep = b[i..end].iter().rposition(|&c| matches!(c, b'\\' | b'/')).map_or(end, |n| i + n);
         out.push_str(&s[copied..i]);
         out.push_str(PATH_PLACEHOLDER);
-        copied = last_sep;
+        if last_sep < end && last_sep + 1 < end && ends_with_users_prefix(&b[i..=last_sep]) {
+            // Bare Windows profile path (`X:\Users\<name>`): keep the separator
+            // and replace the account name with `<user>` rather than leaking it.
+            out.push(b[last_sep] as char);
+            out.push_str(USER_PLACEHOLDER);
+            copied = end;
+        } else {
+            copied = last_sep;
+        }
         any = true;
         i = end.max(i + 1);
     }
@@ -278,6 +302,14 @@ mod tests {
             (r"a C:\x | b d:/y/z", r"a <path>\x | b <path>/z"),
             ("C:\\Zo\u{eb}\\x\nnext C:\\", "<path>\\x\nnext <path>\\"),
             (r"C:\", r"<path>\"),
+            // Bare profile directories must never preserve the account name.
+            (r"C:\Users\Alice", r"<path>\<user>"),
+            (r"cannot read 'C:\Users\Alice'", r"cannot read '<path>\<user>'"),
+            (r"d:/users/bob.smith", r"<path>/<user>"),
+            (r"\\?\C:\Users\Eve", r"<path>\<user>"),
+            ("C:\\Users\\Zo\u{eb}", "<path>\\<user>"),
+            (r"C:\Users\", r"<path>\"),
+            (r"[C:\Users\alice]", r"[<path>\<user>"),
             // No absolute path: unchanged.
             (r"routes\city_60s.flight", r"routes\city_60s.flight"),
             ("see https://example.org/a/b", "see https://example.org/a/b"),

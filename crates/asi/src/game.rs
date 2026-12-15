@@ -305,9 +305,17 @@ impl ScriptThreads for Title {
             && mem::read_u32(t.addr + st::THREAD_NAME_HASH)? == t.name_hash
             && mem::read_u8(t.addr + st::THREAD_STATE)? < st::STATE_ENDED;
         let vtable = mem::read_u64(t.addr)? as usize;
-        let entry = mem::read_u64(vtable.checked_add(st::KILL_SLOT)?)? as usize;
-        let inside = |(start, end): (usize, usize), p: usize| (self.base + start..self.base + end).contains(&p);
-        if !same || !vtable.is_multiple_of(8) || !inside(title::RDATA, vtable) || !inside(title::TEXT, entry) {
+        let slot = vtable.checked_add(st::KILL_SLOT)?;
+        let slot_end = slot.checked_add(size_of::<usize>())?;
+        let rdata_start = self.base.checked_add(title::RDATA.0)?;
+        let rdata_end = self.base.checked_add(title::RDATA.1)?;
+        let text_start = self.base.checked_add(title::TEXT.0)?;
+        let text_end = self.base.checked_add(title::TEXT.1)?;
+        if !same || !vtable.is_multiple_of(8) || vtable < rdata_start || slot_end > rdata_end {
+            return None;
+        }
+        let entry = mem::read_u64(slot)? as usize;
+        if !(text_start..text_end).contains(&entry) {
             return None;
         }
         // SAFETY: script thread, between two scheduler ticks. `entry` is the

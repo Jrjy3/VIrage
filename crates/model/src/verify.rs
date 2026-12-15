@@ -753,15 +753,39 @@ fn check_route_members(v: &mut Verification, doc: &Value, r: &FlightRoute, lengt
     );
 }
 
+/// Whether the run document contains the member described by definition key `k`.
+///
+/// Most keys match a top-level member of the same name, while grouped/nested
+/// definitions map to the concrete member paths they describe.
+fn definition_member_present(key: &str, doc: &Value) -> bool {
+    match key {
+        "percentiles" => doc.get("p50_ms").is_some(),
+        "hitches" => doc.get("hitches_50ms").is_some(),
+        "measurement_start_utc" => doc.pointer("/run/measurement_start_utc").is_some(),
+        "capture_qpc_window" => [
+            "/run/qpc_hz",
+            "/run/capture_start_qpc_ticks",
+            "/run/capture_end_qpc_ticks",
+            "/run/capture_start_qpc_ns",
+            "/run/capture_end_qpc_ns",
+        ]
+        .iter()
+        .any(|ptr| doc.pointer(ptr).is_some()),
+        other => doc.get(other).is_some(),
+    }
+}
+
 /// The document carries this version's definitions: every definition in it
 /// has this version's text, and it lacks only the definitions of members it
 /// does not have either (members added later in the same version, such as
-/// `overlay`: an older document has neither).
+/// `overlay` or `capture_qpc_window`: an older document has neither).
 fn definitions_match(stored: &Value, want: &Value, doc: &Value) -> bool {
     let (Some(s), Some(w)) = (stored.as_object(), want.as_object()) else {
         return false;
     };
-    s.iter().all(|(k, text)| w.get(k) == Some(text)) && w.keys().all(|k| s.contains_key(k) || doc.get(k).is_none())
+    s.iter().all(|(k, text)| w.get(k) == Some(text))
+        && w.keys()
+            .all(|k| s.contains_key(k) || !definition_member_present(k, doc))
 }
 
 /// Members that are the same in every document of one BenchFlight version
@@ -1882,5 +1906,48 @@ pub(crate) mod tests {
         partial["run"]["capture_end_qpc_ticks"] = Value::Null;
         partial["integrity"]["report_sha256"] = json!(report::report_sha256(&partial));
         fails(&partial.to_string(), &csv, Some(route.as_bytes()), "qpc_window");
+    }
+
+    #[test]
+    fn definitions_match_checks_nested_and_grouped_members() {
+        let (json_text, _csv, _route) = honest_run(0);
+        let doc: Value = serde_json::from_str(&json_text).unwrap();
+        let want = report::definitions_json();
+        // Every definition key of the current version maps to an actual member
+        // present in a fresh run document.
+        for key in want.as_object().unwrap().keys() {
+            assert!(
+                definition_member_present(key, &doc),
+                "definition key `{key}` did not match any member in a fresh run document"
+            );
+        }
+        assert!(definitions_match(&doc["definitions"], &want, &doc));
+
+        // Removing a nested definition (`capture_qpc_window`, `measurement_start_utc`)
+        // or a grouped one (`percentiles`, `hitches`) must fail when present in `doc`.
+        for key in ["capture_qpc_window", "measurement_start_utc", "percentiles", "hitches"] {
+            let mut stripped = doc["definitions"].clone();
+            stripped.as_object_mut().unwrap().remove(key);
+            assert!(
+                !definitions_match(&stripped, &want, &doc),
+                "removing `{key}` from definitions must be detected"
+            );
+        }
+
+        // Backward compatibility: if an older document lacks the nested QPC fields
+        // AND the `capture_qpc_window` definition, `definitions_match` still accepts it.
+        let mut legacy = doc.clone();
+        let run_obj = legacy["run"].as_object_mut().unwrap();
+        for f in [
+            "qpc_hz",
+            "capture_start_qpc_ticks",
+            "capture_end_qpc_ticks",
+            "capture_start_qpc_ns",
+            "capture_end_qpc_ns",
+        ] {
+            run_obj.remove(f);
+        }
+        legacy["definitions"].as_object_mut().unwrap().remove("capture_qpc_window");
+        assert!(definitions_match(&legacy["definitions"], &want, &legacy));
     }
 }

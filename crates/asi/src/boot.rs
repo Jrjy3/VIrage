@@ -19,8 +19,8 @@
 //! every code and `.data` write in reverse order.
 
 use std::cell::RefCell;
-use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Condvar, Mutex};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -32,7 +32,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::hook;
-use crate::image::{self, BaseSource, BuildCheck, Image, Memory, Probe, Process, SiteCheck, SiteState};
+use crate::image::{self, BuildCheck, Image, Memory, Probe, Process, SiteCheck, SiteState};
 use crate::mem;
 use crate::title::{self, CodeSite};
 
@@ -78,28 +78,31 @@ pub trait BootPatcher: Send + Sync + 'static {
     fn apply(&self, ctx: &PatchContext<'_>) -> Result<BootOutcome, String>;
 }
 
-struct AppliedCode {
-    addr: usize,
-    original: Vec<u8>,
-    written: Vec<u8>,
-}
-
-struct AppliedData {
-    addr: usize,
-    original: [u8; size_of::<usize>()],
+enum AppliedOp {
+    Code {
+        addr: usize,
+        original: Vec<u8>,
+        written: Vec<u8>,
+    },
+    Data {
+        addr: usize,
+        original: [u8; size_of::<usize>()],
+    },
 }
 
 /// Scoped patching handle passed to [`BootPatcher::apply`].
 ///
-/// Enforces declared-site bounds, `.text`/`.data` section bounds, strict W^X,
-/// and records every mutation so a failure in `apply` rolls back in reverse.
+/// Enforces declared-site bounds, declared-global bounds, `.text`/`.data`
+/// section bounds, strict W^X, and records every mutation in one chronological
+/// journal so both an `Err` return and an unwinding panic roll back in exact
+/// reverse order.
 pub struct PatchContext<'a> {
     base: usize,
     timing: BootTiming,
     stop: &'a AtomicBool,
     declared_sites: &'a [CodeSite],
-    applied_code: RefCell<Vec<AppliedCode>>,
-    applied_data: RefCell<Vec<AppliedData>>,
+    declared_globals: &'a [(usize, usize)],
+    applied: RefCell<Vec<AppliedOp>>,
 }
 
 impl<'a> PatchContext<'a> {
@@ -159,7 +162,7 @@ impl<'a> PatchContext<'a> {
         hook::patch_code_checked(addr, replacement, expected, false)
             .map_err(|e| format!("boot patch at rva {rva:#x} failed: {e}"))?;
         if !replacement.is_empty() {
-            self.applied_code.borrow_mut().push(AppliedCode {
+            self.applied.borrow_mut().push(AppliedOp::Code {
                 addr,
                 original: expected[..replacement.len()].to_vec(),
                 written: replacement.to_vec(),
@@ -205,38 +208,72 @@ impl<'a> PatchContext<'a> {
         Ok(usize::from_le_bytes(bytes))
     }
 
-    /// Fault-free write of a `usize` inside `title::DATA`, recorded for
-    /// reverse rollback on mid-apply failure.
+    /// Fault-free write of a `usize` inside one of the patcher's declared
+    /// `required_globals()` entries (verified inside `title::DATA` and disjoint
+    /// from BenchFlight's own globals), recorded for reverse rollback on
+    /// mid-apply failure or panic.
     pub fn write_data_usize(&self, rva: usize, value: usize) -> Result<(), String> {
+        let end = rva
+            .checked_add(size_of::<usize>())
+            .ok_or_else(|| format!("data rva {rva:#x} overflows"))?;
+        let declared = self.declared_globals.iter().any(|&(g_rva, g_width)| {
+            g_rva
+                .checked_add(g_width)
+                .is_some_and(|g_end| rva >= g_rva && end <= g_end)
+        });
+        if !declared {
+            return Err(format!(
+                "data rva {rva:#x}..{end:#x} is not inside any declared required_globals() entry"
+            ));
+        }
         let addr = self.data_addr(rva)?;
         let prev = self.read_data_usize(rva)?;
         let bytes = value.to_le_bytes();
         if !mem::write_bytes(addr, &bytes) {
             return Err(format!("data global at rva {rva:#x} is not writable"));
         }
-        self.applied_data.borrow_mut().push(AppliedData {
+        self.applied.borrow_mut().push(AppliedOp::Data {
             addr,
             original: prev.to_le_bytes(),
         });
         Ok(())
     }
 
-    /// Undoes all recorded `.data` and code mutations in reverse order.
+    /// Undoes all recorded `.data` and code mutations in exact reverse
+    /// chronological order.
     fn rollback(&self) -> Vec<String> {
         let mut errors = Vec::new();
-        let data_writes = std::mem::take(&mut *self.applied_data.borrow_mut());
-        for d in data_writes.into_iter().rev() {
-            if !mem::write_bytes(d.addr, &d.original) {
-                errors.push(format!("data rollback at {:#x} failed", d.addr));
-            }
-        }
-        let code_patches = std::mem::take(&mut *self.applied_code.borrow_mut());
-        for p in code_patches.into_iter().rev() {
-            if let Err(e) = hook::patch_code_checked(p.addr, &p.original, &p.written, false) {
-                errors.push(format!("code rollback at {:#x} failed: {e}", p.addr));
+        let ops = std::mem::take(&mut *self.applied.borrow_mut());
+        for op in ops.into_iter().rev() {
+            match op {
+                AppliedOp::Data { addr, original } => {
+                    if !mem::write_bytes(addr, &original) {
+                        errors.push(format!("data rollback at {addr:#x} failed"));
+                    }
+                }
+                AppliedOp::Code {
+                    addr,
+                    original,
+                    written,
+                } => {
+                    if let Err(e) = hook::patch_code_checked(addr, &original, &written, false) {
+                        errors.push(format!("code rollback at {addr:#x} failed: {e}"));
+                    }
+                }
             }
         }
         errors
+    }
+}
+
+/// Drops into [`PatchContext::rollback`] if `apply` unwinds via panic.
+struct RollbackOnDrop<'a>(&'a PatchContext<'a>, bool);
+
+impl Drop for RollbackOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.1 {
+            let _ = self.0.rollback();
+        }
     }
 }
 
@@ -249,26 +286,251 @@ pub struct PreparedTitle {
     pub notes: Vec<String>,
 }
 
-static PATCHER: OnceLock<&'static dyn BootPatcher> = OnceLock::new();
-static PREPARED: OnceLock<Result<PreparedTitle, String>> = OnceLock::new();
+/// Outcome of a port callback preparation attempt.
+#[derive(Clone, Debug)]
+pub enum PrepareOutcome {
+    /// Image verified (and optional patcher applied) for this base.
+    Ready(PreparedTitle),
+    /// Transient state (e.g. header mapped before code is ready): NOT cached
+    /// as terminal, so a later callback or the worker wait loop can succeed.
+    NotReady(String),
+    /// Terminal build/patch failure or conflicting image base after `Ready`.
+    Failed(String),
+}
+
+/// Compact callback dispatch status for `*_on_title_mapped`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallbackStatus {
+    Ready,
+    NotReady,
+    Failed,
+}
+
+enum PrepState {
+    Unclaimed,
+    Preparing,
+    Ready(PreparedTitle),
+    Failed(String),
+}
+
+enum ClaimStep {
+    Claimed(Option<&'static dyn BootPatcher>),
+    Settled(PrepareOutcome),
+}
+
+struct BootState {
+    patcher: Option<&'static dyn BootPatcher>,
+    prep: PrepState,
+}
+
+/// Process-wide (or test-local) coordinator that serializes `register`,
+/// callback claims, and worker claims under one state machine without holding
+/// its lock across `verify_and_apply`.
+struct PrepCoordinator {
+    state: Mutex<BootState>,
+    ready: Condvar,
+}
+
+struct PreparingPanicGuard<'a> {
+    coord: &'a PrepCoordinator,
+    armed: bool,
+}
+
+impl Drop for PreparingPanicGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.coord.finish_terminal(PrepState::Failed(
+                "panic during title preparation".to_owned(),
+            ));
+        }
+    }
+}
+
+impl PrepCoordinator {
+    const fn new() -> Self {
+        Self {
+            state: Mutex::new(BootState {
+                patcher: None,
+                prep: PrepState::Unclaimed,
+            }),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, BootState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn register(&self, patcher: &'static dyn BootPatcher) -> Result<(), &'static str> {
+        let mut st = self.lock_state();
+        if !matches!(st.prep, PrepState::Unclaimed) {
+            return Err("title was already prepared");
+        }
+        if st.patcher.is_some() {
+            return Err("boot patcher already registered");
+        }
+        st.patcher = Some(patcher);
+        Ok(())
+    }
+
+    fn active(&self) -> Option<&'static dyn BootPatcher> {
+        self.lock_state().patcher
+    }
+
+    fn prepared(&self) -> Option<Result<PreparedTitle, String>> {
+        match &self.lock_state().prep {
+            PrepState::Ready(p) => Some(Ok(p.clone())),
+            PrepState::Failed(e) => Some(Err(e.clone())),
+            PrepState::Unclaimed | PrepState::Preparing => None,
+        }
+    }
+
+    fn finish_terminal(&self, next: PrepState) {
+        let mut st = self.lock_state();
+        st.prep = next;
+        self.ready.notify_all();
+    }
+
+    fn release_transient(&self) {
+        let mut st = self.lock_state();
+        if matches!(st.prep, PrepState::Preparing) {
+            st.prep = PrepState::Unclaimed;
+        }
+        self.ready.notify_all();
+    }
+
+    /// Waits for any in-flight preparation to finish and either returns the
+    /// already-settled state or transitions `Unclaimed -> Preparing` and
+    /// returns the registered patcher snapshot.
+    fn begin_claim(&self, base: usize) -> ClaimStep {
+        let mut st = self.lock_state();
+        loop {
+            match &st.prep {
+                PrepState::Preparing => {
+                    st = self
+                        .ready
+                        .wait(st)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                PrepState::Ready(p) => {
+                    if p.check.image.base == base {
+                        return ClaimStep::Settled(PrepareOutcome::Ready(p.clone()));
+                    }
+                    return ClaimStep::Settled(PrepareOutcome::Failed(format!(
+                        "title already prepared at {:#x}; refusing conflicting base {base:#x}",
+                        p.check.image.base
+                    )));
+                }
+                PrepState::Failed(e) => return ClaimStep::Settled(PrepareOutcome::Failed(e.clone())),
+                PrepState::Unclaimed => {
+                    st.prep = PrepState::Preparing;
+                    return ClaimStep::Claimed(st.patcher);
+                }
+            }
+        }
+    }
+
+    fn claim_from_callback(
+        &self,
+        m: &impl Memory,
+        base: usize,
+        pinned: bool,
+        stop: &AtomicBool,
+    ) -> PrepareOutcome {
+        let patcher = match self.begin_claim(base) {
+            ClaimStep::Claimed(p) => p,
+            ClaimStep::Settled(existing) => return existing,
+        };
+        let mut guard = PreparingPanicGuard {
+            coord: self,
+            armed: true,
+        };
+        let img = match image::probe_hint(m, base) {
+            Probe::Found(img) => img,
+            Probe::HeaderOnly(b) => {
+                guard.armed = false;
+                self.release_transient();
+                return PrepareOutcome::NotReady(format!(
+                    "title header at {b:#x} is mapped but build {} code is not ready yet",
+                    title::BUILD_NAME
+                ));
+            }
+            Probe::NotFound => {
+                guard.armed = false;
+                self.release_transient();
+                return PrepareOutcome::NotReady(format!(
+                    "title image at {base:#x} does not match build {} yet",
+                    title::BUILD_NAME
+                ));
+            }
+        };
+        match verify_and_apply(m, img, BootTiming::PortMappedCallback, pinned, stop, patcher) {
+            Ok(prep) => {
+                guard.armed = false;
+                self.finish_terminal(PrepState::Ready(prep.clone()));
+                PrepareOutcome::Ready(prep)
+            }
+            Err(err) => {
+                guard.armed = false;
+                self.finish_terminal(PrepState::Failed(err.clone()));
+                PrepareOutcome::Failed(err)
+            }
+        }
+    }
+
+    fn claim_discovered(
+        &self,
+        m: &impl Memory,
+        img: Image,
+        timing: BootTiming,
+        pinned: bool,
+        stop: &AtomicBool,
+    ) -> Result<PreparedTitle, String> {
+        let patcher = match self.begin_claim(img.base) {
+            ClaimStep::Claimed(p) => p,
+            ClaimStep::Settled(PrepareOutcome::Ready(p)) => return Ok(p),
+            ClaimStep::Settled(PrepareOutcome::Failed(e) | PrepareOutcome::NotReady(e)) => {
+                return Err(e);
+            }
+        };
+        let mut guard = PreparingPanicGuard {
+            coord: self,
+            armed: true,
+        };
+        match verify_and_apply(m, img, timing, pinned, stop, patcher) {
+            Ok(prep) => {
+                guard.armed = false;
+                self.finish_terminal(PrepState::Ready(prep.clone()));
+                Ok(prep)
+            }
+            Err(err) => {
+                guard.armed = false;
+                self.finish_terminal(PrepState::Failed(err.clone()));
+                Err(err)
+            }
+        }
+    }
+}
+
+static COORD: PrepCoordinator = PrepCoordinator::new();
 
 /// Registers the process-wide optional [`BootPatcher`]. Succeeds at most once
-/// and must be called before the title is prepared.
+/// and must be called before title preparation begins.
 pub fn register(patcher: &'static dyn BootPatcher) -> Result<(), &'static str> {
-    if PREPARED.get().is_some() {
-        return Err("title was already prepared");
-    }
-    PATCHER.set(patcher).map_err(|_| "boot patcher already registered")
+    COORD.register(patcher)
 }
 
 /// Returns the registered [`BootPatcher`], if any.
 pub fn active() -> Option<&'static dyn BootPatcher> {
-    PATCHER.get().copied()
+    COORD.active()
 }
 
-/// Returns the cached preparation outcome once [`claim_and_prepare`] has run.
-pub fn prepared() -> Option<&'static Result<PreparedTitle, String>> {
-    PREPARED.get()
+/// Returns the terminal preparation outcome once preparation has settled
+/// (`None` while unclaimed or still in flight).
+pub fn prepared() -> Option<Result<PreparedTitle, String>> {
+    COORD.prepared()
 }
 
 /// All 29 verified code sites owned by BenchFlight (hooked, called, identity
@@ -280,6 +542,14 @@ fn benchflight_sites() -> impl Iterator<Item = CodeSite> {
         .chain(title::ANCHORS)
         .chain(title::settings::SITES)
         .chain(title::startup::SITES)
+}
+
+/// All `.data` globals owned/read by BenchFlight (core, settings, start-up).
+fn benchflight_globals() -> impl Iterator<Item = (usize, usize)> {
+    title::DATA_GLOBALS
+        .into_iter()
+        .chain(title::settings::GLOBALS)
+        .chain(title::startup::GLOBALS)
 }
 
 /// Verifies `image` against build 1.0.2.1 and, if `patcher` is `Some`,
@@ -360,7 +630,8 @@ pub fn verify_and_apply(
             bad_sites.join("; ")
         ));
     }
-    for &(rva, width) in patcher.required_globals() {
+    let required_globals = patcher.required_globals();
+    for &(rva, width) in required_globals {
         let g_end = rva.checked_add(width).ok_or_else(|| {
             format!(
                 "boot patcher '{}': global rva {rva:#x} overflows",
@@ -372,6 +643,15 @@ pub fn verify_and_apply(
                 "boot patcher '{}': global {rva:#x}..{g_end:#x} lies outside .data",
                 patcher.name()
             ));
+        }
+        for (bf_rva, bf_width) in benchflight_globals() {
+            let bf_end = bf_rva + bf_width;
+            if rva < bf_end && bf_rva < g_end {
+                return Err(format!(
+                    "boot patcher '{}': global {rva:#x}..{g_end:#x} overlaps BenchFlight global {bf_rva:#x}..{bf_end:#x}",
+                    patcher.name()
+                ));
+            }
         }
         let Some(addr) = base.checked_add(rva) else {
             return Err(format!(
@@ -391,11 +671,13 @@ pub fn verify_and_apply(
         timing,
         stop,
         declared_sites: required_sites,
-        applied_code: RefCell::new(Vec::new()),
-        applied_data: RefCell::new(Vec::new()),
+        declared_globals: required_globals,
+        applied: RefCell::new(Vec::new()),
     };
+    let mut rollback_guard = RollbackOnDrop(&ctx, true);
     match patcher.apply(&ctx) {
         Ok(outcome) => {
+            rollback_guard.1 = false;
             let summary = if outcome.note.is_empty() {
                 format!(
                     "boot ({}): {} applied {} patch(es)",
@@ -421,6 +703,7 @@ pub fn verify_and_apply(
             })
         }
         Err(err) => {
+            rollback_guard.1 = false;
             let rb_errors = ctx.rollback();
             if rb_errors.is_empty() {
                 Err(format!(
@@ -438,41 +721,19 @@ pub fn verify_and_apply(
     }
 }
 
-/// Claims title preparation once per process (from either the port's
-/// `*_on_title_mapped` callback or the worker fallback) and caches the result.
-pub fn claim_and_prepare(base: usize, timing: BootTiming) -> &'static Result<PreparedTitle, String> {
-    PREPARED.get_or_init(|| {
-        let mut img = match image::probe_hint(&Process, base) {
-            Probe::Found(img) => img,
-            Probe::HeaderOnly(b) => {
-                return Err(format!(
-                    "title header at {b:#x} but its code does not match build {}",
-                    title::BUILD_NAME
-                ));
-            }
-            Probe::NotFound => {
-                return Err(format!(
-                    "title image at {base:#x} does not match build {}",
-                    title::BUILD_NAME
-                ));
-            }
-        };
-        if timing == BootTiming::WorkerFallback {
-            img.source = if base == title::PREFERRED_BASE {
-                BaseSource::Preferred
-            } else {
-                BaseSource::AllocationScan
-            };
-        }
-        verify_and_apply(
-            &Process,
-            img,
-            timing,
-            crate::module_pinned(),
-            &crate::worker::STOP,
-            active(),
-        )
-    })
+/// Claims title preparation from a port's `*_on_title_mapped` callback.
+///
+/// Transient states (`Probe::HeaderOnly` / `Probe::NotFound`) return
+/// [`PrepareOutcome::NotReady`] without poisoning the process-wide state, so a
+/// later callback or the worker's `image_wait_s` loop can still succeed.
+pub fn claim_from_callback(base: usize) -> PrepareOutcome {
+    COORD.claim_from_callback(&Process, base, crate::module_pinned(), &crate::worker::STOP)
+}
+
+/// Claims title preparation using an [`Image`] already discovered by the
+/// worker (preserving `BaseSource` and `pe` without re-probing).
+pub fn claim_discovered(img: Image, timing: BootTiming) -> Result<PreparedTitle, String> {
+    COORD.claim_discovered(&Process, img, timing, crate::module_pinned(), &crate::worker::STOP)
 }
 
 /// Returns `true` once any thread of this process has its Win32 start address
@@ -554,6 +815,7 @@ pub fn title_code_running(base: usize, size: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::image::BaseSource;
     use crate::image::tests::Reservation;
     use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READ, VirtualProtect};
 
@@ -824,5 +1086,172 @@ mod tests {
         assert!(mem::query(r.base + TEST_SITE_A_RVA).is_some_and(|m| m.executable && !m.writable));
         // Data global is restored to its pre-apply value.
         assert_eq!(mem::read_u64(r.base + TEST_GLOBAL_RVA).unwrap() as usize, 0x1122_3344);
+    }
+
+    #[test]
+    fn undeclared_and_overlapping_globals_are_refused() {
+        struct OverlapGlobalPatcher;
+        const OVERLAP_GLOBAL: [(usize, usize); 1] = [(title::DATA_GLOBALS[0].0, 8)];
+        impl BootPatcher for OverlapGlobalPatcher {
+            fn name(&self) -> &'static str {
+                "overlap-global"
+            }
+            fn required_sites(&self) -> &'static [CodeSite] {
+                &TEST_SITES
+            }
+            fn required_globals(&self) -> &'static [(usize, usize)] {
+                &OVERLAP_GLOBAL
+            }
+            fn apply(&self, _ctx: &PatchContext<'_>) -> Result<BootOutcome, String> {
+                panic!("apply must never run on overlapping BenchFlight global");
+            }
+        }
+
+        struct UndeclaredDataWritePatcher;
+        impl BootPatcher for UndeclaredDataWritePatcher {
+            fn name(&self) -> &'static str {
+                "undeclared-data"
+            }
+            fn required_sites(&self) -> &'static [CodeSite] {
+                &TEST_SITES
+            }
+            fn required_globals(&self) -> &'static [(usize, usize)] {
+                &TEST_GLOBALS
+            }
+            fn apply(&self, ctx: &PatchContext<'_>) -> Result<BootOutcome, String> {
+                // Writing to an undeclared `.data` RVA must be refused.
+                ctx.write_data_usize(TEST_GLOBAL_RVA + 0x100, 0xCAFE)?;
+                Ok(BootOutcome {
+                    patches_applied: 0,
+                    note: String::new(),
+                })
+            }
+        }
+
+        let (r, img) = reservation_with_test_sites();
+        let stop = AtomicBool::new(false);
+        let err1 = verify_and_apply(
+            &Process,
+            img,
+            BootTiming::PortMappedCallback,
+            true,
+            &stop,
+            Some(&OverlapGlobalPatcher),
+        )
+        .unwrap_err();
+        assert!(err1.contains("overlaps BenchFlight global"), "{err1}");
+
+        r.write(r.base + TEST_GLOBAL_RVA + 0x100, &0x5555usize.to_le_bytes());
+        let err2 = verify_and_apply(
+            &Process,
+            img,
+            BootTiming::PortMappedCallback,
+            true,
+            &stop,
+            Some(&UndeclaredDataWritePatcher),
+        )
+        .unwrap_err();
+        assert!(err2.contains("not inside any declared required_globals"), "{err2}");
+        assert_eq!(mem::read_u64(r.base + TEST_GLOBAL_RVA + 0x100).unwrap() as usize, 0x5555);
+    }
+
+    #[test]
+    fn panic_during_apply_rolls_back_mixed_data_and_code_in_reverse_order() {
+        struct PanickingPatcher;
+        impl BootPatcher for PanickingPatcher {
+            fn name(&self) -> &'static str {
+                "test-panic"
+            }
+            fn required_sites(&self) -> &'static [CodeSite] {
+                &TEST_SITES
+            }
+            fn required_globals(&self) -> &'static [(usize, usize)] {
+                &TEST_GLOBALS
+            }
+            fn apply(&self, ctx: &PatchContext<'_>) -> Result<BootOutcome, String> {
+                // Interleaved Data -> Code -> Data mutations.
+                ctx.write_data_usize(TEST_GLOBAL_RVA, 0xAAAA_AAAA)?;
+                ctx.patch_code(TEST_SITE_A_RVA, SITE_A_ORIG, SITE_A_PATCH)?;
+                ctx.write_data_usize(TEST_GLOBAL_RVA, 0xBBBB_BBBB)?;
+                panic!("simulated panic mid-apply");
+            }
+        }
+
+        let (r, img) = reservation_with_test_sites();
+        let stop = AtomicBool::new(false);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = verify_and_apply(
+                &Process,
+                img,
+                BootTiming::PortMappedCallback,
+                true,
+                &stop,
+                Some(&PanickingPatcher),
+            );
+        }));
+        assert!(panicked.is_err());
+        // Both code and interleaved data writes were rolled back cleanly.
+        assert_eq!(mem::read::<6>(r.base + TEST_SITE_A_RVA).unwrap().as_slice(), SITE_A_ORIG);
+        assert!(mem::query(r.base + TEST_SITE_A_RVA).is_some_and(|m| m.executable && !m.writable));
+        assert_eq!(mem::read_u64(r.base + TEST_GLOBAL_RVA).unwrap() as usize, 0x1122_3344);
+    }
+
+    #[test]
+    fn coordinator_transient_not_ready_does_not_poison_and_rejects_conflicting_base() {
+        let coord = PrepCoordinator::new();
+        let stop = AtomicBool::new(false);
+
+        // 1. Transient NotFound / HeaderOnly from an early callback leaves state Unclaimed.
+        let r = Reservation::new();
+        // Zero out anchor bytes so `probe_hint` sees `NotFound` / `HeaderOnly`.
+        let r_unready = r.base + 0x1000;
+        let out = coord.claim_from_callback(&Process, r_unready, true, &stop);
+        assert!(matches!(out, PrepareOutcome::NotReady(_)), "{out:?}");
+        assert!(coord.prepared().is_none(), "transient callback must not cache terminal Err");
+        drop(r);
+
+        // Registering a patcher still works because state returned to Unclaimed.
+        struct FallbackPatcher;
+        impl BootPatcher for FallbackPatcher {
+            fn name(&self) -> &'static str {
+                "test-fallback"
+            }
+            fn required_sites(&self) -> &'static [CodeSite] {
+                &TEST_SITES
+            }
+            fn required_globals(&self) -> &'static [(usize, usize)] {
+                &TEST_GLOBALS
+            }
+            fn apply(&self, ctx: &PatchContext<'_>) -> Result<BootOutcome, String> {
+                assert_eq!(ctx.timing(), BootTiming::WorkerFallback);
+                Ok(BootOutcome {
+                    patches_applied: 0,
+                    note: "fallback ok".to_owned(),
+                })
+            }
+        }
+        static FALLBACK: FallbackPatcher = FallbackPatcher;
+        assert!(coord.register(&FALLBACK).is_ok());
+        assert!(coord.register(&FALLBACK).is_err(), "second register refused");
+
+        // 2. Discovered AnchorScan image (pe = None) prepares cleanly without re-probing.
+        let (r2, mut img) = reservation_with_test_sites();
+        img.source = BaseSource::AnchorScan;
+        let prep = coord
+            .claim_discovered(&Process, img, BootTiming::WorkerFallback, true, &stop)
+            .unwrap();
+        assert_eq!(prep.check.image.source, BaseSource::AnchorScan);
+        assert!(coord.prepared().is_some_and(|res| res.is_ok()));
+        assert!(coord.register(&FALLBACK).is_err(), "register after prepare refused");
+
+        // 3. Same base returns Ready; conflicting base returns Failed.
+        assert!(matches!(
+            coord.claim_from_callback(&Process, r2.base, true, &stop),
+            PrepareOutcome::Ready(_)
+        ));
+        assert!(matches!(
+            coord.claim_from_callback(&Process, r2.base + 0x10000, true, &stop),
+            PrepareOutcome::Failed(_)
+        ));
     }
 }

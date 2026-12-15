@@ -674,14 +674,34 @@ impl HostSampler {
             .ok_or_else(|| "K32EnumProcesses failed".to_owned())?;
 
         let (mut vram, mut background_gpu_pct, mut invalid_gpu_counters) = (None, None, 0u32);
-        if let Some(p) = &self.pdh
-            && p.collect()
-        {
-            vram = p.memory.and_then(|c| p.read(c)).map(|v| vram_other_mib(&v, &self.excluded_pids, self.adapter));
-            if let Some(v) = p.engine.and_then(|c| p.read(c)) {
-                let (other, _, _, invalid) = gpu_split_excluding(&v, None, &self.excluded_pids, self.adapter);
-                background_gpu_pct = Some(other);
-                invalid_gpu_counters = invalid;
+        let mut gpu_status = self.gpu_status.clone();
+        let mut vram_status = self.vram_status.clone();
+        if let Some(p) = &self.pdh {
+            if p.collect() {
+                if let Some(c) = p.memory {
+                    match p.read(c) {
+                        Some(v) => vram = Some(vram_other_mib(&v, &self.excluded_pids, self.adapter)),
+                        None => vram_status = "error: PDH memory counter read failed".to_owned(),
+                    }
+                }
+                if let Some(c) = p.engine {
+                    match p.read(c) {
+                        Some(v) => {
+                            let (other, _, _, invalid) =
+                                gpu_split_excluding(&v, None, &self.excluded_pids, self.adapter);
+                            background_gpu_pct = Some(other);
+                            invalid_gpu_counters = invalid;
+                        }
+                        None => gpu_status = "error: PDH engine counter read failed".to_owned(),
+                    }
+                }
+            } else {
+                if p.engine.is_some() {
+                    gpu_status = "error: PdhCollectQueryData failed".to_owned();
+                }
+                if p.memory.is_some() {
+                    vram_status = "error: PdhCollectQueryData failed".to_owned();
+                }
             }
         }
 
@@ -709,8 +729,8 @@ impl HostSampler {
             ram_other_mib,
             ram_available_mib,
             process_count: proc_count,
-            gpu_status: self.gpu_status.clone(),
-            vram_status: self.vram_status.clone(),
+            gpu_status,
+            vram_status,
             invalid_gpu_counters,
             sampling_cost_ms,
         })

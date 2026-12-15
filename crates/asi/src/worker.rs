@@ -45,7 +45,7 @@ use crate::background as bg;
 use crate::boot::{self, BootTiming};
 use crate::engine::{Engine, Phase, Plan, RestoreAck, RunResult};
 use crate::envlock::EnvTarget;
-use crate::image::{self, BaseSource, BuildCheck, Process};
+use crate::image::{self, BuildCheck, Process};
 use crate::presents::{PresentTrace, TraceError};
 use crate::runtime::{self, Runtime};
 use crate::settings::Reader;
@@ -984,8 +984,9 @@ fn setup(
     log::flush();
 
     let (prep, effective_source) = if let Some(existing) = boot::prepared() {
-        let prep = existing.as_ref().map_err(Clone::clone)?;
-        (prep, prep.check.image.source)
+        let prep = existing?;
+        let src = prep.check.image.source;
+        (prep, src)
     } else {
         let module_handle = || {
             // SAFETY: plain query; may legitimately return NULL.
@@ -1017,18 +1018,20 @@ fn setup(
                 if STOP.load(Ordering::Relaxed) {
                     return Err("stopped while waiting for title code to start".to_owned());
                 }
+                if config.image_wait_s > 0.0
+                    && started.elapsed().as_secs_f64() >= config.image_wait_s
+                {
+                    return Err(format!(
+                        "timed out after {} s waiting for title code to start",
+                        config.image_wait_s
+                    ));
+                }
                 sleep(Duration::from_millis(1));
             }
         }
-        let prep = boot::claim_and_prepare(img.base, BootTiming::WorkerFallback)
-            .as_ref()
-            .map_err(Clone::clone)?;
-        let source = if prep.check.image.source == BaseSource::PortCallback {
-            BaseSource::PortCallback
-        } else {
-            img.source
-        };
-        (prep, source)
+        let prep = boot::claim_discovered(img, BootTiming::WorkerFallback)?;
+        let src = prep.check.image.source;
+        (prep, src)
     };
     let check: &BuildCheck = &prep.check;
     let img = check.image;

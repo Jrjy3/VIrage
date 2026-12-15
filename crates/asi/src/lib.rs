@@ -231,7 +231,7 @@ unsafe fn dispatch_title_mapped(
     mark: impl FnOnce(&str),
     ensure_started: impl FnOnce(),
     record_hint: impl FnOnce(usize),
-    prepare: impl FnOnce(usize) -> Result<(), ()>,
+    prepare: impl FnOnce(usize) -> boot::CallbackStatus,
 ) -> i32 {
     mark("mapped-title call\n");
     ensure_started();
@@ -253,8 +253,9 @@ unsafe fn dispatch_title_mapped(
     };
     record_hint(base);
     match prepare(base) {
-        Ok(()) => 0,
-        Err(()) => 2,
+        boot::CallbackStatus::Ready => 0,
+        boot::CallbackStatus::NotReady => 1,
+        boot::CallbackStatus::Failed => 2,
     }
 }
 
@@ -275,11 +276,10 @@ unsafe fn on_title_mapped(title: *const TitleInfo) -> i32 {
                     start_worker();
                 },
                 |base| PORT_BASE_HINT.store(base, Ordering::Release),
-                |base| {
-                    boot::claim_and_prepare(base, boot::BootTiming::PortMappedCallback)
-                        .as_ref()
-                        .map(|_| ())
-                        .map_err(|_| ())
+                |base| match boot::claim_from_callback(base) {
+                    boot::PrepareOutcome::Ready(_) => boot::CallbackStatus::Ready,
+                    boot::PrepareOutcome::NotReady(_) => boot::CallbackStatus::NotReady,
+                    boot::PrepareOutcome::Failed(_) => boot::CallbackStatus::Failed,
                 },
             )
         }
@@ -400,7 +400,7 @@ mod tests {
         assert_eq!(started.get(), 1);
         assert_eq!(hint.get(), None);
 
-        // Valid TitleInfo + Ok prepare -> 0, hint stored.
+        // Valid TitleInfo + Ready prepare -> 0, hint stored.
         let valid = TitleInfo {
             struct_size: size_of::<TitleInfo>() as u32,
             version: 1,
@@ -417,7 +417,7 @@ mod tests {
                 |b| hint.set(Some(b)),
                 |b| {
                     assert_eq!(b, 0x7FF6_1234_0000);
-                    Ok(())
+                    boot::CallbackStatus::Ready
                 },
             )
         };
@@ -425,11 +425,32 @@ mod tests {
         assert_eq!(started.get(), 2);
         assert_eq!(hint.get(), Some(0x7FF6_1234_0000));
 
-        // Valid TitleInfo + Err prepare -> 2, hint still stored.
+        // Valid TitleInfo + transient NotReady prepare -> 1, hint still stored.
+        let hint_nr = Cell::new(None);
+        // SAFETY: `valid` is a live `TitleInfo` on the stack.
+        let rc = unsafe {
+            dispatch_title_mapped(
+                &valid,
+                |_| {},
+                || {},
+                |b| hint_nr.set(Some(b)),
+                |_| boot::CallbackStatus::NotReady,
+            )
+        };
+        assert_eq!(rc, 1);
+        assert_eq!(hint_nr.get(), Some(0x7FF6_1234_0000));
+
+        // Valid TitleInfo + Failed prepare -> 2, hint still stored.
         let hint2 = Cell::new(None);
         // SAFETY: `valid` is a live `TitleInfo` on the stack.
         let rc = unsafe {
-            dispatch_title_mapped(&valid, |_| {}, || {}, |b| hint2.set(Some(b)), |_| Err(()))
+            dispatch_title_mapped(
+                &valid,
+                |_| {},
+                || {},
+                |b| hint2.set(Some(b)),
+                |_| boot::CallbackStatus::Failed,
+            )
         };
         assert_eq!(rc, 2);
         assert_eq!(hint2.get(), Some(0x7FF6_1234_0000));

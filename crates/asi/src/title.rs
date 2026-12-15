@@ -31,9 +31,10 @@ pub const BUILD_NAME: &str = "1.0.2.1";
 pub const TITLE_SHA256: &str = "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993";
 /// `.text` `[start, end)` (VirtualAddress, VirtualSize 0x05F3F966).
 pub const TEXT: (usize, usize) = (0x0000_1000, 0x05F4_0966);
-/// `.rdata` `[start, end)` (read only; the vtables the settings reader
-/// compares against).
-pub const RDATA: (usize, usize) = (0x05F4_1000, 0x067E_1E00);
+/// `.rdata` `[start, end)` (VirtualAddress `0x05F4_1000`, VirtualSize
+/// `0x008A_0C0C`, read only; the vtables the settings reader and script
+/// thread kill guard compare against).
+pub const RDATA: (usize, usize) = (0x05F4_1000, 0x067E_1C0C);
 /// `.data` `[start, end)` (VirtualAddress 0x067E2000, VirtualSize 0x043EC398, RW).
 pub const DATA: (usize, usize) = (0x067E_2000, 0x0ABC_E398);
 
