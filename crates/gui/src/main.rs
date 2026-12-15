@@ -44,6 +44,11 @@ BenchFlightRunner report <series folder>... [--out <file>]
     Writes one offline report.html over the series folders (default: report.html
     in the current folder). Each folder is one side of the comparison.
 
+BenchFlightRunner resolve-track <track.toml> [--json]
+    Resolves a VIrage track (includes, overrides, passes) and prints its passes
+    and track_sha256 as JSON (schema virage.resolved_track v1). Exit code 2 when
+    the track is invalid; the message names the mistake.
+
 BenchFlightRunner check-ini <BenchFlight.ini>
     Prints every setting as BenchFlight reads the file (defaults filled in) and
     a warning for every line it does not accept. Exit code 1 with warnings.
@@ -126,6 +131,7 @@ enum Command {
     Verify(VerifyArgs),
     Report(ReportArgs),
     CheckIni(PathBuf),
+    ResolveTrack(PathBuf),
     CheckIdle(CheckIdleArgs),
     Help,
 }
@@ -183,6 +189,10 @@ fn parse_args(args: &[String]) -> Result<Command, UsageError> {
             }
             Ok(Command::Report(a))
         }
+        "resolve-track" => match rest {
+            [file] | [file, _] if rest.get(1).is_none_or(|f| f == "--json") => Ok(Command::ResolveTrack(PathBuf::from(file))),
+            _ => err("resolve-track needs exactly one track .toml (and optionally --json)"),
+        },
         "check-ini" => match rest {
             [file] => Ok(Command::CheckIni(PathBuf::from(file))),
             _ => err("check-ini needs exactly one BenchFlight.ini"),
@@ -655,6 +665,13 @@ fn run(args: &[String]) -> Result<bool, CliError> {
             Ok(warnings.is_empty())
         }
         Command::CheckIdle(a) => run_check_idle(&a),
+        Command::ResolveTrack(path) => {
+            let track = benchflight_model::track::resolve_track(&path).map_err(UsageError)?;
+            let text = serde_json::to_string_pretty(&track.to_json())
+                .map_err(|e| CliError::Runtime(format!("cannot encode the track: {e}")))?;
+            println!("{text}");
+            Ok(true)
+        }
         Command::Report(a) => {
             let (page, passed, total, problems) = build_report(&a, &now_utc())?;
             let out = a.out.clone().unwrap_or_else(|| PathBuf::from("report.html"));

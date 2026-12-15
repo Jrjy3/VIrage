@@ -16,6 +16,7 @@ benchflight-model = { path = "crates/model" }
 benchflight-sys = { path = "crates/sys" }
 serde_json = { version = "1.0.140", features = ["float_roundtrip"] }
 sha2 = "0.10.9"
+toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
 windows-sys = "0.59"
 
 [workspace.lints.rust]
