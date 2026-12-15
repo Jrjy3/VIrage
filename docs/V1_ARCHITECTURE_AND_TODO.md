@@ -118,7 +118,7 @@ checklist to ship **v1.0** (Discussion #33).
   `capture_start_qpc_ns` / `capture_end_qpc_ns` per pass and overall, aligns
   boundary conventions with `docs/collectors.md`, and preserves raw
   `metrics/<collector>.jsonl` files.
-- [ ] **E5 · Unified Python/wheel/zip packaging**:
+- [x] **E5 · Unified Python/wheel/zip packaging**:
   Integrate `BenchFlightRunner.exe` and the converged in-game DLL into
   `prepare_tools.py`, `package.py`, `pyproject.toml`, `release.yml`, and
   `tests/check_package.py` without breaking `uvx virage-bench`.

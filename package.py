@@ -52,6 +52,21 @@ def copy_licenses(output):
         shutil.copyfile(source, output / f"{name}.txt")
 
 
+def package_headless(work, version):
+    """The headless BenchFlight.asi for port developers, built and checked (privacy, PE
+    imports and exports) by tools/package.ps1 -Headless, as a zip of its own."""
+    subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass"]
+        + ["-File", ROOT / "tools/package.ps1", "-Headless"],
+        check=True,
+        cwd=ROOT,
+    )
+    [built] = (ROOT / "dist").glob("BenchFlight-*-headless")
+    folder = work / f"virage-v{version}-headless-win-x64"
+    shutil.move(built, folder)
+    return folder
+
+
 def package(output):
     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
         "version"
@@ -116,9 +131,10 @@ def package(output):
                 shutil.copyfile(ROOT / file, target)
         fill("SOURCE.txt", sources / "README.txt", VERSION=version)
 
+        headless = package_headless(work, version)
         archives = [
             Path(shutil.make_archive(output / folder.name, "zip", work, folder.name))
-            for folder in (app, sources)
+            for folder in (app, headless, sources)
         ]
         archives.append(Path(shutil.copy2(wheel, output)))
     (output / "SHA256SUMS").write_text(
