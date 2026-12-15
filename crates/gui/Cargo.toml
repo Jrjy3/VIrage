@@ -1,6 +1,6 @@
 [package]
 name = "benchflight-gui"
-description = "BenchFlight Runner: verifies BenchFlight results and builds the offline report.html over series folders (command line; the graphical runner is planned)"
+description = "BenchFlight Runner: companion GUI (egui) and CLI for verification, host idle checks, port profiles, non-destructive mod installation, and offline report.html"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,6 +18,7 @@ serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 benchflight-sys.workspace = true
+eframe = { version = "0.33.3", default-features = false, features = ["glow"] }
 
 [lints]
 workspace = true

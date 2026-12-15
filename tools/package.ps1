@@ -215,6 +215,16 @@ $expected = @('DllMain', 'InitializeASI', 'kelvaroq_on_title_mapped', 'victory_o
 if (Compare-Object ($mod.Exports | Sort-Object) ($expected | Sort-Object)) {
     throw "BenchFlight.asi exports $($mod.Exports -join ', '); expected exactly $($expected -join ', ')"
 }
+if (-not $SkipRunner) {
+    $runnerPe = Read-PeDirectories ([IO.File]::ReadAllBytes($binaries[1]))
+    Write-Host "BenchFlightRunner.exe imports: $($runnerPe.Imports -join ', ')"
+    $badRunnerCrt = $runnerPe.Imports | Where-Object {
+        $_ -match '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt-)'
+    }
+    if ($badRunnerCrt) {
+        throw "BenchFlightRunner.exe must not import dynamic CRT: $($badRunnerCrt -join ', ')"
+    }
+}
 
 # --- 5: the distribution folder ---------------------------------------------
 
@@ -230,6 +240,7 @@ Copy-Item (Join-Path $repo $iniSource) (Join-Path $mods 'BenchFlight.ini')
 Copy-Item (Join-Path $repo 'routes\*.flight') (Join-Path $mods 'routes')
 if (-not $SkipRunner) { Copy-Item $binaries[1] $dist }
 Copy-Item (Join-Path $repo 'LICENSE') $dist
+if (Test-Path (Join-Path $repo 'THIRD_PARTY_LICENSES.txt')) { Copy-Item (Join-Path $repo 'THIRD_PARTY_LICENSES.txt') $dist }
 if (Test-Path (Join-Path $repo 'README.md')) { Copy-Item (Join-Path $repo 'README.md') $dist }
 
 # GPL-3.0 section 6: the binaries name where their source code is. A build
