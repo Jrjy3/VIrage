@@ -13,6 +13,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from check_tools import imports
 from check_tools import main as check_tools
 
 FAKE_PORT = Path(__file__).resolve().with_name("fake_port.py")
@@ -69,11 +70,32 @@ def check_runner(work, virage, tools):
     subprocess.run([sys.executable, __file__, "--tools", tools], check=True)
 
 
+def check_headless(dist):
+    """The standalone headless DLL for port developers: complete, no UI imports, and an
+    INI its runner accepts."""
+    [archive] = dist.glob("virage-v*-headless-win-x64.zip")
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
+        with zipfile.ZipFile(archive) as content:
+            content.extractall(temporary)
+        folder = Path(temporary) / archive.stem
+        for line in (folder / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines():
+            expected, name = line.split(maxsplit=1)
+            assert digest(folder / name.lstrip("*")) == expected, f"{name}: bad checksum"
+        needed = {name.lower() for name in imports((folder / "mods/BenchFlight.asi").read_bytes())}
+        assert not needed & {"user32.dll", "gdi32.dll"}, f"headless DLL imports UI: {needed}"
+        ini = folder / "mods/BenchFlight.ini"
+        result = subprocess.run([folder / "BenchFlightRunner.exe", "check-ini", ini])
+        assert result.returncode == 0, "the headless INI has warnings"
+        assert list((folder / "mods/routes").glob("*.flight")), "no route in the headless zip"
+    print(f"{archive.name}: OK")
+
+
 def main(dist):
     for line in (dist / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
         expected, name = line.split("  ")
         assert digest(dist / name) == expected, f"{name} does not match SHA256SUMS"
-    [archive] = dist.glob("virage-v*-win-x64.zip")
+    [archive] = [p for p in dist.glob("virage-v*-win-x64.zip") if "headless" not in p.name]
+    check_headless(dist)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
         # A folder with a space and an accent, as players have.
         work = Path(temporary).resolve() / "Jeux vidéo"
@@ -100,7 +122,8 @@ def main(dist):
         check_runner(
             Path(temporary) / "wheel", environment / "Scripts/virage.exe", package / "tools"
         )
-        assert digest(package / "tools/virage.dll") == digest(app / "tools/virage.dll")
+        for tool in ("virage.dll", "BenchFlightRunner.exe"):
+            assert digest(package / "tools" / tool) == digest(app / "tools" / tool), tool
         assert (package / "licenses/windows-sys.txt").is_file()
     print(f"{archive.name}, {wheel.name}: OK")
 
