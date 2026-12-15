@@ -16,22 +16,26 @@
      and with either slash; any hit stops the script.
   4. The imports and exports of BenchFlight.asi are read from its PE headers:
      no C runtime DLL (static CRT), no graphics DLL and no pdh.dll (DXGI and
-     PDH are loaded at run time from System32 only, nothing is hooked),
-     exactly the exports DllMain and InitializeASI.
-  5. dist\BenchFlight-<version>\ gets mods\BenchFlight.asi, mods\BenchFlight.ini,
-     mods\routes\*.flight, the runner, LICENSE, README.md, SOURCE.txt (where
-     the source code of exactly these binaries is, GPL-3.0 section 6) and
-     SHA256SUMS.txt.
+     PDH are loaded at run time from System32 only, nothing is hooked); under
+     -Headless also no user32.dll or gdi32.dll; exactly the exports DllMain,
+     InitializeASI, kelvaroq_on_title_mapped and victory_on_title_mapped.
+  5. dist\BenchFlight-<version>[-headless]\ gets mods\BenchFlight.asi,
+     mods\BenchFlight.ini, mods\routes\*.flight, the runner (unless
+     -SkipRunner), LICENSE, README.md, SOURCE.txt (where the source code of
+     exactly these binaries is, GPL-3.0 section 6) and SHA256SUMS.txt.
 
   Nothing outside the repository is written. The game is not touched.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File tools\package.ps1
+  powershell -ExecutionPolicy Bypass -File tools\package.ps1 -Headless
 #>
 [CmdletBinding()]
 param(
     # Build and package the mod only.
-    [switch]$SkipRunner
+    [switch]$SkipRunner,
+    # Build the headless variant of BenchFlight.asi (--no-default-features, no Win32 UI imports).
+    [switch]$Headless
 )
 
 $ErrorActionPreference = 'Stop'
@@ -65,13 +69,22 @@ $flags = @(
 $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
 Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
 
-$targetDir = Join-Path $repo 'target\package'
-$packages = @('-p', 'benchflight-asi')
-if (-not $SkipRunner) { $packages += @('-p', 'benchflight-gui') }
-Write-Host "building release ($($packages -join ' ')) into $targetDir"
-& cargo build --release --locked --target-dir $targetDir @packages
-if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
-Remove-Item Env:CARGO_ENCODED_RUSTFLAGS
+$targetSubdir = if ($Headless) { 'target\package-headless' } else { 'target\package' }
+$targetDir = Join-Path $repo $targetSubdir
+try {
+    $asiArgs = @('-p', 'benchflight-asi')
+    if ($Headless) { $asiArgs += '--no-default-features' }
+    Write-Host "building release ($($asiArgs -join ' ')) into $targetDir"
+    & cargo build --release --locked --target-dir $targetDir @asiArgs
+    if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
+    if (-not $SkipRunner) {
+        Write-Host "building release (-p benchflight-gui) into $targetDir"
+        & cargo build --release --locked --target-dir $targetDir -p benchflight-gui
+        if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
+    }
+} finally {
+    Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
+}
 
 $release = Join-Path $targetDir 'release'
 $binaries = @(Join-Path $release 'benchflight.dll')
@@ -194,10 +207,11 @@ Write-Host "BenchFlight.asi imports: $($mod.Imports -join ', ')"
 Write-Host "BenchFlight.asi exports: $($mod.Exports -join ', ')"
 $forbidden = $mod.Imports | Where-Object {
     $_ -match '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt-)' -or
-    $_ -match '^(dxgi|d3d1[012]|d3d9|dcomp|gameinput|dbghelp|pdh)\.dll$'
+    $_ -match '^(dxgi|d3d1[012]|d3d9|dcomp|gameinput|dbghelp|pdh)\.dll$' -or
+    ($Headless -and $_ -match '^(user32|gdi32)\.dll$')
 }
 if ($forbidden) { throw "BenchFlight.asi must not import: $($forbidden -join ', ')" }
-$expected = @('DllMain', 'InitializeASI')
+$expected = @('DllMain', 'InitializeASI', 'kelvaroq_on_title_mapped', 'victory_on_title_mapped')
 if (Compare-Object ($mod.Exports | Sort-Object) ($expected | Sort-Object)) {
     throw "BenchFlight.asi exports $($mod.Exports -join ', '); expected exactly $($expected -join ', ')"
 }
@@ -205,7 +219,8 @@ if (Compare-Object ($mod.Exports | Sort-Object) ($expected | Sort-Object)) {
 # --- 5: the distribution folder ---------------------------------------------
 
 $version = Get-WorkspaceVersion
-$dist = Join-Path $repo "dist\BenchFlight-$version"
+$suffix = if ($Headless) { '-headless' } else { '' }
+$dist = Join-Path $repo "dist\BenchFlight-$version$suffix"
 if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
 $mods = Join-Path $dist 'mods'
 New-Item -ItemType Directory -Force (Join-Path $mods 'routes') | Out-Null
@@ -226,13 +241,14 @@ try {
 } catch {
     $commit = $null
 }
+$label = if ($Headless) { "BenchFlight $version (headless)" } else { "BenchFlight $version" }
 $source = @(
-    "BenchFlight $version",
+    $label,
     '',
     'These files are free software under the GNU General Public License,',
     'version 3 or (at your option) any later version; see LICENSE.',
     '',
-    'The complete source code is at https://github.com/fixafail/BenchFlight'
+    'The complete source code is at https://github.com/VIrage-bench/VIrage'
 )
 if ($commit -match '^[0-9a-f]{40}$') {
     if ($dirty) {

@@ -1,6 +1,6 @@
 # Credits
 
-VIrage is under the [MIT License](LICENSE). It builds on the work below.
+VIrage is under the [MIT License](LICENSE-VIRAGE). It builds on the work below.
 
 | Project | What VIrage takes from it | How |
 | --- | --- | --- |

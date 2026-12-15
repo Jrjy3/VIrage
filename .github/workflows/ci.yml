@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, dev]
+    branches: [main, dev, dev-v1]
   workflow_dispatch:
   # Lets a release run the same checks before it publishes.
   workflow_call:
@@ -16,8 +16,43 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
-    name: Lint and tests
+  rust-windows:
+    name: Rust workspace (Windows)
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustc --version
+      - run: rustup component add clippy
+      - run: cargo test --workspace --locked
+      - run: cargo test -p benchflight-asi --no-default-features --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy -p benchflight-asi --no-default-features --all-targets --locked -- -D warnings
+      - run: powershell -ExecutionPolicy Bypass -File tools\package.ps1
+      - run: powershell -ExecutionPolicy Bypass -File tools\package.ps1 -Headless
+      - name: Verify packaged BenchFlight.ini
+        run: |
+          $pkg = Get-ChildItem -Directory dist\BenchFlight-* | Where-Object { $_.Name -notlike '*-headless' } | Select-Object -First 1
+          if (-not $pkg) { throw 'default BenchFlight package folder not found in dist\' }
+          & (Join-Path $pkg.FullName 'BenchFlightRunner.exe') check-ini (Join-Path $pkg.FullName 'mods\BenchFlight.ini')
+
+  rust-headless-linux:
+    name: Rust headless crates (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustc --version
+      - run: rustup component add clippy
+      - run: cargo test -p benchflight-model -p benchflight-gui --locked
+      - run: cargo clippy -p benchflight-model -p benchflight-gui --all-targets --locked -- -D warnings
+
+  python-test:
+    name: Python lint and tests
     runs-on: windows-2022
     timeout-minutes: 10
     steps:

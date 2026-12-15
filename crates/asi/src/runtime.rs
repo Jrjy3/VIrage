@@ -307,7 +307,7 @@ mod tests {
 
         let route = SHIPPED_ROUTES.iter().find(|(n, _)| *n == "city_60s_camera.flight").unwrap().1;
         let mut p = plan(route);
-        p.env = EnvTarget { time: None, weather: None, disable_dof: false };
+        p.env = EnvTarget::default();
         let started = rt.with_engine(|e| e.start(p)).unwrap();
         assert_eq!(started.run_id, 1);
         // The status copy is refreshed under the engine lock.
@@ -374,7 +374,7 @@ mod tests {
         // result, the hook returns at once from then on, the script hook
         // still restores, and the worker refuses further runs.
         let mut p = plan(route);
-        p.env = EnvTarget { time: None, weather: None, disable_dof: false };
+        p.env = EnvTarget::default();
         assert_eq!(rt.with_engine(|e| e.start(p)).unwrap().run_id, 2);
         for _ in 0..30 {
             tick(&mut frames);

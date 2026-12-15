@@ -2,7 +2,7 @@
 <p align="center"><img src="assets/brand/virage-wordmark.png" alt="VIrage" width="520"></p>
 <p align="center"><strong>Unified, reproducible in-game benchmark merging <a href="docs/VIRAGE.md">VIrage</a> and <a href="#benchflight">BenchFlight</a>.</strong></p>
 
-> **Branch status (dev-v1):** This branch consolidates the Git histories and codebases of **VIrage** (0.7.0, Python orchestrator, direct boot, multi-zone 6-DOF tracks, CI/CD) and **BenchFlight** (pure-Rust per-frame engine, W^X/SEH hooks, ETW frame-generation check, 117-field RAGE-9 settings reader, native privacy-preserving PDH monitor, offline verifier, Win32 overlay, and eport.html).
+> **Branch status (`dev-v1`):** This branch consolidates the Git histories and codebases of **VIrage** (`v0.7.0`, Python orchestrator, direct boot, multi-zone 6-DOF tracks, CI/CD) and **BenchFlight** (pure-Rust per-frame engine, W^X/SEH hooks, ETW frame-generation check, 117-field RAGE-9 settings reader, native privacy-preserving PDH monitor, offline verifier, Win32 overlay, and `report.html`).
 >
 > - **VIrage CLI & Track Documentation:** [docs/VIRAGE.md](docs/VIRAGE.md) · [docs/usage.md](docs/usage.md) · [docs/scenarios.md](docs/scenarios.md) · [docs/collectors.md](docs/collectors.md)
 > - **v1.0 Architecture & Integration Plan:** [docs/V1_ARCHITECTURE_AND_TODO.md](docs/V1_ARCHITECTURE_AND_TODO.md) · [GitHub Discussion #33](https://github.com/VIrage-bench/VIrage/discussions/33)

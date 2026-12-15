@@ -38,7 +38,7 @@ def find_root():
 
 ROOT = find_root()
 # Releases come with the tools; in a checkout prepare_tools.py builds them.
-DEFAULT_TOOLS = ROOT / "tools" if (ROOT / "tools").is_dir() else Path("local/tools")
+DEFAULT_TOOLS = ROOT / "tools" if (ROOT / "tools/virage.dll").is_file() else Path("local/tools")
 # Settings the runner gives the port, as VICTORY_<NAME> and KELVAROQ_<NAME>.
 # What --title-settings copies into the run's data folder: the game's settings, and the
 # profile's settings kept with the player's data (language, display...). No game save.

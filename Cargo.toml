@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/model", "crates/asi", "crates/gui", "crates/virage"]
-default-members = ["crates/model", "crates/asi", "crates/gui", "crates/virage"]
+members = ["crates/model", "crates/sys", "crates/asi", "crates/gui", "crates/virage"]
+default-members = ["crates/model", "crates/sys", "crates/asi", "crates/gui", "crates/virage"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 benchflight-model = { path = "crates/model" }
+benchflight-sys = { path = "crates/sys" }
 serde_json = { version = "1.0.140", features = ["float_roundtrip"] }
 sha2 = "0.10.9"
 windows-sys = "0.59"

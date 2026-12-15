@@ -7,7 +7,7 @@
 //! `InitializeASI` get the same single start.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::{BOOL, CloseHandle, HINSTANCE, TRUE};
 use windows_sys::Win32::System::LibraryLoader::{
@@ -20,6 +20,7 @@ use windows_sys::Win32::System::Threading::CreateThread;
 pub mod log;
 
 pub mod background;
+pub mod boot;
 pub mod mem;
 pub mod title;
 
@@ -28,6 +29,7 @@ pub mod envlock;
 pub mod game;
 pub mod hook;
 pub mod image;
+#[cfg(feature = "interactive")]
 pub mod overlay;
 pub mod player;
 pub mod presents;
@@ -43,10 +45,70 @@ pub mod worker;
 static STARTED: AtomicBool = AtomicBool::new(false);
 /// The module is pinned (it stays mapped until the process exits).
 static PINNED: AtomicBool = AtomicBool::new(false);
+/// Image base reported by `victory_on_title_mapped` / `kelvaroq_on_title_mapped`
+/// (`0` = none received).
+static PORT_BASE_HINT: AtomicUsize = AtomicUsize::new(0);
 
-/// Whether `DllMain` pinned the module: hooks are only installed if so.
+/// Whether `DllMain` (or another entry point) pinned the module: hooks are
+/// only installed if so.
 pub fn module_pinned() -> bool {
     PINNED.load(Ordering::SeqCst)
+}
+
+/// Image base passed by the port's `*_on_title_mapped` callback, if any.
+pub fn port_base_hint() -> Option<usize> {
+    match PORT_BASE_HINT.load(Ordering::Acquire) {
+        0 => None,
+        base => Some(base),
+    }
+}
+
+/// Title mapping descriptor passed by ports calling
+/// [`victory_on_title_mapped`] or [`kelvaroq_on_title_mapped`].
+///
+/// BenchFlight never dereferences, reads or logs `exe_path` (privacy by
+/// construction).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct TitleInfo {
+    pub struct_size: u32,
+    pub version: u32,
+    pub image_base: *mut c_void,
+    pub image_size: u64,
+    pub exe_path: *const u16,
+}
+
+const _: () = assert!(size_of::<TitleInfo>() == 32);
+
+/// Appends `how` to `virage-loaded.txt` inside `raw_dir` only when `raw_dir`
+/// is a valid local absolute path to an existing directory. Never logs paths.
+fn mark_runner_loaded_in(raw_dir: &str, how: &str) -> bool {
+    let Some(dir) = benchflight_model::config::local_absolute_dir(raw_dir) else {
+        return false;
+    };
+    if !dir.is_dir() {
+        return false;
+    }
+    use std::io::Write as _;
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("virage-loaded.txt"))
+    else {
+        return false;
+    };
+    file.write_all(how.as_bytes()).is_ok()
+}
+
+/// Signals an external runner (`BENCHMARK_RUN_DIR`) that BenchFlight loaded
+/// and how it entered. Never called under the loader lock (`DllMain`); never
+/// logs the directory path.
+pub(crate) fn mark_runner_loaded(how: &str) {
+    if let Ok(raw) = std::env::var("BENCHMARK_RUN_DIR")
+        && !raw.is_empty()
+    {
+        let _ = mark_runner_loaded_in(&raw, how);
+    }
 }
 
 unsafe extern "system" fn worker_entry(_param: *mut c_void) -> u32 {
@@ -141,6 +203,104 @@ pub extern "C" fn InitializeASI() {
     start_worker();
 }
 
+/// Validates a port-supplied [`TitleInfo`] and returns its non-zero image
+/// base. Never inspects `exe_path`.
+fn validate_title_info(info: &TitleInfo) -> Option<usize> {
+    if (info.struct_size as usize) < size_of::<TitleInfo>() {
+        return None;
+    }
+    if info.image_base.is_null() {
+        return None;
+    }
+    if info.image_size < u64::from(title::PE_SIZE_OF_IMAGE) {
+        return None;
+    }
+    let base = info.image_base as usize;
+    base.checked_add(title::PE_SIZE_OF_IMAGE as usize)?;
+    Some(base)
+}
+
+/// Testable core of [`on_title_mapped`].
+///
+/// # Safety
+/// `title` must be null or point to a readable [`TitleInfo`] for the duration
+/// of this call.
+unsafe fn dispatch_title_mapped(
+    title: *const TitleInfo,
+    mark: impl FnOnce(&str),
+    ensure_started: impl FnOnce(),
+    record_hint: impl FnOnce(usize),
+    prepare: impl FnOnce(usize) -> Result<(), ()>,
+) -> i32 {
+    mark("mapped-title call\n");
+    ensure_started();
+    // SAFETY: caller passes a valid `TitleInfo` pointer or null.
+    let Some(info) = (unsafe { title.as_ref() }) else {
+        return 1;
+    };
+    let Some(base) = validate_title_info(info) else {
+        return 1;
+    };
+    record_hint(base);
+    match prepare(base) {
+        Ok(()) => 0,
+        Err(()) => 2,
+    }
+}
+
+/// Shared body of [`victory_on_title_mapped`] and [`kelvaroq_on_title_mapped`].
+///
+/// # Safety
+/// `title` must be null or point to a valid [`TitleInfo`] for the duration of
+/// this call.
+unsafe fn on_title_mapped(title: *const TitleInfo) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: forwarded from the port caller under this function's contract.
+        unsafe {
+            dispatch_title_mapped(
+                title,
+                mark_runner_loaded,
+                || {
+                    record_pin(&PINNED, pin_module());
+                    start_worker();
+                },
+                |base| PORT_BASE_HINT.store(base, Ordering::Release),
+                |base| {
+                    boot::claim_and_prepare(base, boot::BootTiming::PortMappedCallback)
+                        .as_ref()
+                        .map(|_| ())
+                        .map_err(|_| ())
+                },
+            )
+        }
+    }))
+    .unwrap_or(2)
+}
+
+/// Entry point called by ports (Victory convention) once the title image is
+/// mapped, before title code executes.
+///
+/// # Safety
+/// `title` must be null or point to a valid [`TitleInfo`] for the duration of
+/// this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn victory_on_title_mapped(title: *const TitleInfo) -> i32 {
+    // SAFETY: forwarded from the port caller under this function's contract.
+    unsafe { on_title_mapped(title) }
+}
+
+/// Entry point called by ports (Kelvaroq convention) once the title image is
+/// mapped, before title code executes.
+///
+/// # Safety
+/// `title` must be null or point to a valid [`TitleInfo`] for the duration of
+/// this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kelvaroq_on_title_mapped(title: *const TitleInfo) -> i32 {
+    // SAFETY: forwarded from the port caller under this function's contract.
+    unsafe { on_title_mapped(title) }
+}
+
 /// Records a pin: once either entry point pinned the module it stays
 /// recorded (a later refusal does not unpin it).
 fn record_pin(flag: &AtomicBool, pinned: bool) {
@@ -182,5 +342,109 @@ mod tests {
         // The real call pins the module holding this code (here the test
         // executable, which stays loaded anyway).
         assert!(pin_module());
+    }
+
+    #[test]
+    fn title_info_validation_rejects_bad_inputs_and_never_reads_exe_path() {
+        let good = TitleInfo {
+            struct_size: size_of::<TitleInfo>() as u32,
+            version: 1,
+            image_base: title::PREFERRED_BASE as *mut c_void,
+            image_size: u64::from(title::PE_SIZE_OF_IMAGE),
+            // Bogus non-null pointer: must never be dereferenced.
+            exe_path: 0x1 as *const u16,
+        };
+        assert_eq!(validate_title_info(&good), Some(title::PREFERRED_BASE));
+
+        let small_struct = TitleInfo { struct_size: 16, ..good };
+        assert_eq!(validate_title_info(&small_struct), None);
+
+        let null_base = TitleInfo { image_base: std::ptr::null_mut(), ..good };
+        assert_eq!(validate_title_info(&null_base), None);
+
+        let tiny_image = TitleInfo { image_size: u64::from(title::PE_SIZE_OF_IMAGE) - 1, ..good };
+        assert_eq!(validate_title_info(&tiny_image), None);
+
+        let overflow_base = TitleInfo { image_base: (usize::MAX - 0x1000) as *mut c_void, ..good };
+        assert_eq!(validate_title_info(&overflow_base), None);
+    }
+
+    #[test]
+    fn mapped_title_dispatch_returns_zero_one_or_two_and_records_hint() {
+        let marked = std::cell::RefCell::new(String::new());
+        let started = Cell::new(0u32);
+        let hint = Cell::new(None);
+        // Null pointer -> 1, still marks loaded and starts worker, does not prepare.
+        // SAFETY: null pointer is explicitly handled by `dispatch_title_mapped`.
+        let rc = unsafe {
+            dispatch_title_mapped(
+                std::ptr::null(),
+                |s| marked.borrow_mut().push_str(s),
+                || started.set(started.get() + 1),
+                |b| hint.set(Some(b)),
+                |_| panic!("prepare must not run on null TitleInfo"),
+            )
+        };
+        assert_eq!(rc, 1);
+        assert_eq!(marked.borrow().as_str(), "mapped-title call\n");
+        assert_eq!(started.get(), 1);
+        assert_eq!(hint.get(), None);
+
+        // Valid TitleInfo + Ok prepare -> 0, hint stored.
+        let valid = TitleInfo {
+            struct_size: size_of::<TitleInfo>() as u32,
+            version: 1,
+            image_base: 0x7FF6_1234_0000 as *mut c_void,
+            image_size: u64::from(title::PE_SIZE_OF_IMAGE),
+            exe_path: std::ptr::null(),
+        };
+        // SAFETY: `valid` is a live `TitleInfo` on the stack.
+        let rc = unsafe {
+            dispatch_title_mapped(
+                &valid,
+                |_| {},
+                || started.set(started.get() + 1),
+                |b| hint.set(Some(b)),
+                |b| {
+                    assert_eq!(b, 0x7FF6_1234_0000);
+                    Ok(())
+                },
+            )
+        };
+        assert_eq!(rc, 0);
+        assert_eq!(started.get(), 2);
+        assert_eq!(hint.get(), Some(0x7FF6_1234_0000));
+
+        // Valid TitleInfo + Err prepare -> 2, hint still stored.
+        let hint2 = Cell::new(None);
+        // SAFETY: `valid` is a live `TitleInfo` on the stack.
+        let rc = unsafe {
+            dispatch_title_mapped(&valid, |_| {}, || {}, |b| hint2.set(Some(b)), |_| Err(()))
+        };
+        assert_eq!(rc, 2);
+        assert_eq!(hint2.get(), Some(0x7FF6_1234_0000));
+    }
+
+    #[test]
+    fn runner_loaded_marker_validates_dir_and_appends_only_inside_existing_local_dir() {
+        let dir = std::env::temp_dir().join(format!("bf-marker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir_str = dir.to_string_lossy().into_owned();
+        // Nonexistent directory is refused (never created).
+        assert!(!mark_runner_loaded_in(&dir_str, "load-time thread\n"));
+        assert!(!dir.exists());
+
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(mark_runner_loaded_in(&dir_str, "mapped-title call\n"));
+        assert!(mark_runner_loaded_in(&dir_str, "load-time thread\n"));
+        let contents = std::fs::read_to_string(dir.join("virage-loaded.txt")).unwrap();
+        assert_eq!(contents, "mapped-title call\nload-time thread\n");
+
+        // Relative, traversal and UNC paths are refused.
+        assert!(!mark_runner_loaded_in("relative\\dir", "x\n"));
+        assert!(!mark_runner_loaded_in(r"C:\foo\..\bar", "x\n"));
+        assert!(!mark_runner_loaded_in(r"\\server\share\run", "x\n"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

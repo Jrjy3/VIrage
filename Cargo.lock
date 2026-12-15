@@ -7,6 +7,7 @@ name = "benchflight-asi"
 version = "0.1.0"
 dependencies = [
  "benchflight-model",
+ "benchflight-sys",
  "serde_json",
  "sha2",
  "windows-sys 0.59.0",
@@ -17,6 +18,7 @@ name = "benchflight-gui"
 version = "0.1.0"
 dependencies = [
  "benchflight-model",
+ "benchflight-sys",
  "serde_json",
 ]
 
@@ -26,6 +28,14 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "benchflight-sys"
+version = "0.1.0"
+dependencies = [
+ "benchflight-model",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

@@ -94,7 +94,8 @@ pub struct BuildInfo {
     pub title_build: String,
     pub verified: bool,
     pub image_base: u64,
-    /// `preferred`, `module_handle`, `allocation_scan` or `anchor_scan`.
+    /// `port_callback`, `preferred`, `module_handle`, `allocation_scan` or
+    /// `anchor_scan`.
     pub base_source: String,
     pub pe_timestamp: Option<u32>,
     /// Hook or call site -> status (`ok`, `collision: ...`, `mismatch`).
@@ -287,6 +288,36 @@ pub struct Integrity {
     pub csv_sha256: String,
 }
 
+/// Converts a `QueryPerformanceCounter` tick count at `hz` ticks/s to
+/// nanoseconds using 128-bit integer arithmetic (no `f64` 53-bit truncation).
+/// Returns `None` if `hz == 0` or the result overflows `u64`.
+pub fn qpc_to_ns(ticks: u64, hz: u64) -> Option<u64> {
+    if hz == 0 {
+        return None;
+    }
+    u64::try_from(u128::from(ticks) * 1_000_000_000 / u128::from(hz)).ok()
+}
+
+/// Monotonic `QueryPerformanceCounter` window of the measured run, used to
+/// align external collectors to the half-open interval
+/// `[capture_start_qpc_ns, capture_end_qpc_ns)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QpcWindow {
+    pub qpc_hz: u64,
+    pub start_ticks: u64,
+    pub end_ticks: u64,
+}
+
+impl QpcWindow {
+    pub fn start_ns(self) -> Option<u64> {
+        qpc_to_ns(self.start_ticks, self.qpc_hz)
+    }
+
+    pub fn end_ns(self) -> Option<u64> {
+        qpc_to_ns(self.end_ticks, self.qpc_hz)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunReport {
     /// 1-based measured run number; 0 for the prewarm run.
@@ -328,6 +359,9 @@ pub struct RunReport {
     /// UTC wall time of the measurement's time origin (`elapsed_ms` = 0),
     /// with milliseconds; `None` if the run never reached its measurement.
     pub measurement_start_utc: Option<String>,
+    /// Monotonic QPC window of the measured frames for collector alignment;
+    /// `None` if not recorded or the run never reached its measurement.
+    pub qpc_window: Option<QpcWindow>,
     /// The live status overlay during this run; `None` if not recorded.
     pub overlay: Option<OverlayRecord>,
     /// The title's story introduction when the run started; `None` if not
@@ -474,7 +508,7 @@ pub fn report_sha256(doc: &Value) -> String {
     sha256_hex(canonical_report(doc).as_bytes())
 }
 
-pub(crate) fn round(v: f64, digits: i32) -> f64 {
+pub fn round(v: f64, digits: i32) -> f64 {
     let f = 10f64.powi(digits);
     (v * f).round() / f
 }
@@ -560,6 +594,7 @@ pub fn definitions_json() -> Value {
         "flown_m": "Metres of the route covered by the measurement: speed_kmh / 3.6 x min(route_time_s, duration_s), at most length_m, rounded to 0.1 m.",
         "first_flight_in_process": "True when no run was flown in this game process before this one: the title's shader, pipeline and streaming caches started cold (a prewarm run, warmup_runs = 1, avoids it).",
         "measurement_start_utc": "UTC wall time of the measurement's time origin (elapsed_ms = 0) with milliseconds, from a QueryPerformanceCounter / system time pair taken right after the run.",
+        "capture_qpc_window": "Monotonic QueryPerformanceCounter measurement window under run.* (qpc_hz, capture_start_qpc_ticks, capture_end_qpc_ticks, capture_start_qpc_ns, capture_end_qpc_ns): external collectors align samples to the half-open interval [capture_start_qpc_ns, capture_end_qpc_ns). Nanoseconds are derived from ticks and qpc_hz in 128-bit integer arithmetic. null when not recorded.",
         "restore_error_m": "Player flights: the distance between the player's position before the run and right after the restore put it back, read in the same script tick as the placement (it shows that the title took the position, not later physics). Camera flights: how far the untouched player moved during the run.",
         "overlay": "The live status overlay: a window of its own above the game (click-through, never focused), not drawn into the game's frames. mode = the mode in effect (on: shown whenever the game is the foreground window; between_runs: hidden while a run measures and 2 s before; off: no window). shown_while_measuring = the overlay was on screen at one of its updates (4 a second) while this run measured. null = not recorded.",
         "story_intro": "Whether the title's story introduction (the start-up script story000 and the script beside it) was running when this run started, read from the title's script list on the run's first script tick, before anything was moved: not_running; running = the title renders a much lighter scene while it runs, so this run is not comparable with runs without it; unknown = the script list could not be read. null = not checked (the run ended before its first script tick).",
@@ -649,6 +684,11 @@ impl RunReport {
                 "series_id": self.series_id,
                 "started_utc": self.started_utc,
                 "measurement_start_utc": self.measurement_start_utc,
+                "qpc_hz": self.qpc_window.map(|w| w.qpc_hz),
+                "capture_start_qpc_ticks": self.qpc_window.map(|w| w.start_ticks),
+                "capture_end_qpc_ticks": self.qpc_window.map(|w| w.end_ticks),
+                "capture_start_qpc_ns": self.qpc_window.and_then(QpcWindow::start_ns),
+                "capture_end_qpc_ns": self.qpc_window.and_then(QpcWindow::end_ns),
                 "label": self.label,
             },
             "route": self.route.to_json(),
@@ -1275,6 +1315,42 @@ pub fn validate_run(doc: &Value) -> Result<(), Vec<String>> {
         Some(Value::Null) => {}
         Some(Value::String(t)) if is_utc_ms(t) => {}
         _ => errs.push("`/run/measurement_start_utc` must be null or UTC with milliseconds (2026-12-13T14:33:25.123Z)".into()),
+    }
+    let qpc_fields = [
+        doc.pointer("/run/qpc_hz"),
+        doc.pointer("/run/capture_start_qpc_ticks"),
+        doc.pointer("/run/capture_end_qpc_ticks"),
+        doc.pointer("/run/capture_start_qpc_ns"),
+        doc.pointer("/run/capture_end_qpc_ns"),
+    ];
+    if qpc_fields.iter().any(|f| f.is_some_and(|v| !v.is_null())) {
+        match (
+            qpc_fields[0].and_then(Value::as_u64),
+            qpc_fields[1].and_then(Value::as_u64),
+            qpc_fields[2].and_then(Value::as_u64),
+            qpc_fields[3].and_then(Value::as_u64),
+            qpc_fields[4].and_then(Value::as_u64),
+        ) {
+            (Some(hz), Some(start_ticks), Some(end_ticks), Some(start_ns), Some(end_ns)) => {
+                if hz == 0 {
+                    errs.push("`/run/qpc_hz` must be > 0".into());
+                }
+                if start_ticks > end_ticks {
+                    errs.push("`/run/capture_start_qpc_ticks` must be <= `/run/capture_end_qpc_ticks`".into());
+                }
+                if hz > 0 {
+                    if qpc_to_ns(start_ticks, hz) != Some(start_ns) {
+                        errs.push("`/run/capture_start_qpc_ns` does not match qpc_to_ns(capture_start_qpc_ticks, qpc_hz)".into());
+                    }
+                    if qpc_to_ns(end_ticks, hz) != Some(end_ns) {
+                        errs.push("`/run/capture_end_qpc_ns` does not match qpc_to_ns(capture_end_qpc_ticks, qpc_hz)".into());
+                    }
+                }
+            }
+            _ => errs.push(
+                "when any `/run/*qpc*` field is non-null, all five (`qpc_hz`, `capture_start_qpc_ticks`, `capture_end_qpc_ticks`, `capture_start_qpc_ns`, `capture_end_qpc_ns`) must be non-null unsigned integers".into(),
+            ),
+        }
     }
     // Absent or null in documents written before the overlay was recorded.
     match doc.get("overlay") {
@@ -1940,5 +2016,98 @@ pub(crate) mod tests {
             "20261213-101500Z_city_60s_ab_01_"
         );
         assert_eq!(series_id_of_folder(std::path::Path::new(r"D:\")), "unknown");
+    }
+
+    #[test]
+    fn qpc_to_ns_preserves_full_u64_precision_and_handles_edge_cases() {
+        assert_eq!(qpc_to_ns(0, 10_000_000), Some(0));
+        assert_eq!(qpc_to_ns(10_000_000, 10_000_000), Some(1_000_000_000));
+        assert_eq!(qpc_to_ns(123, 0), None);
+        assert_eq!(qpc_to_ns(u64::MAX, 1), None);
+        // Above 2^53 ns (9_007_199_254_740_992): f64 cannot represent odd integers,
+        // while 128-bit integer conversion stays exact to the single nanosecond.
+        let over_f64_exact: u64 = (1u64 << 53) + 1;
+        assert_eq!(qpc_to_ns(over_f64_exact, 1_000_000_000), Some(over_f64_exact));
+        let acpi_hz: u64 = 3_579_545;
+        let ticks = acpi_hz * 10_000_000 + 1;
+        let expected_ns: u64 = 10_000_000_000_000_279;
+        assert!(expected_ns > (1u64 << 53));
+        assert_ne!((expected_ns as f64) as u64, expected_ns);
+        assert_eq!(qpc_to_ns(ticks, acpi_hz), Some(expected_ns));
+    }
+
+    #[test]
+    fn qpc_window_serialization_validation_and_hashing() {
+        let c = Config::default();
+        // Default report: all five QPC fields are null and valid.
+        let plain = sample_report(1, 60.0, true).to_json(&c);
+        validate_run(&plain).unwrap();
+        for k in [
+            "qpc_hz",
+            "capture_start_qpc_ticks",
+            "capture_end_qpc_ticks",
+            "capture_start_qpc_ns",
+            "capture_end_qpc_ns",
+        ] {
+            assert_eq!(plain["run"][k], Value::Null, "{k}");
+        }
+        assert!(
+            definitions_json()["capture_qpc_window"]
+                .as_str()
+                .unwrap()
+                .contains("[capture_start_qpc_ns, capture_end_qpc_ns)")
+        );
+
+        // Older document without any /run/*qpc* keys still validates.
+        let mut older = plain.clone();
+        for k in [
+            "qpc_hz",
+            "capture_start_qpc_ticks",
+            "capture_end_qpc_ticks",
+            "capture_start_qpc_ns",
+            "capture_end_qpc_ns",
+        ] {
+            older["run"].as_object_mut().unwrap().remove(k);
+        }
+        validate_run(&older).unwrap();
+
+        // Populated QPC window above 2^53 ns round-trips exactly and is hashed.
+        let win = QpcWindow {
+            qpc_hz: 3_579_545,
+            start_ticks: 3_579_545 * 10_000_000 + 1,
+            end_ticks: 3_579_545 * 10_000_060 + 1,
+        };
+        assert_eq!(win.start_ns(), Some(10_000_000_000_000_279));
+        assert_eq!(win.end_ns(), Some(10_000_060_000_000_279));
+        let mut rep = sample_report(1, 60.0, true);
+        rep.qpc_window = Some(win);
+        let doc = rep.to_json(&c);
+        validate_run(&doc).unwrap();
+        let back: Value = serde_json::from_str(&serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+        validate_run(&back).unwrap();
+        assert_eq!(back["run"]["qpc_hz"].as_u64(), Some(win.qpc_hz));
+        assert_eq!(back["run"]["capture_start_qpc_ticks"].as_u64(), Some(win.start_ticks));
+        assert_eq!(back["run"]["capture_end_qpc_ticks"].as_u64(), Some(win.end_ticks));
+        assert_eq!(back["run"]["capture_start_qpc_ns"].as_u64(), Some(10_000_000_000_000_279));
+        assert_eq!(back["run"]["capture_end_qpc_ns"].as_u64(), Some(10_000_060_000_000_279));
+
+        let orig_hash = back["integrity"]["report_sha256"].as_str().unwrap().to_owned();
+        assert_eq!(report_sha256(&back), orig_hash);
+
+        // Tampering any of the five fields breaks the report hash and fails validation.
+        for (ptr, bad) in [
+            ("/run/capture_end_qpc_ns", Value::Null),
+            ("/run/qpc_hz", json!(0)),
+            ("/run/qpc_hz", json!(3579545.5)),
+            ("/run/capture_start_qpc_ticks", json!(-1)),
+            ("/run/capture_start_qpc_ticks", json!(win.end_ticks + 1)),
+            ("/run/capture_start_qpc_ns", json!(10_000_000_000_000_280u64)),
+            ("/run/capture_end_qpc_ns", json!(10_000_060_000_000_278u64)),
+        ] {
+            let mut tampered = back.clone();
+            *tampered.pointer_mut(ptr).unwrap() = bad;
+            assert_ne!(report_sha256(&tampered), orig_hash, "{ptr}");
+            assert!(validate_run(&tampered).is_err(), "{ptr} should fail validate_run");
+        }
     }
 }

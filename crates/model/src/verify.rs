@@ -502,6 +502,7 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
             problems.join("; ")
         },
     );
+    check_qpc_window(&mut v, &doc, &frames);
 
     // Statistics recomputed from the CSV.
     let dts: Vec<f64> = frames.iter().map(|f| f.dt_ms).collect();
@@ -832,6 +833,55 @@ fn check_config_rules(v: &mut Verification, doc: &Value, st: &report::StreamingI
         } else {
             bad.join("; ")
         },
+    );
+}
+
+/// When the document records a QPC measurement window under `run.*` and the
+/// CSV has measured frames, verify exact `qpc_to_ns` conversion and agreement
+/// with the CSV's final `elapsed_ms`.
+fn check_qpc_window(v: &mut Verification, doc: &Value, frames: &[FrameSample]) {
+    if frames.is_empty() || !doc.pointer("/run/qpc_hz").is_some_and(|x| !x.is_null()) {
+        return;
+    }
+    let Some(last) = frames.last() else {
+        return;
+    };
+    let (Some(hz), Some(start), Some(end), Some(start_ns), Some(end_ns)) = (
+        doc.pointer("/run/qpc_hz").and_then(Value::as_u64),
+        doc.pointer("/run/capture_start_qpc_ticks").and_then(Value::as_u64),
+        doc.pointer("/run/capture_end_qpc_ticks").and_then(Value::as_u64),
+        doc.pointer("/run/capture_start_qpc_ns").and_then(Value::as_u64),
+        doc.pointer("/run/capture_end_qpc_ns").and_then(Value::as_u64),
+    ) else {
+        v.add("qpc_window", false, "incomplete or non-integer QPC window fields under run");
+        return;
+    };
+    if hz == 0 || start > end {
+        v.add(
+            "qpc_window",
+            false,
+            format!("invalid QPC window (qpc_hz={hz}, start_ticks={start}, end_ticks={end})"),
+        );
+        return;
+    }
+    if report::qpc_to_ns(start, hz) != Some(start_ns) || report::qpc_to_ns(end, hz) != Some(end_ns) {
+        v.add(
+            "qpc_window",
+            false,
+            "capture_start_qpc_ns or capture_end_qpc_ns differs from qpc_to_ns(ticks, qpc_hz)",
+        );
+        return;
+    }
+    let span_ms = (end - start) as f64 * 1000.0 / hz as f64;
+    let elapsed_ms = last.elapsed_ms;
+    let diff_ms = (span_ms - elapsed_ms).abs();
+    let tol_ms = 0.1 + 1e-5 * elapsed_ms;
+    v.add(
+        "qpc_window",
+        diff_ms <= tol_ms,
+        format!(
+            "QPC span {span_ms:.3} ms vs CSV elapsed_ms {elapsed_ms:.3} ms (diff {diff_ms:.4} ms, tolerance {tol_ms:.4} ms)"
+        ),
     );
 }
 
@@ -1733,5 +1783,104 @@ pub(crate) mod tests {
         doc["system"]["host_exe"] = serde_json::json!(r"C:\Users\Alice\Games\GTA6.exe");
         doc["integrity"]["report_sha256"] = serde_json::json!(report::report_sha256(&doc));
         fails(&doc.to_string(), &csv, Some(route.as_bytes()), "privacy");
+    }
+
+    #[test]
+    fn qpc_window_check_passes_for_honest_run_and_catches_tampering() {
+        let (json, csv, route) = honest_run(0);
+        let base: Value = serde_json::from_str(&json).unwrap();
+        let frames = parse_csv(std::str::from_utf8(&csv).unwrap()).unwrap();
+        let last_elapsed_ms = frames.last().unwrap().elapsed_ms;
+
+        // Without a QPC window (all null), no `qpc_window` check is emitted.
+        let v_none = verify_run(&RunInputs {
+            json: &json,
+            csv: Some(&csv),
+            route: Some(route.as_bytes()),
+            ..Default::default()
+        });
+        assert!(v_none.passed(), "{}", v_none.to_text());
+        assert!(v_none.checks.iter().all(|c| c.name != "qpc_window"));
+
+        // Older document without `/run/*qpc*` or `definitions.capture_qpc_window` still passes.
+        let mut older = base.clone();
+        for k in [
+            "qpc_hz",
+            "capture_start_qpc_ticks",
+            "capture_end_qpc_ticks",
+            "capture_start_qpc_ns",
+            "capture_end_qpc_ns",
+        ] {
+            older["run"].as_object_mut().unwrap().remove(k);
+        }
+        older["definitions"].as_object_mut().unwrap().remove("capture_qpc_window");
+        older["integrity"]["report_sha256"] = json!(report::report_sha256(&older));
+        let v_older = verify_run(&RunInputs {
+            json: &older.to_string(),
+            csv: Some(&csv),
+            route: Some(route.as_bytes()),
+            ..Default::default()
+        });
+        assert!(v_older.passed(), "{}", v_older.to_text());
+
+        // Populate a consistent QPC window above 2^53 ns.
+        let hz: u64 = 10_000_000;
+        let start_ticks: u64 = 90_071_992_547_413;
+        let span_ticks: u64 = (last_elapsed_ms * (hz as f64) / 1000.0).round() as u64;
+        let end_ticks: u64 = start_ticks + span_ticks;
+        let start_ns = report::qpc_to_ns(start_ticks, hz).unwrap();
+        let end_ns = report::qpc_to_ns(end_ticks, hz).unwrap();
+        assert!(start_ns > (1u64 << 53));
+
+        let mut with_qpc = base;
+        with_qpc["run"]["qpc_hz"] = json!(hz);
+        with_qpc["run"]["capture_start_qpc_ticks"] = json!(start_ticks);
+        with_qpc["run"]["capture_end_qpc_ticks"] = json!(end_ticks);
+        with_qpc["run"]["capture_start_qpc_ns"] = json!(start_ns);
+        with_qpc["run"]["capture_end_qpc_ns"] = json!(end_ns);
+        with_qpc["integrity"]["report_sha256"] = json!(report::report_sha256(&with_qpc));
+
+        let v_ok = verify_run(&RunInputs {
+            json: &with_qpc.to_string(),
+            csv: Some(&csv),
+            route: Some(route.as_bytes()),
+            ..Default::default()
+        });
+        assert!(v_ok.passed(), "{}", v_ok.to_text());
+        assert!(v_ok.checks.iter().any(|c| c.name == "qpc_window" && c.ok == Some(true)));
+        assert!(!v_ok.to_text().contains("Some(") && !v_ok.to_text().contains("None"));
+
+        // Tamper 1: 1 ns off in capture_end_qpc_ns (rehashed).
+        let mut bad_ns = with_qpc.clone();
+        bad_ns["run"]["capture_end_qpc_ns"] = json!(end_ns + 1);
+        bad_ns["integrity"]["report_sha256"] = json!(report::report_sha256(&bad_ns));
+        fails(&bad_ns.to_string(), &csv, Some(route.as_bytes()), "qpc_window");
+
+        // Tamper 2: internally consistent QPC math, but span shifted by +5 ms vs CSV elapsed_ms.
+        let shifted_end = end_ticks + 50_000;
+        let mut bad_span = with_qpc.clone();
+        bad_span["run"]["capture_end_qpc_ticks"] = json!(shifted_end);
+        bad_span["run"]["capture_end_qpc_ns"] = json!(report::qpc_to_ns(shifted_end, hz).unwrap());
+        bad_span["integrity"]["report_sha256"] = json!(report::report_sha256(&bad_span));
+        let v_span = verify_run(&RunInputs {
+            json: &bad_span.to_string(),
+            csv: Some(&csv),
+            route: Some(route.as_bytes()),
+            ..Default::default()
+        });
+        assert_eq!(failed_checks(&v_span), ["qpc_window"], "{}", v_span.to_text());
+
+        // Tamper 3: start_ticks > end_ticks.
+        let mut reversed = with_qpc.clone();
+        reversed["run"]["capture_start_qpc_ticks"] = json!(end_ticks + 1);
+        reversed["run"]["capture_start_qpc_ns"] = json!(report::qpc_to_ns(end_ticks + 1, hz).unwrap());
+        reversed["integrity"]["report_sha256"] = json!(report::report_sha256(&reversed));
+        fails(&reversed.to_string(), &csv, Some(route.as_bytes()), "qpc_window");
+
+        // Tamper 4: partial null when qpc_hz is set.
+        let mut partial = with_qpc;
+        partial["run"]["capture_end_qpc_ticks"] = Value::Null;
+        partial["integrity"]["report_sha256"] = json!(report::report_sha256(&partial));
+        fails(&partial.to_string(), &csv, Some(route.as_bytes()), "qpc_window");
     }
 }

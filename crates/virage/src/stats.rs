@@ -13,9 +13,9 @@ use std::io::Write;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::FILETIME;
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
@@ -56,25 +56,25 @@ fn cpu_time() -> u64 {
 }
 
 fn threads() -> Option<u32> {
+    // SAFETY: Toolhelp thread snapshot reads IDs only; the snapshot is closed before returning.
     unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snapshot.is_null() || snapshot as isize == -1 {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
             return None;
         }
-        let mut entry: PROCESSENTRY32W = core::mem::zeroed();
-        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut entry: THREADENTRY32 = core::mem::zeroed();
+        entry.dwSize = size_of::<THREADENTRY32>() as u32;
         let me = GetCurrentProcessId();
-        let mut found = None;
-        let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+        let mut count = 0u32;
+        let mut more = Thread32First(snapshot, &mut entry) != 0;
         while more {
-            if entry.th32ProcessID == me {
-                found = Some(entry.cntThreads);
-                break;
+            if entry.th32OwnerProcessID == me {
+                count = count.saturating_add(1);
             }
-            more = Process32NextW(snapshot, &mut entry) != 0;
+            more = Thread32Next(snapshot, &mut entry) != 0;
         }
-        windows_sys::Win32::Foundation::CloseHandle(snapshot);
-        found
+        CloseHandle(snapshot);
+        (count > 0).then_some(count)
     }
 }
 

@@ -20,6 +20,7 @@ pub mod privacy;
 pub mod reasons;
 pub mod report;
 pub mod route;
+pub mod scenario;
 pub mod series;
 pub mod settings;
 pub mod stats;

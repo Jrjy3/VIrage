@@ -19,12 +19,16 @@
 //! * `Releasing`: a few frames hand the camera back to the title with the
 //!   cut flag set, then `Done`.
 
+use std::sync::Arc;
+
 use benchflight_model::analysis::{STREAMING_BIT, WarmupSummary};
 use benchflight_model::config::RunKind;
 use benchflight_model::math::Vec3;
 use benchflight_model::reasons;
 use benchflight_model::report::{FrameSample, StoryIntro};
 use benchflight_model::route::{ArcSpline, FlightRoute};
+pub use benchflight_model::scenario::Pose;
+use benchflight_model::scenario::{PlayerMode, ScenarioPass};
 
 use crate::envlock::EnvTarget;
 use crate::player::{BEHIND_M, follow_target};
@@ -55,12 +59,55 @@ pub struct Plan {
     pub route: FlightRoute,
     pub spline: ArcSpline,
     pub env: EnvTarget,
+    /// Optional general scenario pass (e.g. VIrage [`benchflight_model::scenario::TrackPass`]).
+    /// When `Some`, pose, roll, duration, warm-up, FOV, player mode,
+    /// environment schedule and checkpoints delegate to `pass`.
+    pub pass: Option<Arc<dyn ScenarioPass>>,
     pub strict_sys_pause: bool,
     pub max_streaming_pause_ms: f64,
     pub max_frames: usize,
 }
 
 impl Plan {
+    /// Builds a [`Plan`] driven by any [`ScenarioPass`] at full per-render-frame
+    /// cadence.
+    pub fn from_pass(
+        kind: RunKind,
+        pass: Arc<dyn ScenarioPass>,
+        strict_sys_pause: bool,
+        max_streaming_pause_ms: f64,
+        max_frames: usize,
+    ) -> Self {
+        let env = EnvTarget::from_state(&pass.env_schedule().at(0.0));
+        let route = FlightRoute {
+            name: pass.name().to_owned(),
+            warmup_s: pass.warmup_s(),
+            duration_s: pass.duration_s(),
+            speed_kmh: 0.0,
+            fov_deg: pass.fov_deg(),
+            pitch_deg: 0.0,
+            look_ahead_m: 1.0,
+            time_of_day: env.time,
+            weather: env.weather.clone(),
+            disable_dof: pass.disable_dof(),
+            player_flight: pass.player_mode() == PlayerMode::FollowBehind,
+            waypoints: Vec::new(),
+            ignored: Vec::new(),
+        };
+        let spline = ArcSpline::build(&[Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)])
+            .expect("placeholder unit spline");
+        Self {
+            kind,
+            route,
+            spline,
+            env,
+            pass: Some(pass),
+            strict_sys_pause,
+            max_streaming_pause_ms,
+            max_frames,
+        }
+    }
+
     /// An empty frame buffer with room for every frame the run may record.
     pub fn frame_buffer(&self) -> Vec<FrameSample> {
         Vec::with_capacity(self.max_frames)
@@ -70,9 +117,38 @@ impl Plan {
         self.route.speed_mps(self.spline.total_len())
     }
 
-    /// Camera pose at route time `t_s` (clamped to the route duration, so
+    pub fn duration_s(&self) -> f64 {
+        self.pass.as_ref().map_or(self.route.duration_s, |p| p.duration_s())
+    }
+
+    pub fn warmup_s(&self) -> f64 {
+        self.pass.as_ref().map_or(self.route.warmup_s, |p| p.warmup_s())
+    }
+
+    pub fn fov_deg(&self) -> Option<f32> {
+        self.pass.as_ref().map_or(self.route.fov_deg, |p| p.fov_deg())
+    }
+
+    pub fn player_flight(&self) -> bool {
+        self.pass
+            .as_ref()
+            .map_or(self.route.player_flight, |p| p.player_mode() == PlayerMode::FollowBehind)
+    }
+
+    pub fn disable_dof(&self) -> bool {
+        self.pass.as_ref().map_or(self.env.disable_dof, |p| p.disable_dof())
+    }
+
+    pub fn checkpoints_s(&self) -> &[f64] {
+        self.pass.as_ref().map_or(&[], |p| p.checkpoints_s())
+    }
+
+    /// Camera pose at route time `t_s` (clamped to the pass duration, so
     /// the last frame sits exactly at the end of the measured distance).
     pub fn pose(&self, t_s: f64) -> Pose {
+        if let Some(pass) = &self.pass {
+            return pass.sample(t_s);
+        }
         let s = t_s.clamp(0.0, self.route.duration_s) * self.speed_mps();
         Pose {
             pos: self.spline.sample_pos(s),
@@ -82,18 +158,32 @@ impl Plan {
         }
     }
 
+    /// Camera roll around its forward axis in radians at pass time `t_s`.
+    pub fn roll_rad(&self, t_s: f64) -> f32 {
+        self.pass.as_ref().map_or(0.0, |p| p.roll_rad(t_s))
+    }
+
+    /// Effective environment target at pass time `t_s`.
+    pub fn env_at(&self, t_s: f64) -> EnvTarget {
+        if let Some(pass) = &self.pass {
+            EnvTarget::from_state(&pass.env_schedule().at(t_s))
+        } else {
+            self.env.clone()
+        }
+    }
+
+    /// Frame buffer capacity for a pass of `duration_s` seconds: room for
+    /// 1000 fps (plus streaming time), at most 400 000 samples (~19 MB).
+    pub fn frame_capacity_for_duration(duration_s: f64, max_streaming_pause_ms: f64) -> usize {
+        let seconds = duration_s + 30.0 + max_streaming_pause_ms.max(0.0) / 1000.0;
+        ((seconds * 1000.0) as usize).clamp(10_000, 400_000)
+    }
+
     /// Frame buffer for the measurement: room for 1000 fps (plus streaming
     /// time), at most 400 000 samples (~19 MB).
     pub fn frame_capacity(route: &FlightRoute, max_streaming_pause_ms: f64) -> usize {
-        let seconds = route.duration_s + 30.0 + max_streaming_pause_ms.max(0.0) / 1000.0;
-        ((seconds * 1000.0) as usize).clamp(10_000, 400_000)
+        Self::frame_capacity_for_duration(route.duration_s, max_streaming_pause_ms)
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Pose {
-    pub pos: Vec3,
-    pub forward: Vec3,
 }
 
 /// What the camera hook writes into this frame's `camFrame`.
@@ -101,6 +191,7 @@ pub struct Pose {
 pub struct CameraWrite {
     /// `None`: leave the title's camera pose alone (release frames).
     pub pose: Option<Pose>,
+    pub roll_rad: f32,
     pub fov_deg: Option<f32>,
     pub cut: bool,
     pub disable_dof: bool,
@@ -150,6 +241,7 @@ pub struct Ack {
     pub run_id: u64,
     pub env_applied: bool,
     pub weather_applied: bool,
+    pub weather_failed: bool,
     pub notes: Vec<String>,
     pub player_bound: bool,
     pub placed: u64,
@@ -227,6 +319,9 @@ pub struct RunResult {
     pub measure_start_qpc: Option<u64>,
     /// QPC of the last recorded frame.
     pub measure_end_qpc: Option<u64>,
+    /// `(checkpoint_s, qpc)` pairs recorded as pass time crossed each
+    /// checkpoint declared by [`Plan::checkpoints_s`].
+    pub checkpoint_qpcs: Vec<(f64, u64)>,
 }
 
 impl RunResult {
@@ -247,6 +342,7 @@ pub struct Engine {
     last_qpc: Option<u64>,
     last_out: Option<CameraWrite>,
     last_pose: Option<Pose>,
+    last_roll_rad: f32,
     follow: Option<Vec3>,
     frames_seen: u64,
     warm_t_ms: f64,
@@ -259,6 +355,8 @@ pub struct Engine {
     route_t_s: f64,
     measure_start_qpc: Option<u64>,
     measure_end_qpc: Option<u64>,
+    checkpoint_idx: usize,
+    checkpoint_qpcs: Vec<(f64, u64)>,
     stream_ms: f64,
     in_stream: bool,
     duplicate_commits: u64,
@@ -295,6 +393,7 @@ impl Engine {
             return Err(reasons::PREVIOUS_RUN_NOT_RESTORED);
         }
         plan.max_frames = plan.max_frames.min(frames.capacity());
+        let checkpoint_qpcs = Vec::with_capacity(plan.checkpoints_s().len());
         let run_id = self.run_id + 1;
         let previous_plan = self.plan.take();
         // `last_qpc` starts empty: the first warm-up frame is only the time
@@ -305,6 +404,7 @@ impl Engine {
             run_id,
             cut_left: CUT_FRAMES,
             frames,
+            checkpoint_qpcs,
             plan: Some(plan),
             ..Self::default()
         };
@@ -356,9 +456,9 @@ impl Engine {
             frames_seen: self.frames_seen,
             measured_frames: self.frames.len(),
             warmup_t_s: self.warm_t_ms / 1000.0,
-            warmup_s: plan.map_or(0.0, |p| p.route.warmup_s),
+            warmup_s: plan.map_or(0.0, Plan::warmup_s),
             route_t_s: self.route_t_s,
-            duration_s: plan.map_or(0.0, |p| p.route.duration_s),
+            duration_s: plan.map_or(0.0, Plan::duration_s),
             measure_start_qpc: self.measure_start_qpc,
             restore_pending: self.restore_pending.is_some(),
             result_ready: self.result.is_some(),
@@ -404,15 +504,17 @@ impl Engine {
         let plan = self.plan.as_ref()?;
         Some(CameraWrite {
             pose: self.last_pose,
-            fov_deg: plan.route.fov_deg,
+            roll_rad: self.last_roll_rad,
+            fov_deg: plan.fov_deg(),
             cut: false,
-            disable_dof: plan.env.disable_dof,
+            disable_dof: plan.disable_dof(),
         })
     }
 
-    fn set_pose(&mut self, pose: Pose) {
+    fn set_pose(&mut self, pose: Pose, roll_rad: f32) {
         self.last_pose = Some(pose);
-        let flight = self.plan.as_ref().is_some_and(|p| p.route.player_flight);
+        self.last_roll_rad = roll_rad;
+        let flight = self.plan.as_ref().is_some_and(Plan::player_flight);
         self.follow = if flight { follow_target(pose.pos, pose.forward) } else { None };
     }
 
@@ -433,11 +535,11 @@ impl Engine {
     }
 
     fn warmup_frame(&mut self, f: &FrameInput, dt_ms: f64) -> Option<CameraWrite> {
-        let (pose, warmup_s, fov, dof) = {
+        let (pose, roll_rad, warmup_s, fov, dof) = {
             let p = self.plan.as_ref()?;
-            (p.pose(0.0), p.route.warmup_s, p.route.fov_deg, p.env.disable_dof)
+            (p.pose(0.0), p.roll_rad(0.0), p.warmup_s(), p.fov_deg(), p.disable_dof())
         };
-        self.set_pose(pose);
+        self.set_pose(pose, roll_rad);
         self.warmup.push(dt_ms, f.sys_pause);
         self.warm_total_ms += dt_ms;
         let stalled = dt_ms > MAX_FRAME_MS;
@@ -477,6 +579,7 @@ impl Engine {
         }
         Some(CameraWrite {
             pose: Some(pose),
+            roll_rad,
             fov_deg: fov,
             cut,
             disable_dof: dof,
@@ -495,8 +598,8 @@ impl Engine {
                 p.strict_sys_pause,
                 p.max_streaming_pause_ms,
                 p.max_frames,
-                p.route.duration_s,
-                p.route.player_flight,
+                p.duration_s(),
+                p.player_flight(),
             )
         };
         if dt_ms > MAX_FRAME_MS {
@@ -543,8 +646,11 @@ impl Engine {
             return self.hold();
         }
         self.elapsed_ms += dt_ms;
-        let pose = self.plan.as_ref()?.pose(self.route_t_s);
-        self.set_pose(pose);
+        let (pose, roll_rad) = {
+            let p = self.plan.as_ref()?;
+            (p.pose(self.route_t_s), p.roll_rad(self.route_t_s))
+        };
+        self.set_pose(pose, roll_rad);
         let ppos = player_pos();
         // `live` in the CSV means "the world simulated this frame": a player
         // exists and no engine pause bit is set.  During a streaming wait
@@ -559,6 +665,18 @@ impl Engine {
             live: ppos.is_some() && f.sys_pause == 0,
         });
         self.measure_end_qpc = Some(f.qpc);
+        if let Some(checkpoints) = self.plan.as_ref().map(Plan::checkpoints_s) {
+            while let Some(&cp_s) = checkpoints.get(self.checkpoint_idx) {
+                if self.route_t_s >= cp_s {
+                    if self.checkpoint_qpcs.len() < self.checkpoint_qpcs.capacity() {
+                        self.checkpoint_qpcs.push((cp_s, f.qpc));
+                    }
+                    self.checkpoint_idx += 1;
+                } else {
+                    break;
+                }
+            }
+        }
         if flight {
             self.check_follow(pose, ppos);
             if self.invalid.is_some() {
@@ -572,9 +690,10 @@ impl Engine {
         let p = self.plan.as_ref()?;
         Some(CameraWrite {
             pose: Some(pose),
-            fov_deg: p.route.fov_deg,
+            roll_rad,
+            fov_deg: p.fov_deg(),
             cut: false,
-            disable_dof: p.env.disable_dof,
+            disable_dof: p.disable_dof(),
         })
     }
 
@@ -622,6 +741,7 @@ impl Engine {
         }
         Some(CameraWrite {
             pose: None,
+            roll_rad: 0.0,
             fov_deg: None,
             cut: true,
             disable_dof: false,
@@ -631,7 +751,7 @@ impl Engine {
     fn finish(&mut self) {
         let Some(plan) = self.plan.as_ref() else { return };
         let kind = plan.kind;
-        let flight = plan.route.player_flight;
+        let flight = plan.player_flight();
         if let (Some(b), true) = (self.min_behind, flight) {
             let n = format!(
                 "player follow: min {b:.2} m behind the camera, max distance {:.2} m",
@@ -670,6 +790,7 @@ impl Engine {
             story_intro: self.story_intro,
             measure_start_qpc: self.measure_start_qpc,
             measure_end_qpc: self.measure_end_qpc,
+            checkpoint_qpcs: std::mem::take(&mut self.checkpoint_qpcs),
         });
         self.phase = Some(Phase::Done);
     }
@@ -701,12 +822,15 @@ impl Engine {
     /// Order for the script thread (copied under the lock).
     pub fn order(&self) -> Order {
         match self.phase() {
-            Phase::Warmup | Phase::Measuring => Order::Run {
-                run_id: self.run_id,
-                kind: self.plan.as_ref().map(|p| p.kind),
-                env: self.plan.as_ref().map(|p| p.env.clone()).unwrap_or_default(),
-                follow: self.follow,
-            },
+            Phase::Warmup | Phase::Measuring => {
+                let t_s = if self.phase() == Phase::Measuring { self.route_t_s } else { 0.0 };
+                Order::Run {
+                    run_id: self.run_id,
+                    kind: self.plan.as_ref().map(|p| p.kind),
+                    env: self.plan.as_ref().map(|p| p.env_at(t_s)).unwrap_or_default(),
+                    follow: self.follow,
+                }
+            }
             Phase::Restoring | Phase::Releasing => Order::Restore { run_id: self.run_id },
             Phase::Idle | Phase::Done => match self.restore_pending {
                 Some(run_id) => Order::Restore { run_id },
@@ -747,7 +871,7 @@ impl Engine {
         // sent the note with the name).
         if a.env_applied
             && !a.weather_applied
-            && self.plan.as_ref().is_some_and(|p| p.env.weather.is_some())
+            && (a.weather_failed || self.plan.as_ref().is_some_and(|p| p.env.has_weather()))
             && matches!(self.phase(), Phase::Warmup | Phase::Measuring)
         {
             self.fail(reasons::WEATHER_NOT_APPLIED);
@@ -781,7 +905,9 @@ pub(crate) mod tests {
                 time: route.time_of_day,
                 weather: route.weather.clone(),
                 disable_dof: route.disable_dof,
+                ..EnvTarget::default()
             },
+            pass: None,
             max_frames: Plan::frame_capacity(&route, 2000.0),
             route,
             spline,
@@ -1229,5 +1355,109 @@ pub(crate) mod tests {
         let mut long = p.route.clone();
         long.duration_s = 600.0;
         assert_eq!(Plan::frame_capacity(&long, 0.0), 400_000);
+    }
+
+    #[test]
+    fn track_pass_with_recorded_camera_mid_flight_env_schedule_and_checkpoints() {
+        use benchflight_model::scenario::{
+            DensityTarget, EnvKeyframe, EnvSchedule, EnvState, PoseSource, RecordedCameraPath, TrackPass,
+            WeatherTarget, quarter_checkpoints,
+        };
+
+        let csv = "\
+seconds,x,y,z,pitch_deg,yaw_deg
+0.0,0.0,0.0,20.0,-6.0,0.0
+4.0,0.0,100.0,25.0,-8.0,45.0
+8.0,-100.0,200.0,30.0,-5.0,90.0
+12.0,-200.0,200.0,22.0,-7.0,135.0
+";
+        let recorded = RecordedCameraPath::parse_csv(csv).unwrap();
+        let schedule = EnvSchedule {
+            initial: EnvState {
+                time: Some((12, 0)),
+                weather: Some(WeatherTarget::Name("am_clear".into())),
+                disable_dof: true,
+                density: DensityTarget {
+                    pedestrian: Some(0.5),
+                    vehicle: Some(0.75),
+                },
+            },
+            changes: vec![EnvKeyframe {
+                at_s: 6.0,
+                time: Some((22, 0)),
+                weather: Some(WeatherTarget::Name("rain".into())),
+            }],
+        };
+        let checkpoints = quarter_checkpoints(12.0);
+        assert_eq!(checkpoints, vec![3.0, 6.0, 9.0]);
+
+        let pass = Arc::new(TrackPass {
+            path: Box::new(recorded),
+            name: "virage-pass-1".to_owned(),
+            warmup_s: 2.0,
+            fov_deg: Some(62.0),
+            player_mode: PlayerMode::Untouched,
+            env_schedule: schedule,
+            checkpoints_s: checkpoints,
+        });
+        let p = Plan::from_pass(
+            RunKind::Measured(1),
+            pass.clone(),
+            false,
+            2000.0,
+            Plan::frame_capacity_for_duration(pass.duration_s(), 2000.0),
+        );
+
+        let mut sim = Sim::new();
+        sim.frame(16.0, 0, false, 1);
+        sim.engine.start(p).unwrap();
+
+        let mut saw_day = false;
+        let mut saw_night = false;
+        let result = loop {
+            sim.frame(1000.0 / 60.0, 0, false, 1);
+            let st = sim.engine.status();
+            if st.phase == Phase::Measuring {
+                if st.route_t_s > 1.0 && st.route_t_s < 5.5 {
+                    assert_eq!(sim.env.clock.get(), (12, 0, 0));
+                    assert_eq!(sim.env.weather.get().forced, 1);
+                    saw_day = true;
+                } else if st.route_t_s > 6.5 {
+                    assert_eq!(sim.env.clock.get(), (22, 0, 0));
+                    assert_eq!(sim.env.weather.get().forced, 3);
+                    saw_night = true;
+                }
+            }
+            if let Some(r) = sim.engine.take_result() {
+                break r;
+            }
+        };
+
+        assert!(saw_day && saw_night, "mid-flight schedule must transition from day/clear to night/rain");
+        assert!(result.valid(), "{:?} {:?}", result.invalid_reason, result.notes);
+        assert_eq!(result.frames.len(), 720);
+        assert_eq!(sim.world.placements.get(), 0, "PlayerMode::Untouched must not move the player");
+        assert!(sim.cameras.iter().all(|c| c.pose.is_none() || c.fov_deg == Some(62.0)));
+        assert!(result.frames.last().unwrap().pos.dist(pass.sample(12.0).pos) < 1e-3);
+
+        // Quarter checkpoints recorded with monotonic QPCs aligned to 3 s, 6 s, 9 s.
+        let start_qpc = result.measure_start_qpc.unwrap();
+        let end_qpc = result.measure_end_qpc.unwrap();
+        assert_eq!(result.checkpoint_qpcs.len(), 3);
+        let mut prev_qpc = start_qpc;
+        for (&(cp_s, cp_qpc), &expected_s) in result.checkpoint_qpcs.iter().zip(&[3.0, 6.0, 9.0]) {
+            assert_eq!(cp_s, expected_s);
+            assert!(cp_qpc > prev_qpc && cp_qpc <= end_qpc);
+            let elapsed_s = (cp_qpc - start_qpc) as f64 / FREQ as f64;
+            assert!((elapsed_s - expected_s).abs() < 0.05, "cp {expected_s}s recorded at {elapsed_s}s");
+            prev_qpc = cp_qpc;
+        }
+
+        // Pre-run original environment restored after mid-flight transition.
+        assert_eq!(sim.env.clock.get(), (21, 47, 13));
+        assert_eq!(sim.env.weather.get().forced, -1);
+        assert_eq!(sim.env.wet.get(), [0.7f32.to_bits(), 0.55f32.to_bits()]);
+        assert_eq!(sim.env.dof.get(), Some((0x7FF0_0000_1000, 2)));
+        assert!(!sim.env.density_calls.borrow().is_empty());
     }
 }

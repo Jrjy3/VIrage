@@ -10,10 +10,14 @@
 //!   comparison, named after the folder, and every run is verified first.
 //! - `check-ini <BenchFlight.ini>` prints every setting as BenchFlight reads
 //!   the file, and a warning for every line it does not accept.
+//! - `check-idle [options]` samples host background CPU/RAM/VRAM/GPU load
+//!   (numbers only, no process names) and waits until the host is idle or
+//!   streams JSONL samples with `--stream`.
 //!
-//! Exit codes: 0 every check passed / the report was written, 1 a check
-//! failed, 2 a usage or read error. The graphical runner (port profiles,
-//! install, series and A/B runs) is planned (`docs/ROADMAP.md`, F3).
+//! Exit codes: 0 every check passed / host idle / report written, 1 a check
+//! failed or host busy/timed out, 2 a usage, read or fatal counter error. The
+//! graphical runner (port profiles, install, series and A/B runs) is planned
+//! (`docs/ROADMAP.md`, F3).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -21,9 +25,13 @@ use std::process::ExitCode;
 use benchflight_model::config::Config;
 use benchflight_model::folder;
 use benchflight_model::html;
+#[cfg(any(windows, test))]
+use benchflight_model::report::round;
 use benchflight_model::report::utc_iso8601;
 use benchflight_model::verify::{self, RunInputs};
 use serde_json::Value;
+#[cfg(any(windows, test))]
+use serde_json::json;
 
 const USAGE: &str = "\
 BenchFlightRunner verify <run_NN.json | series folder>... [--official <sha256>]... [--restore-tolerance <m>]
@@ -40,6 +48,15 @@ BenchFlightRunner check-ini <BenchFlight.ini>
     Prints every setting as BenchFlight reads the file (defaults filled in) and
     a warning for every line it does not accept. Exit code 1 with warnings.
     BENCHFLIGHT_* environment variables are not applied here.
+
+BenchFlightRunner check-idle [--timeout <secs>] [--interval-ms <ms>] [--consecutive <n>]
+                             [--max-cpu <pct>] [--max-gpu <pct>] [--max-vram-mib <mib>]
+                             [--min-ram-mib <mib>] [--exclude-pid <pid>]... [--stream]
+    Samples host background CPU, RAM, VRAM and GPU load (numbers only, no
+    process names) via native Windows counters and waits until the machine is
+    idle for --consecutive samples (default: 2, or 1 when --timeout 0).
+    Writes JSON to stdout (or JSONL lines with --stream). Exit code 0 when idle
+    (or --stream ends cleanly), 1 when busy/timed out, 2 on usage or counter error.
 ";
 
 /// Why a command could not run (exit code 2).
@@ -59,11 +76,42 @@ struct ReportArgs {
     out: Option<PathBuf>,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq)]
+struct CheckIdleArgs {
+    timeout_s: f64,
+    interval_ms: u64,
+    consecutive: u32,
+    max_cpu_pct: f64,
+    max_gpu_pct: f64,
+    max_vram_mib: Option<f64>,
+    min_ram_mib: f64,
+    exclude_pids: Vec<u32>,
+    stream: bool,
+}
+
+impl Default for CheckIdleArgs {
+    fn default() -> Self {
+        Self {
+            timeout_s: 30.0,
+            interval_ms: 1000,
+            consecutive: 2,
+            max_cpu_pct: 5.0,
+            max_gpu_pct: 5.0,
+            max_vram_mib: None,
+            min_ram_mib: 1024.0,
+            exclude_pids: Vec::new(),
+            stream: false,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum Command {
     Verify(VerifyArgs),
     Report(ReportArgs),
     CheckIni(PathBuf),
+    CheckIdle(CheckIdleArgs),
     Help,
 }
 
@@ -124,6 +172,68 @@ fn parse_args(args: &[String]) -> Result<Command, UsageError> {
             [file] => Ok(Command::CheckIni(PathBuf::from(file))),
             _ => err("check-ini needs exactly one BenchFlight.ini"),
         },
+        "check-idle" => {
+            let mut a = CheckIdleArgs::default();
+            let mut explicit_consecutive = None;
+            let mut it = rest.iter();
+            while let Some(x) = it.next() {
+                match x.as_str() {
+                    "--timeout" => {
+                        let Some(v) = it.next().and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0) else {
+                            return err("--timeout needs a non-negative number of seconds");
+                        };
+                        a.timeout_s = v;
+                    }
+                    "--interval-ms" => {
+                        let Some(v) = it.next().and_then(|v| v.parse::<u64>().ok()).filter(|v| (100..=60_000).contains(v)) else {
+                            return err("--interval-ms needs an integer from 100 to 60000");
+                        };
+                        a.interval_ms = v;
+                    }
+                    "--consecutive" => {
+                        let Some(v) = it.next().and_then(|v| v.parse::<u32>().ok()).filter(|v| (1..=60).contains(v)) else {
+                            return err("--consecutive needs an integer from 1 to 60");
+                        };
+                        explicit_consecutive = Some(v);
+                    }
+                    "--max-cpu" => {
+                        let Some(v) = it.next().and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && (0.0..=100.0).contains(v)) else {
+                            return err("--max-cpu needs a percentage from 0 to 100");
+                        };
+                        a.max_cpu_pct = v;
+                    }
+                    "--max-gpu" => {
+                        let Some(v) = it.next().and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && (0.0..=100.0).contains(v)) else {
+                            return err("--max-gpu needs a percentage from 0 to 100");
+                        };
+                        a.max_gpu_pct = v;
+                    }
+                    "--max-vram-mib" => {
+                        let Some(v) = it.next().and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0) else {
+                            return err("--max-vram-mib needs a non-negative number of MiB");
+                        };
+                        a.max_vram_mib = Some(v);
+                    }
+                    "--min-ram-mib" => {
+                        let Some(v) = it.next().and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0) else {
+                            return err("--min-ram-mib needs a non-negative number of MiB");
+                        };
+                        a.min_ram_mib = v;
+                    }
+                    "--exclude-pid" => {
+                        let Some(pid) = it.next().and_then(|v| v.parse::<u32>().ok()) else {
+                            return err("--exclude-pid needs a numeric process ID");
+                        };
+                        a.exclude_pids.push(pid);
+                    }
+                    "--stream" => a.stream = true,
+                    o if o.starts_with("--") => return Err(UsageError(format!("unknown option {o}"))),
+                    other => return Err(UsageError(format!("unexpected argument {other}"))),
+                }
+            }
+            a.consecutive = explicit_consecutive.unwrap_or(if a.timeout_s == 0.0 { 1 } else { 2 });
+            Ok(Command::CheckIdle(a))
+        }
         other => Err(UsageError(format!("unknown command {other}"))),
     }
 }
@@ -134,6 +244,229 @@ fn check_ini(text: &str) -> (String, Vec<String>) {
     let mut warnings = Vec::new();
     let config = Config::parse(text, &mut warnings);
     (config.to_ini(), warnings)
+}
+
+/// Cross-platform idle-check sample view (populated from
+/// `benchflight_sys::background::IdleSample` on Windows and constructed
+/// directly in unit tests on every platform).
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq)]
+struct IdleReading {
+    qpc_ticks: u64,
+    qpc_hz: u64,
+    qpc_ns: Option<u64>,
+    interval_s: f64,
+    background_cpu_pct: f64,
+    background_gpu_pct: Option<f64>,
+    vram_other_mib: Option<f64>,
+    ram_total_mib: f64,
+    ram_other_mib: f64,
+    ram_available_mib: f64,
+    process_count: u32,
+    gpu_status: String,
+    vram_status: String,
+    invalid_gpu_counters: u32,
+    sampling_cost_ms: f64,
+}
+
+#[cfg(windows)]
+impl From<benchflight_sys::background::IdleSample> for IdleReading {
+    fn from(s: benchflight_sys::background::IdleSample) -> Self {
+        Self {
+            qpc_ticks: s.qpc_ticks,
+            qpc_hz: s.qpc_hz,
+            qpc_ns: s.qpc_ns,
+            interval_s: s.interval_s,
+            background_cpu_pct: s.background_cpu_pct,
+            background_gpu_pct: s.background_gpu_pct,
+            vram_other_mib: s.vram_other_mib,
+            ram_total_mib: s.ram_total_mib,
+            ram_other_mib: s.ram_other_mib,
+            ram_available_mib: s.ram_available_mib,
+            process_count: s.process_count,
+            gpu_status: s.gpu_status,
+            vram_status: s.vram_status,
+            invalid_gpu_counters: s.invalid_gpu_counters,
+            sampling_cost_ms: s.sampling_cost_ms,
+        }
+    }
+}
+
+/// Evaluates one background-load sample against `args`, returning
+/// `(is_idle, numeric_reasons)`. Unavailable GPU/VRAM counters (`None`) do not
+/// fail the check.
+#[cfg(any(windows, test))]
+fn evaluate_idle(sample: &IdleReading, args: &CheckIdleArgs) -> (bool, Vec<String>) {
+    let mut reasons = Vec::new();
+    if sample.background_cpu_pct > args.max_cpu_pct {
+        reasons.push(format!("background_cpu={:.1}%", sample.background_cpu_pct));
+    }
+    if let Some(gpu) = sample.background_gpu_pct
+        && gpu > args.max_gpu_pct
+    {
+        reasons.push(format!("background_gpu={gpu:.1}%"));
+    }
+    if let (Some(vram), Some(limit)) = (sample.vram_other_mib, args.max_vram_mib)
+        && vram > limit
+    {
+        reasons.push(format!("background_vram={vram:.0} MiB"));
+    }
+    if sample.ram_available_mib < args.min_ram_mib {
+        reasons.push(format!("ram_available={:.0} MiB", sample.ram_available_mib));
+    }
+    (reasons.is_empty(), reasons)
+}
+
+#[cfg(any(windows, test))]
+fn idle_sample_json(sample: &IdleReading, idle: bool, reasons: &[String]) -> Value {
+    json!({
+        "schema": "benchflight.idle.sample",
+        "schema_version": 1,
+        "privacy": "numbers only: no process name, window title, path or user name is read or stored",
+        "qpc_ticks": sample.qpc_ticks,
+        "qpc_hz": sample.qpc_hz,
+        "qpc_ns": sample.qpc_ns,
+        "interval_s": round(sample.interval_s, 3),
+        "idle": idle,
+        "overloaded": !idle,
+        "reasons": reasons,
+        "background_cpu_pct": round(sample.background_cpu_pct, 2),
+        "background_gpu_pct": sample.background_gpu_pct.map(|v| round(v, 2)),
+        "vram_other_mib": sample.vram_other_mib.map(|v| round(v, 1)),
+        "ram_total_mib": round(sample.ram_total_mib, 0),
+        "ram_other_mib": round(sample.ram_other_mib, 1),
+        "ram_available_mib": round(sample.ram_available_mib, 1),
+        "process_count": sample.process_count,
+        "gpu_status": sample.gpu_status,
+        "vram_status": sample.vram_status,
+        "invalid_gpu_counters": sample.invalid_gpu_counters,
+        "sampling_cost_ms": round(sample.sampling_cost_ms, 3),
+    })
+}
+
+#[cfg(any(windows, test))]
+struct IdleSummary<'a> {
+    idle: bool,
+    elapsed_s: f64,
+    samples: u32,
+    consecutive_idle: u32,
+    reasons: &'a [String],
+    last_sample: Option<&'a IdleReading>,
+}
+
+#[cfg(any(windows, test))]
+fn idle_result_json(args: &CheckIdleArgs, summary: &IdleSummary<'_>) -> Value {
+    let status = if summary.idle { "IDLE" } else { "BUSY" };
+    let last_sample = summary.last_sample.map(|s| {
+        let (sample_idle, sample_reasons) = evaluate_idle(s, args);
+        idle_sample_json(s, sample_idle, &sample_reasons)
+    });
+    json!({
+        "schema": "benchflight.idle",
+        "schema_version": 1,
+        "privacy": "numbers only: no process name, window title, path or user name is read or stored",
+        "status": status,
+        "idle": summary.idle,
+        "elapsed_s": round(summary.elapsed_s, 3),
+        "samples": summary.samples,
+        "consecutive_idle": summary.consecutive_idle,
+        "required_consecutive": args.consecutive,
+        "reasons": summary.reasons,
+        "thresholds": {
+            "timeout_s": args.timeout_s,
+            "interval_ms": args.interval_ms,
+            "consecutive": args.consecutive,
+            "max_cpu_pct": args.max_cpu_pct,
+            "max_gpu_pct": args.max_gpu_pct,
+            "max_vram_mib": args.max_vram_mib,
+            "min_ram_mib": args.min_ram_mib,
+            "excluded_pids": args.exclude_pids,
+        },
+        "last_sample": last_sample,
+    })
+}
+
+#[cfg(windows)]
+fn run_check_idle(a: &CheckIdleArgs) -> Result<bool, UsageError> {
+    use std::io::{self, Write as _};
+    use std::time::{Duration, Instant};
+
+    use benchflight_sys::background::HostSampler;
+
+    let mut sampler = HostSampler::new(a.exclude_pids.clone(), None);
+    let interval = Duration::from_millis(a.interval_ms);
+    let started = Instant::now();
+
+    if a.stream {
+        let mut stdout = io::stdout().lock();
+        loop {
+            std::thread::sleep(interval);
+            let reading: IdleReading = sampler.sample().map_err(UsageError)?.into();
+            let (idle, reasons) = evaluate_idle(&reading, a);
+            let line = serde_json::to_string(&idle_sample_json(&reading, idle, &reasons))
+                .map_err(|e| UsageError(format!("cannot encode idle sample: {e}")))?;
+            match writeln!(stdout, "{line}").and_then(|()| stdout.flush()) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(true),
+                Err(e) => return Err(UsageError(format!("cannot write stdout: {e}"))),
+            }
+            if a.timeout_s > 0.0 && started.elapsed().as_secs_f64() >= a.timeout_s {
+                return Ok(true);
+            }
+        }
+    }
+
+    let mut samples_taken = 0u32;
+    let mut consecutive_idle = 0u32;
+    loop {
+        std::thread::sleep(interval);
+        let reading: IdleReading = sampler.sample().map_err(UsageError)?.into();
+        samples_taken = samples_taken.saturating_add(1);
+        let (idle, mut reasons) = evaluate_idle(&reading, a);
+        consecutive_idle = if idle { consecutive_idle.saturating_add(1) } else { 0 };
+        if consecutive_idle >= a.consecutive {
+            let doc = idle_result_json(
+                a,
+                &IdleSummary {
+                    idle: true,
+                    elapsed_s: started.elapsed().as_secs_f64(),
+                    samples: samples_taken,
+                    consecutive_idle,
+                    reasons: &[],
+                    last_sample: Some(&reading),
+                },
+            );
+            let out = serde_json::to_string_pretty(&doc)
+                .map_err(|e| UsageError(format!("cannot encode idle result: {e}")))?;
+            println!("{out}");
+            return Ok(true);
+        }
+        if started.elapsed().as_secs_f64() >= a.timeout_s {
+            if reasons.is_empty() {
+                reasons.push(format!("consecutive_idle={consecutive_idle}/{}", a.consecutive));
+            }
+            let doc = idle_result_json(
+                a,
+                &IdleSummary {
+                    idle: false,
+                    elapsed_s: started.elapsed().as_secs_f64(),
+                    samples: samples_taken,
+                    consecutive_idle,
+                    reasons: &reasons,
+                    last_sample: Some(&reading),
+                },
+            );
+            let out = serde_json::to_string_pretty(&doc)
+                .map_err(|e| UsageError(format!("cannot encode idle result: {e}")))?;
+            println!("{out}");
+            return Ok(false);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn run_check_idle(_a: &CheckIdleArgs) -> Result<bool, UsageError> {
+    Err(UsageError("check-idle is only supported on Windows".to_owned()))
 }
 
 /// The last part of a path as shown; `.` and `..` are resolved first, so
@@ -295,6 +628,7 @@ fn run(args: &[String]) -> Result<bool, UsageError> {
             print!("{ini}");
             Ok(warnings.is_empty())
         }
+        Command::CheckIdle(a) => run_check_idle(&a),
         Command::Report(a) => {
             let (page, passed, total, problems) = build_report(&a, &now_utc())?;
             let out = a.out.clone().unwrap_or_else(|| PathBuf::from("report.html"));
@@ -524,5 +858,155 @@ mod tests {
         for d in [a, b, temp_dir("report-empty")] {
             std::fs::remove_dir_all(d).unwrap();
         }
+    }
+
+    #[test]
+    fn check_idle_arguments_are_parsed_and_mistakes_named() {
+        assert_eq!(parse_args(&s(&["check-idle"])), Ok(Command::CheckIdle(CheckIdleArgs::default())));
+        assert_eq!(
+            parse_args(&s(&["check-idle", "--timeout", "0"])),
+            Ok(Command::CheckIdle(CheckIdleArgs { timeout_s: 0.0, consecutive: 1, ..CheckIdleArgs::default() }))
+        );
+        assert_eq!(
+            parse_args(&s(&["check-idle", "--timeout", "0", "--consecutive", "3"])),
+            Ok(Command::CheckIdle(CheckIdleArgs { timeout_s: 0.0, consecutive: 3, ..CheckIdleArgs::default() }))
+        );
+        assert_eq!(
+            parse_args(&s(&["check-idle", "--consecutive", "3", "--timeout", "0"])),
+            Ok(Command::CheckIdle(CheckIdleArgs { timeout_s: 0.0, consecutive: 3, ..CheckIdleArgs::default() }))
+        );
+        assert_eq!(
+            parse_args(&s(&[
+                "check-idle",
+                "--timeout",
+                "15.5",
+                "--interval-ms",
+                "500",
+                "--consecutive",
+                "4",
+                "--max-cpu",
+                "8.5",
+                "--max-gpu",
+                "10",
+                "--max-vram-mib",
+                "2048",
+                "--min-ram-mib",
+                "4096",
+                "--exclude-pid",
+                "1234",
+                "--exclude-pid",
+                "5678",
+                "--stream",
+            ])),
+            Ok(Command::CheckIdle(CheckIdleArgs {
+                timeout_s: 15.5,
+                interval_ms: 500,
+                consecutive: 4,
+                max_cpu_pct: 8.5,
+                max_gpu_pct: 10.0,
+                max_vram_mib: Some(2048.0),
+                min_ram_mib: 4096.0,
+                exclude_pids: vec![1234, 5678],
+                stream: true,
+            }))
+        );
+        for bad in [
+            &["check-idle", "--timeout", "-1"][..],
+            &["check-idle", "--timeout", "nan"],
+            &["check-idle", "--timeout"],
+            &["check-idle", "--interval-ms", "50"],
+            &["check-idle", "--interval-ms", "60001"],
+            &["check-idle", "--consecutive", "0"],
+            &["check-idle", "--consecutive", "61"],
+            &["check-idle", "--max-cpu", "-0.1"],
+            &["check-idle", "--max-cpu", "100.1"],
+            &["check-idle", "--max-gpu", "101"],
+            &["check-idle", "--max-vram-mib", "-1"],
+            &["check-idle", "--min-ram-mib", "-1"],
+            &["check-idle", "--exclude-pid", "abc"],
+            &["check-idle", "--unknown"],
+            &["check-idle", "extra"],
+        ] {
+            assert!(parse_args(&s(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn check_idle_verdict_and_json_schemas_are_numeric_only() {
+        let base = IdleReading {
+            qpc_ticks: 100_000_000,
+            qpc_hz: 10_000_000,
+            qpc_ns: Some(10_000_000_000),
+            interval_s: 1.002,
+            background_cpu_pct: 2.4,
+            background_gpu_pct: Some(1.5),
+            vram_other_mib: Some(512.0),
+            ram_total_mib: 32_768.0,
+            ram_other_mib: 8_192.0,
+            ram_available_mib: 24_000.0,
+            process_count: 180,
+            gpu_status: "ok".to_owned(),
+            vram_status: "ok".to_owned(),
+            invalid_gpu_counters: 0,
+            sampling_cost_ms: 1.8,
+        };
+        let args = CheckIdleArgs::default();
+        assert_eq!(evaluate_idle(&base, &args), (true, Vec::new()));
+
+        // Exact boundary values stay idle (so --max-cpu 100 --max-gpu 100 never rejects).
+        let boundary = IdleReading {
+            background_cpu_pct: 5.0,
+            background_gpu_pct: Some(5.0),
+            ram_available_mib: 1024.0,
+            ..base.clone()
+        };
+        assert_eq!(evaluate_idle(&boundary, &args), (true, Vec::new()));
+
+        // Unavailable GPU counters stay null and do not fail idle.
+        let no_gpu = IdleReading { background_gpu_pct: None, vram_other_mib: None, ..base.clone() };
+        assert_eq!(evaluate_idle(&no_gpu, &args), (true, Vec::new()));
+
+        // Each threshold produces its numeric-only reason.
+        let busy = IdleReading {
+            background_cpu_pct: 18.5,
+            background_gpu_pct: Some(12.3),
+            vram_other_mib: Some(2500.0),
+            ram_available_mib: 512.0,
+            ..base.clone()
+        };
+        let strict = CheckIdleArgs { max_vram_mib: Some(2048.0), ..args.clone() };
+        let (idle, reasons) = evaluate_idle(&busy, &strict);
+        assert!(!idle);
+        assert_eq!(
+            reasons,
+            vec![
+                "background_cpu=18.5%".to_owned(),
+                "background_gpu=12.3%".to_owned(),
+                "background_vram=2500 MiB".to_owned(),
+                "ram_available=512 MiB".to_owned(),
+            ]
+        );
+
+        let sample_doc = idle_sample_json(&busy, idle, &reasons);
+        assert_eq!(sample_doc["schema"], json!("benchflight.idle.sample"));
+        assert_eq!(sample_doc["idle"], json!(false));
+        assert_eq!(sample_doc["overloaded"], json!(true));
+        assert_eq!(sample_doc["qpc_ns"], json!(10_000_000_000u64));
+
+        let result_doc = idle_result_json(
+            &strict,
+            &IdleSummary {
+                idle: false,
+                elapsed_s: 30.1,
+                samples: 30,
+                consecutive_idle: 0,
+                reasons: &reasons,
+                last_sample: Some(&busy),
+            },
+        );
+        assert_eq!(result_doc["schema"], json!("benchflight.idle"));
+        assert_eq!(result_doc["status"], json!("BUSY"));
+        assert_eq!(result_doc["last_sample"]["schema"], json!("benchflight.idle.sample"));
+        assert_eq!(result_doc["thresholds"]["max_vram_mib"], json!(2048.0));
     }
 }

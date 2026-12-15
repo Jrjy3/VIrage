@@ -8,7 +8,7 @@ dependencies = []
 # The wheel holds virage.dll (MIT, with windows-sys, MIT); native addresses from the
 # GTA VI NativeDB (CC BY 4.0).
 license = "MIT AND CC-BY-4.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE-VIRAGE"]
 authors = [{ name = "The VIrage Team" }]
 keywords = ["benchmark", "performance", "frametime"]
 classifiers = [
@@ -47,7 +47,7 @@ tracks = "virage/tracks"
 target-version = "py312"
 line-length = 100
 include = ["*.py", "*.pyi", "**/*.py", "**/*.pyi"]
-extend-exclude = [".agents", ".specify", "local", "runs"]
+extend-exclude = [".agents", ".specify", "local", "runs", "target", "dist", "ports", "BenchFlight"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "UP", "B"]

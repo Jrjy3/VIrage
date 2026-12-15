@@ -72,31 +72,6 @@ pub fn find(header: &Header) -> Option<usize> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_a_pe_header() {
-        let mut bytes = vec![0u8; 0x200];
-        bytes[..2].copy_from_slice(b"MZ");
-        bytes[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
-        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
-        bytes[0x88..0x8C].copy_from_slice(&0x1234u32.to_le_bytes());
-        bytes[0x80 + 0x50..0x80 + 0x54].copy_from_slice(&0x9000u32.to_le_bytes());
-        let header = parse(&bytes).unwrap();
-        assert_eq!(
-            (header.time_date_stamp, header.size_of_image),
-            (0x1234, 0x9000)
-        );
-    }
-
-    #[test]
-    fn refuses_a_non_pe_file() {
-        assert!(parse(&[0u8; 0x200]).is_none());
-    }
-}
-
 impl Header {
     pub fn size_of_image(&self) -> usize {
         self.size_of_image as usize
@@ -154,5 +129,30 @@ pub fn code_running(base: usize, size: usize) -> bool {
         }
         CloseHandle(snapshot);
         found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_a_pe_header() {
+        let mut bytes = vec![0u8; 0x200];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x88..0x8C].copy_from_slice(&0x1234u32.to_le_bytes());
+        bytes[0x80 + 0x50..0x80 + 0x54].copy_from_slice(&0x9000u32.to_le_bytes());
+        let header = parse(&bytes).unwrap();
+        assert_eq!(
+            (header.time_date_stamp, header.size_of_image),
+            (0x1234, 0x9000)
+        );
+    }
+
+    #[test]
+    fn refuses_a_non_pe_file() {
+        assert!(parse(&[0u8; 0x200]).is_none());
     }
 }

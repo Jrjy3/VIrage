@@ -3,6 +3,8 @@
 //! space, without trusting any port-specific API.
 //!
 //! Search order:
+//! 0. a port-supplied base hint from `victory_on_title_mapped` /
+//!    `kelvaroq_on_title_mapped`, if one was received,
 //! 1. the preferred base `0x140000000`,
 //! 2. the process module handle (some ports return the game, some their own
 //!    executable, some `NULL`),
@@ -52,6 +54,7 @@ impl Memory for Process {
 /// Where the image base was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BaseSource {
+    PortCallback,
     Preferred,
     ModuleHandle,
     AllocationScan,
@@ -61,6 +64,7 @@ pub enum BaseSource {
 impl BaseSource {
     pub fn name(self) -> &'static str {
         match self {
+            Self::PortCallback => "port_callback",
             Self::Preferred => "preferred",
             Self::ModuleHandle => "module_handle",
             Self::AllocationScan => "allocation_scan",
@@ -159,9 +163,61 @@ pub enum Probe {
     NotFound,
 }
 
-/// One discovery pass over the address space.
-pub fn discover(m: &impl Memory, module_handle: Option<usize>, anchor_scan: bool) -> Probe {
+/// Probes a port-supplied image base (`victory_on_title_mapped` /
+/// `kelvaroq_on_title_mapped`). Accepts a matching PE header with matching
+/// code anchors, or wiped headers with matching code anchors; rejects a
+/// foreign PE header and reports [`Probe::HeaderOnly`] while the build's code
+/// is not ready yet.
+pub fn probe_hint(m: &impl Memory, base: usize) -> Probe {
+    if base == 0 {
+        return Probe::NotFound;
+    }
+    let parsed = read_vec(m, base, HEADER_BYTES).and_then(|h| parse_pe(&h));
+    match parsed {
+        Some(pe) if !pe.is_title() => Probe::NotFound,
+        Some(pe) => {
+            if anchors_match(m, base) {
+                Probe::Found(Image {
+                    base,
+                    source: BaseSource::PortCallback,
+                    pe: Some(pe),
+                })
+            } else {
+                Probe::HeaderOnly(base)
+            }
+        }
+        None => {
+            if anchors_match(m, base) {
+                Probe::Found(Image {
+                    base,
+                    source: BaseSource::PortCallback,
+                    pe: None,
+                })
+            } else {
+                Probe::NotFound
+            }
+        }
+    }
+}
+
+/// One discovery pass over the address space, checking a port-supplied
+/// `port_hint` first when available.
+pub fn discover_with_hint(
+    m: &impl Memory,
+    port_hint: Option<usize>,
+    module_handle: Option<usize>,
+    anchor_scan: bool,
+) -> Probe {
     let mut header_only = None;
+    if let Some(hint) = port_hint.filter(|&h| h != 0) {
+        match probe_hint(m, hint) {
+            Probe::Found(img) => return Probe::Found(img),
+            Probe::HeaderOnly(b) => {
+                header_only.get_or_insert(b);
+            }
+            Probe::NotFound => {}
+        }
+    }
     let mut try_base = |base: usize, source: BaseSource| -> Option<Image> {
         let pe = header_at(m, base)?;
         if anchors_match(m, base) {
@@ -171,17 +227,19 @@ pub fn discover(m: &impl Memory, module_handle: Option<usize>, anchor_scan: bool
             None
         }
     };
-    if let Some(img) = try_base(title::PREFERRED_BASE, BaseSource::Preferred) {
+    if Some(title::PREFERRED_BASE) != port_hint
+        && let Some(img) = try_base(title::PREFERRED_BASE, BaseSource::Preferred)
+    {
         return Probe::Found(img);
     }
-    if let Some(h) = module_handle.filter(|&h| h != 0 && h != title::PREFERRED_BASE)
+    if let Some(h) = module_handle.filter(|&h| h != 0 && h != title::PREFERRED_BASE && Some(h) != port_hint)
         && let Some(img) = try_base(h, BaseSource::ModuleHandle)
     {
         return Probe::Found(img);
     }
     let regions = m.regions();
     for r in regions.iter().filter(|r| r.readable && r.base == r.alloc_base) {
-        if r.base == title::PREFERRED_BASE || Some(r.base) == module_handle {
+        if r.base == title::PREFERRED_BASE || Some(r.base) == module_handle || Some(r.base) == port_hint {
             continue;
         }
         if let Some(img) = try_base(r.base, BaseSource::AllocationScan) {
@@ -196,6 +254,11 @@ pub fn discover(m: &impl Memory, module_handle: Option<usize>, anchor_scan: bool
         });
     }
     header_only.map_or(Probe::NotFound, Probe::HeaderOnly)
+}
+
+/// One discovery pass over the address space.
+pub fn discover(m: &impl Memory, module_handle: Option<usize>, anchor_scan: bool) -> Probe {
+    discover_with_hint(m, None, module_handle, anchor_scan)
 }
 
 /// A mapped image is at least page aligned, so the first anchor can only sit
@@ -364,7 +427,7 @@ pub fn all_sites() -> impl Iterator<Item = CodeSite> {
         .chain(title::CALLED_SITES)
 }
 
-fn check_sites(m: &impl Memory, base: usize, sites: impl Iterator<Item = CodeSite>) -> Vec<SiteCheck> {
+pub(crate) fn check_sites(m: &impl Memory, base: usize, sites: impl Iterator<Item = CodeSite>) -> Vec<SiteCheck> {
     sites
         .map(|s| {
             let state = match read_vec(m, base + s.rva, s.bytes.len()) {
@@ -412,12 +475,14 @@ pub fn verify_build(m: &impl Memory, image: Image) -> BuildCheck {
     }
 }
 
-/// Patient polling (roadmap A1): repeats [`discover`] with a growing pause
-/// (0.25 s up to 2 s) until the image is found, `wait_s` elapses (`0` =
+/// Patient polling (roadmap A1): repeats [`discover_with_hint`] with a growing
+/// pause (0.25 s up to 2 s) until the image is found, `wait_s` elapses (`0` =
 /// forever) or `stop()` is set. The full anchor scan runs on every fourth
 /// pass only. `now_s` and `sleep` are injected for tests.
+#[allow(clippy::too_many_arguments)]
 pub fn wait_for_image(
     m: &impl Memory,
+    port_hint: impl Fn() -> Option<usize>,
     module_handle: impl Fn() -> Option<usize>,
     wait_s: f64,
     stop: impl Fn() -> bool,
@@ -430,7 +495,7 @@ pub fn wait_for_image(
     let mut pass = 0u32;
     let mut last = Probe::NotFound;
     loop {
-        let probe = discover(m, module_handle(), pass.is_multiple_of(4));
+        let probe = discover_with_hint(m, port_hint(), module_handle(), pass.is_multiple_of(4));
         match probe {
             Probe::Found(img) => return Ok(img),
             p if p != last => {
@@ -751,11 +816,59 @@ pub(crate) mod tests {
         let schema: serde_json::Value =
             serde_json::from_str(include_str!("../../../docs/schema/run.v1.schema.json")).unwrap();
         let allowed = &schema["properties"]["build"]["properties"]["base_source"]["enum"];
-        let names: Vec<&str> = [BaseSource::Preferred, BaseSource::ModuleHandle, BaseSource::AllocationScan, BaseSource::AnchorScan]
-            .into_iter()
-            .map(BaseSource::name)
-            .collect();
+        let names: Vec<&str> = [
+            BaseSource::PortCallback,
+            BaseSource::Preferred,
+            BaseSource::ModuleHandle,
+            BaseSource::AllocationScan,
+            BaseSource::AnchorScan,
+        ]
+        .into_iter()
+        .map(BaseSource::name)
+        .collect();
         assert_eq!(allowed, &serde_json::json!(names));
+    }
+
+    #[test]
+    fn port_callback_hint_is_probed_first_and_falls_through_when_bogus() {
+        // Valid hint with PE header + anchors beats Preferred / AllocationScan.
+        let moved = 0x7FF6_2500_0000usize;
+        let m = FakeMemory::title_at(moved, true);
+        let Probe::Found(img) = probe_hint(&m, moved) else { panic!() };
+        assert_eq!((img.base, img.source), (moved, BaseSource::PortCallback));
+        assert!(img.pe.is_some());
+        let Probe::Found(img2) = discover_with_hint(&m, Some(moved), Some(moved), false) else {
+            panic!()
+        };
+        assert_eq!((img2.base, img2.source), (moved, BaseSource::PortCallback));
+
+        // Wiped headers at the hinted base: anchors alone suffice without a full scan.
+        let wiped = FakeMemory::title_at(moved, false);
+        let Probe::Found(img) = discover_with_hint(&wiped, Some(moved), None, false) else {
+            panic!()
+        };
+        assert_eq!((img.base, img.source, img.pe), (moved, BaseSource::PortCallback, None));
+
+        // Header mapped at the hinted base before code is ready -> HeaderOnly.
+        let mut early = FakeMemory::title_at(moved, true);
+        early.map(moved + title::ANCHOR_SCR_BODY.rva, &[0u8; 34]);
+        assert_eq!(probe_hint(&early, moved), Probe::HeaderOnly(moved));
+        assert_eq!(discover_with_hint(&early, Some(moved), None, true), Probe::HeaderOnly(moved));
+
+        // Bogus hint (unmapped, zero, or foreign PE header) falls through to normal discovery.
+        assert_eq!(probe_hint(&m, 0), Probe::NotFound);
+        assert_eq!(probe_hint(&m, 0x7FF6_9999_0000), Probe::NotFound);
+        let mut foreign = FakeMemory::title_at(moved, true);
+        let foreign_base = 0x7FF6_8000_0000usize;
+        foreign.region(foreign_base, foreign_base, PAGE, false, false);
+        let mut wrong_hdr = synthetic_header();
+        wrong_hdr[0x7C + 4] ^= 1; // different PE timestamp
+        foreign.map(foreign_base, &wrong_hdr);
+        assert_eq!(probe_hint(&foreign, foreign_base), Probe::NotFound);
+        let Probe::Found(img) = discover_with_hint(&foreign, Some(foreign_base), None, false) else {
+            panic!()
+        };
+        assert_eq!((img.base, img.source), (moved, BaseSource::AllocationScan));
     }
 
     #[test]
@@ -782,6 +895,7 @@ pub(crate) mod tests {
         let mut statuses = Vec::new();
         let img = wait_for_image(
             &Swap(&memory),
+            || None,
             || None,
             900.0,
             || false,
@@ -811,6 +925,7 @@ pub(crate) mod tests {
         let err = wait_for_image(
             &empty,
             || None,
+            || None,
             30.0,
             || false,
             || clock.get(),
@@ -825,7 +940,7 @@ pub(crate) mod tests {
         assert!(err.contains("not found in memory within 30 s"), "{err}");
         assert!(sleeps.get() > 10);
         // A stop request ends the wait at once.
-        let err = wait_for_image(&empty, || None, 0.0, || true, || 0.0, |_| {}, |_| {}).unwrap_err();
+        let err = wait_for_image(&empty, || None, || None, 0.0, || true, || 0.0, |_| {}, |_| {}).unwrap_err();
         assert!(err.contains("stopped"));
     }
 

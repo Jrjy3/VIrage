@@ -95,6 +95,7 @@ mod tests {
             })
         };
         assert!(has(["asi", "src", "background.rs"]));
+        assert!(has(["sys", "src", "background.rs"]));
         assert!(has(["model", "src", "verify.rs"]));
         assert!(has(["gui", "src", "main.rs"]));
         assert!(has(["model", "examples", "demo_report.rs"]));

@@ -3,8 +3,9 @@
 //!
 //! BenchFlight.asi is only ever loaded at run time (ASI loader, proxy shim
 //! or `LoadLibraryW`); nothing links against it. MSVC's link.exe would still
-//! write an import library and an export file for its two exports
-//! (`DllMain`, `InitializeASI`) and announce both on stdout, which rustc
+//! write an import library and an export file for its exports
+//! (`DllMain`, `InitializeASI`, `victory_on_title_mapped`,
+//! `kelvaroq_on_title_mapped`) and announce both on stdout, which rustc
 //! reports as a `linker_messages` warning (on a German Visual Studio the
 //! announcement is localised, so rustc's own filter for the English text
 //! does not catch it). `/NOIMPLIB` and `/NOEXP` skip both files: the

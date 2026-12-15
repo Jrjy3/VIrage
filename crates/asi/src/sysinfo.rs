@@ -8,46 +8,19 @@
 use std::ffi::c_void;
 
 use benchflight_model::report::{GpuInfo, SystemInfo};
+pub use benchflight_sys::{logical_cores, system_dll_path, system_library};
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{
-    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleHandleExW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32,
-    LoadLibraryExW,
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleHandleExW, GetProcAddress,
 };
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW,
     RegOpenKeyExW,
 };
-use windows_sys::Win32::System::SystemInformation::{GetSystemDirectoryW, GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows_sys::Win32::System::Threading::GetActiveProcessorCount;
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-/// The full path of a DLL in the Windows system folder.
-pub fn system_dll_path(name: &str) -> Option<Vec<u16>> {
-    let mut buf = vec![0u16; 520];
-    // SAFETY: a buffer of the length passed.
-    let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    if n == 0 || n >= buf.len() {
-        return None;
-    }
-    buf.truncate(n);
-    buf.extend(format!("\\{name}").encode_utf16());
-    buf.push(0);
-    Some(buf)
-}
-
-/// Loads a DLL of Windows from the system folder by its full path (its own
-/// imports from there too). A file of the same name beside the title or on
-/// the search path is never loaded by BenchFlight; a copy of that name the
-/// title loaded from elsewhere is not used either. NULL if not loaded.
-pub fn system_library(name: &str) -> HMODULE {
-    let Some(path) = system_dll_path(name) else {
-        return std::ptr::null_mut();
-    };
-    // SAFETY: a NUL-terminated absolute path; called on a worker thread.
-    unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) }
 }
 
 fn from_wide(buf: &[u16]) -> String {
@@ -127,11 +100,6 @@ pub fn cpu_brand() -> String {
     let s = String::from_utf8_lossy(&bytes);
     let s = s.trim_matches(char::from(0)).trim();
     s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-pub fn logical_cores() -> u32 {
-    // SAFETY: plain query; 0xFFFF = ALL_PROCESSOR_GROUPS.
-    unsafe { GetActiveProcessorCount(0xFFFF) }
 }
 
 pub fn ram_mb() -> u64 {

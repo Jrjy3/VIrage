@@ -28,12 +28,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use benchflight_model::background::BackgroundLoad;
-use benchflight_model::config::{Config, OverlayMode, RunKind, SHIPPED_INI};
+use benchflight_model::config::{Config, RunKind, SHIPPED_INI};
 use benchflight_model::framegen::FrameGenCheck;
 use benchflight_model::reasons;
 use benchflight_model::report::{
-    BuildInfo, Integrity, OverlayRecord, RouteInfo, RunReport, StoryIntro, SystemInfo, Telemetry, finish_run, series_folder_name,
-    series_id_of_folder, sha256_hex, utc_iso8601, utc_iso8601_ms, validate_run,
+    BuildInfo, Integrity, OverlayRecord, QpcWindow, RouteInfo, RunReport, StoryIntro, SystemInfo, Telemetry,
+    finish_run, series_folder_name, series_id_of_folder, sha256_hex, utc_iso8601, utc_iso8601_ms, validate_run,
 };
 use benchflight_model::route::{ArcSpline, FlightRoute, MAX_ROUTE_BYTES, SHIPPED_ROUTES};
 use benchflight_model::settings::{PrewarmRef, Preset, SettingsRecord, Snapshot, snapshot_problems};
@@ -42,10 +42,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::background as bg;
+use crate::boot::{self, BootTiming};
 use crate::engine::{Engine, Phase, Plan, RestoreAck, RunResult};
 use crate::envlock::EnvTarget;
-use crate::image::{self, BuildCheck, Process};
-use crate::overlay::{self, Outcome, Stage, Tone};
+use crate::image::{self, BaseSource, BuildCheck, Process};
 use crate::presents::{PresentTrace, TraceError};
 use crate::runtime::{self, Runtime};
 use crate::settings::Reader;
@@ -232,6 +232,7 @@ pub fn effective_env(config: &Config, route: &FlightRoute) -> EnvTarget {
         time: config.time_of_day.resolve(route.time_of_day),
         weather: config.weather.resolve(route.weather.clone()),
         disable_dof: config.disable_dof.resolve(Some(route.disable_dof)).unwrap_or(false),
+        ..EnvTarget::default()
     }
 }
 
@@ -353,6 +354,8 @@ pub struct Extras {
     pub first_flight_in_process: bool,
     /// UTC wall time of the measurement's time origin.
     pub measurement_start_utc: Option<String>,
+    /// Monotonic QPC window of the measured frames for collector alignment.
+    pub qpc_window: Option<QpcWindow>,
     /// The overlay's mode and whether it was on screen while the run
     /// measured (`None`: not recorded).
     pub overlay: Option<OverlayRecord>,
@@ -367,6 +370,7 @@ impl Context {
             route,
             spline: self.route.spline.clone(),
             env: self.env.clone(),
+            pass: None,
             strict_sys_pause: self.config.strict_sys_pause,
             max_streaming_pause_ms: self.config.max_streaming_pause_ms,
         }
@@ -415,6 +419,7 @@ impl Context {
             settings: extras.settings,
             first_flight_in_process: extras.first_flight_in_process,
             measurement_start_utc: extras.measurement_start_utc,
+            qpc_window: extras.qpc_window,
             overlay: extras.overlay,
             story_intro: result.story_intro,
             notes,
@@ -507,44 +512,353 @@ fn sleep(d: Duration) {
     std::thread::sleep(d);
 }
 
-fn beep(on: bool, pattern: &[(u32, u32)]) {
-    if on {
-        for &(f, ms) in pattern {
-            // SAFETY: plain kernel32 call on the worker thread.
-            unsafe { windows_sys::Win32::System::Diagnostics::Debug::Beep(f, ms) };
+#[cfg(feature = "interactive")]
+mod ui {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    use benchflight_model::config::{Config, OverlayMode};
+    use benchflight_model::report::OverlayRecord;
+    use serde_json::Value;
+
+    use crate::overlay::{self, Outcome, Stage, Tone};
+    use crate::{info, log, title, warn};
+
+    use super::{Context, STOP, sleep};
+
+    const BEEP_START: &[(u32, u32)] = &[(880, 90)];
+    const BEEP_OK: &[(u32, u32)] = &[(1320, 70), (1760, 90)];
+    const BEEP_FAIL: &[(u32, u32)] = &[(330, 250), (220, 350)];
+
+    fn beep(on: bool, pattern: &[(u32, u32)]) {
+        if on {
+            for &(f, ms) in pattern {
+                // SAFETY: plain kernel32 call on the worker thread.
+                unsafe { windows_sys::Win32::System::Diagnostics::Debug::Beep(f, ms) };
+            }
+        }
+    }
+
+    pub(super) fn beep_start(on: bool) {
+        beep(on, BEEP_START);
+    }
+
+    pub(super) fn beep_fail(on: bool) {
+        beep(on, BEEP_FAIL);
+    }
+
+    pub(super) fn beep_result(on: bool, ok: bool) {
+        beep(on, if ok { BEEP_OK } else { BEEP_FAIL });
+    }
+
+    /// Edge-triggered hotkey, only while the title window has the focus.
+    pub(super) struct Hotkey {
+        vk: u16,
+        down: bool,
+    }
+
+    impl Hotkey {
+        pub(super) fn new(vk: u16) -> Self {
+            Self { vk, down: false }
+        }
+
+        pub(super) fn pressed(&mut self) -> bool {
+            use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+            // SAFETY: plain user32 queries.
+            let now = unsafe {
+                let mut pid = 0u32;
+                let fg = GetForegroundWindow();
+                GetWindowThreadProcessId(fg, &mut pid);
+                pid == GetCurrentProcessId() && (GetAsyncKeyState(i32::from(self.vk)) as u16 & 0x8000) != 0
+            };
+            let edge = now && !self.down;
+            self.down = now;
+            edge
+        }
+    }
+
+    pub(super) fn start_overlay(mode: OverlayMode) -> Option<String> {
+        match overlay::start(mode) {
+            Ok(()) => {
+                if mode != OverlayMode::Off {
+                    info!(
+                        "overlay: {} (a window of its own above the game: click-through, never focused, not drawn into the frames)",
+                        mode.key()
+                    );
+                }
+                None
+            }
+            Err(e) => {
+                warn!("overlay off for this session: {e}");
+                Some(format!("overlay: off for this session ({e})"))
+            }
+        }
+    }
+
+    pub(super) fn set_failed(reason: &str) {
+        overlay::set_stage(Stage::Failed {
+            reason: reason.to_owned(),
+            since: Instant::now(),
+        });
+    }
+
+    pub(super) fn set_session_view(ctx: &Context, c: &Config) {
+        overlay::update(|v| {
+            v.route = ctx.route.route.name.clone();
+            v.hotkey = c.hotkey_name.clone();
+            v.harness = c.auto_start;
+            v.plan = c.run_plan();
+            v.runs_total = c.series_runs.unwrap_or(c.measured_runs);
+            v.warmup_s = ctx.route.route.warmup_s;
+            v.duration_s = ctx.route.route.duration_s;
+            v.pause_s = c.between_runs_pause_s;
+        });
+    }
+
+    pub(super) fn set_waiting(startup: bool) {
+        overlay::set_stage(Stage::Waiting { startup });
+    }
+
+    pub(super) fn set_ready() {
+        overlay::set_stage(Stage::Ready { since: Instant::now() });
+    }
+
+    pub(super) fn notice(msg: String) {
+        overlay::notice(msg);
+    }
+
+    pub(super) fn warn_panel(msg: impl Into<String>) {
+        overlay::warn(msg);
+    }
+
+    pub(super) fn clear_series_notices() {
+        overlay::update(|v| {
+            v.warnings.clear();
+            v.notice = None;
+        });
+    }
+
+    pub(super) fn set_folder_failed() {
+        overlay::set_stage(Stage::Finished(Outcome {
+            tone: Tone::Bad,
+            headline: "Series not started: the results folder cannot be made".into(),
+            detail: "Details: BenchFlight.log".into(),
+            since: Instant::now(),
+        }));
+    }
+
+    pub(super) fn set_pause(next: usize, pause: Duration) {
+        overlay::set_stage(Stage::Pause {
+            next,
+            until: Instant::now() + pause,
+        });
+    }
+
+    pub(super) fn set_preparing(index: usize) {
+        overlay::set_stage(Stage::Preparing { index });
+    }
+
+    pub(super) fn set_flying(index: usize) {
+        overlay::set_stage(Stage::Flying { index });
+    }
+
+    pub(super) fn set_writing(index: usize) {
+        overlay::set_stage(Stage::Writing { index });
+    }
+
+    pub(super) fn overlay_record(run_id: u64) -> Option<OverlayRecord> {
+        overlay::record(run_id)
+    }
+
+    /// After a failed setup the hotkey still answers: the failure sound, a log
+    /// line and the overlay's failure panel, so a press is never silent.
+    pub(super) fn inactive_loop(hotkey: &mut Hotkey, key_name: &str, beep_on: bool, why: &str) {
+        while !STOP.load(Ordering::Relaxed) {
+            if hotkey.pressed() {
+                warn!("{key_name} ignored: BenchFlight is off for this session ({why})");
+                log::flush();
+                set_failed(why);
+                beep_fail(beep_on);
+            }
+            sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Sleeps `d` during the image search, answering the hotkey: the game build
+    /// is not found yet, so a press gets the failure sound, a log line and the
+    /// overlay's notice instead of silence.
+    pub(super) fn sleep_answering(
+        d: Duration,
+        hotkey: &mut Hotkey,
+        key_name: &str,
+        beep_on: bool,
+        waited_s: f64,
+        wait_s: f64,
+    ) {
+        let end = Instant::now() + d;
+        loop {
+            if hotkey.pressed() {
+                let limit = if wait_s > 0.0 { format!(" (gives up after {wait_s:.0} s)") } else { String::new() };
+                warn!(
+                    "{key_name} ignored: still looking for title build {} after {waited_s:.0} s{limit}",
+                    title::BUILD_NAME
+                );
+                log::flush();
+                notice(format!(
+                    "{key_name}: still looking for game build {} ({waited_s:.0} s){limit}",
+                    title::BUILD_NAME
+                ));
+                beep_fail(beep_on);
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() || STOP.load(Ordering::Relaxed) {
+                return;
+            }
+            sleep(left.min(Duration::from_millis(50)));
+        }
+    }
+
+    /// The measured runs of a series as the overlay sums them up at its end.
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(super) struct Tally {
+        pub(super) measured: usize,
+        pub(super) valid: usize,
+        /// Means over the valid measured runs (as the series summary takes them).
+        pub(super) avg_fps: Option<f64>,
+        pub(super) low_1pct_fps: Option<f64>,
+    }
+
+    impl Tally {
+        pub(super) fn of(docs: &[(String, Value)]) -> Self {
+            let measured: Vec<&Value> = docs
+                .iter()
+                .map(|(_, d)| d)
+                .filter(|d| d["is_warmup_run"] != Value::Bool(true))
+                .collect();
+            let valid: Vec<&Value> = measured.iter().copied().filter(|d| d["valid"] == Value::Bool(true)).collect();
+            let mean = |key: &str| {
+                let v: Vec<f64> = valid.iter().filter_map(|d| d[key].as_f64()).collect();
+                (!v.is_empty() && v.len() == valid.len()).then(|| v.iter().sum::<f64>() / v.len() as f64)
+            };
+            Self {
+                measured: measured.len(),
+                valid: valid.len(),
+                avg_fps: mean("avg_fps"),
+                low_1pct_fps: mean("low_1pct_avg_fps"),
+            }
+        }
+
+        /// What the overlay says at the end of the series.
+        pub(super) fn outcome(&self, ok: bool, cancelled: bool, files_ok: bool, folder: &str) -> Outcome {
+            let (tone, headline, detail) = if !files_ok {
+                (Tone::Bad, "A file of the series was not written".to_owned(), "Details: BenchFlight.log".to_owned())
+            } else if cancelled {
+                (
+                    Tone::Warn,
+                    "Series cancelled".to_owned(),
+                    format!("{} measured run(s) written · {folder}", self.measured),
+                )
+            } else if ok {
+                let headline = match (self.avg_fps, self.low_1pct_fps) {
+                    (Some(a), Some(l)) => format!("Done! Avg {a:.1} FPS · 1% Low {l:.1}"),
+                    _ => "Done! Prewarm run written".to_owned(),
+                };
+                (Tone::Good, headline, format!("{} valid run(s) · saved to {folder}", self.valid))
+            } else {
+                (
+                    Tone::Bad,
+                    format!("Finished: {} of {} measured runs valid", self.valid, self.measured),
+                    "Invalid runs are left out of the summary · details: BenchFlight.log".to_owned(),
+                )
+            };
+            Outcome { tone, headline, detail, since: Instant::now() }
+        }
+
+        pub(super) fn finish(self, ok: bool, cancelled: bool, files_ok: bool, folder: &str) {
+            overlay::set_stage(Stage::Finished(self.outcome(ok, cancelled, files_ok, folder)));
         }
     }
 }
 
-const BEEP_START: &[(u32, u32)] = &[(880, 90)];
-const BEEP_OK: &[(u32, u32)] = &[(1320, 70), (1760, 90)];
-const BEEP_FAIL: &[(u32, u32)] = &[(330, 250), (220, 350)];
+#[cfg(not(feature = "interactive"))]
+mod ui {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
 
-/// Edge-triggered hotkey, only while the title window has the focus.
-struct Hotkey {
-    vk: u16,
-    down: bool,
-}
+    use benchflight_model::config::{Config, OverlayMode};
+    use benchflight_model::report::OverlayRecord;
+    use serde_json::Value;
 
-impl Hotkey {
-    fn new(vk: u16) -> Self {
-        Self { vk, down: false }
+    use super::{Context, STOP, sleep};
+
+    pub(super) struct Hotkey;
+
+    impl Hotkey {
+        pub(super) fn new(_vk: u16) -> Self {
+            Self
+        }
+
+        pub(super) fn pressed(&mut self) -> bool {
+            false
+        }
     }
 
-    fn pressed(&mut self) -> bool {
-        use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
-        // SAFETY: plain user32 queries.
-        let now = unsafe {
-            let mut pid = 0u32;
-            let fg = GetForegroundWindow();
-            GetWindowThreadProcessId(fg, &mut pid);
-            pid == GetCurrentProcessId() && (GetAsyncKeyState(i32::from(self.vk)) as u16 & 0x8000) != 0
-        };
-        let edge = now && !self.down;
-        self.down = now;
-        edge
+    pub(super) fn beep_start(_on: bool) {}
+    pub(super) fn beep_fail(_on: bool) {}
+    pub(super) fn beep_result(_on: bool, _ok: bool) {}
+
+    pub(super) fn start_overlay(_mode: OverlayMode) -> Option<String> {
+        None
+    }
+
+    pub(super) fn set_failed(_reason: &str) {}
+    pub(super) fn set_session_view(_ctx: &Context, _c: &Config) {}
+    pub(super) fn set_waiting(_startup: bool) {}
+    pub(super) fn warn_panel(_msg: impl Into<String>) {}
+    pub(super) fn clear_series_notices() {}
+    pub(super) fn set_folder_failed() {}
+    pub(super) fn set_pause(_next: usize, _pause: Duration) {}
+    pub(super) fn set_preparing(_index: usize) {}
+    pub(super) fn set_flying(_index: usize) {}
+    pub(super) fn set_writing(_index: usize) {}
+
+    pub(super) fn overlay_record(_run_id: u64) -> Option<OverlayRecord> {
+        Some(OverlayRecord {
+            mode: OverlayMode::Off,
+            shown_while_measuring: false,
+        })
+    }
+
+    pub(super) fn inactive_loop(_hotkey: &mut Hotkey, _key_name: &str, _beep_on: bool, _why: &str) {}
+
+    pub(super) fn sleep_answering(
+        d: Duration,
+        _hotkey: &mut Hotkey,
+        _key_name: &str,
+        _beep_on: bool,
+        _waited_s: f64,
+        _wait_s: f64,
+    ) {
+        let end = Instant::now() + d;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() || STOP.load(Ordering::Relaxed) {
+                return;
+            }
+            sleep(left.min(Duration::from_millis(50)));
+        }
+    }
+
+    pub(super) struct Tally;
+
+    impl Tally {
+        pub(super) fn of(_docs: &[(String, Value)]) -> Self {
+            Self
+        }
+
+        pub(super) fn finish(self, _ok: bool, _cancelled: bool, _files_ok: bool, _folder: &str) {}
     }
 }
 
@@ -568,6 +882,7 @@ fn exit_process(code: u32) -> ! {
 /// Entry of the worker thread.
 pub fn run() {
     log::install_panic_hook();
+    crate::mark_runner_loaded("load-time thread\n");
     let paths = Paths::detect();
     // No fallback elsewhere: with its folder not writable the session is
     // not logged (BenchFlight writes nothing outside its own folder).
@@ -577,31 +892,22 @@ pub fn run() {
     let mut warnings = Vec::new();
     let mut config = load_config(&paths.ini, &mut warnings);
     config.apply_env(|k| std::env::var(k).ok(), &mut warnings);
+    #[cfg(not(feature = "interactive"))]
+    if !config.auto_start {
+        info!("headless build: auto_start enabled automatically");
+        config.auto_start = true;
+    }
     for w in &warnings {
         warn!("{w}");
     }
     // The overlay comes up before the setup, so it can show a failed setup
     // too. It stays hidden until there is something to show.
-    let overlay_note = match overlay::start(config.overlay) {
-        Ok(()) => {
-            if config.overlay != OverlayMode::Off {
-                info!(
-                    "overlay: {} (a window of its own above the game: click-through, never focused, not drawn into the frames)",
-                    config.overlay.key()
-                );
-            }
-            None
-        }
-        Err(e) => {
-            warn!("overlay off for this session: {e}");
-            Some(format!("overlay: off for this session ({e})"))
-        }
-    };
+    let overlay_note = ui::start_overlay(config.overlay);
     log::flush();
     // Only a harness run ends the process: an interactive session with a
     // leftover `exit_after_run` keeps playing when BenchFlight cannot start.
     let exit_on_fail = config.auto_start && config.exit_after_run;
-    let mut hotkey = Hotkey::new(config.hotkey_vk);
+    let mut hotkey = ui::Hotkey::new(config.hotkey_vk);
     let (key_name, beep_on) = (config.hotkey_name.clone(), config.beep);
     match setup(paths, config, warnings, &mut hotkey) {
         Ok((mut ctx, rt)) => {
@@ -612,63 +918,22 @@ pub fn run() {
             error!("setup failed: {e}");
             error!("BenchFlight is inactive for this session; it does not change the title");
             log::flush();
-            overlay::set_stage(Stage::Failed { reason: e.clone(), since: Instant::now() });
-            beep(beep_on, BEEP_FAIL);
+            ui::set_failed(&e);
+            ui::beep_fail(beep_on);
             if exit_on_fail {
                 exit_process(EXIT_SETUP_FAILED);
             }
-            inactive_loop(&mut hotkey, &key_name, beep_on, &e);
+            ui::inactive_loop(&mut hotkey, &key_name, beep_on, &e);
         }
     }
     log::flush();
-}
-
-/// After a failed setup the hotkey still answers: the failure sound, a log
-/// line and the overlay's failure panel, so a press is never silent.
-fn inactive_loop(hotkey: &mut Hotkey, key_name: &str, beep_on: bool, why: &str) {
-    while !STOP.load(Ordering::Relaxed) {
-        if hotkey.pressed() {
-            warn!("{key_name} ignored: BenchFlight is off for this session ({why})");
-            log::flush();
-            overlay::set_stage(Stage::Failed { reason: why.to_owned(), since: Instant::now() });
-            beep(beep_on, BEEP_FAIL);
-        }
-        sleep(Duration::from_millis(50));
-    }
-}
-
-/// Sleeps `d` during the image search, answering the hotkey: the game build
-/// is not found yet, so a press gets the failure sound, a log line and the
-/// overlay's notice instead of silence.
-fn sleep_answering(d: Duration, hotkey: &mut Hotkey, key_name: &str, beep_on: bool, waited_s: f64, wait_s: f64) {
-    let end = Instant::now() + d;
-    loop {
-        if hotkey.pressed() {
-            let limit = if wait_s > 0.0 { format!(" (gives up after {wait_s:.0} s)") } else { String::new() };
-            warn!(
-                "{key_name} ignored: still looking for title build {} after {waited_s:.0} s{limit}",
-                title::BUILD_NAME
-            );
-            log::flush();
-            overlay::notice(format!(
-                "{key_name}: still looking for game build {} ({waited_s:.0} s){limit}",
-                title::BUILD_NAME
-            ));
-            beep(beep_on, BEEP_FAIL);
-        }
-        let left = end.saturating_duration_since(Instant::now());
-        if left.is_zero() || STOP.load(Ordering::Relaxed) {
-            return;
-        }
-        sleep(left.min(Duration::from_millis(50)));
-    }
 }
 
 fn setup(
     paths: Paths,
     config: Config,
     warnings: Vec<String>,
-    hotkey: &mut Hotkey,
+    hotkey: &mut ui::Hotkey,
 ) -> Result<(Context, &'static Runtime), String> {
     let mut notes: Vec<String> = warnings.iter().map(|w| format!("config: {w}")).collect();
     let route = load_route(&paths.root, &config)?;
@@ -718,39 +983,72 @@ fn setup(
     info!("sha256 of {}: {mod_sha256}", file_name_of(&paths.module));
     log::flush();
 
-    let module_handle = || {
-        // SAFETY: plain query; may legitimately return NULL.
-        let h = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) };
-        (!h.is_null()).then_some(h as usize)
+    let (prep, effective_source) = if let Some(existing) = boot::prepared() {
+        let prep = existing.as_ref().map_err(Clone::clone)?;
+        (prep, prep.check.image.source)
+    } else {
+        let module_handle = || {
+            // SAFETY: plain query; may legitimately return NULL.
+            let h = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) };
+            (!h.is_null()).then_some(h as usize)
+        };
+        let started = Instant::now();
+        let img = image::wait_for_image(
+            &Process,
+            crate::port_base_hint,
+            module_handle,
+            config.image_wait_s,
+            || STOP.load(Ordering::Relaxed),
+            || started.elapsed().as_secs_f64(),
+            |d| {
+                log::flush();
+                let waited = started.elapsed().as_secs_f64();
+                ui::sleep_answering(d, hotkey, &config.hotkey_name, config.beep, waited, config.image_wait_s);
+            },
+            |s| info!("{s}"),
+        )?;
+        // When a boot patcher is registered and the port has not called
+        // `*_on_title_mapped`, wait until a thread runs title code (meaning no
+        // mapped-title callback is coming) before claiming worker fallback.
+        if boot::active().is_some() && boot::prepared().is_none() {
+            while boot::prepared().is_none()
+                && !boot::title_code_running(img.base, title::PE_SIZE_OF_IMAGE as usize)
+            {
+                if STOP.load(Ordering::Relaxed) {
+                    return Err("stopped while waiting for title code to start".to_owned());
+                }
+                sleep(Duration::from_millis(1));
+            }
+        }
+        let prep = boot::claim_and_prepare(img.base, BootTiming::WorkerFallback)
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let source = if prep.check.image.source == BaseSource::PortCallback {
+            BaseSource::PortCallback
+        } else {
+            img.source
+        };
+        (prep, source)
     };
-    let started = Instant::now();
-    let img = image::wait_for_image(
-        &Process,
-        module_handle,
-        config.image_wait_s,
-        || STOP.load(Ordering::Relaxed),
-        || started.elapsed().as_secs_f64(),
-        |d| {
-            log::flush();
-            let waited = started.elapsed().as_secs_f64();
-            sleep_answering(d, hotkey, &config.hotkey_name, config.beep, waited, config.image_wait_s);
-        },
-        |s| info!("{s}"),
-    )?;
-    let check: BuildCheck = image::verify_build(&Process, img);
+    let check: &BuildCheck = &prep.check;
+    let img = check.image;
     info!(
         "title image at {:#x} (found via {}), build {} verification: {}",
         img.base,
-        img.source.name(),
+        effective_source.name(),
         title::BUILD_NAME,
         if check.verified() { "passed" } else { "FAILED" }
     );
     if !check.verified() {
         return Err(format!("build check failed: {}", check.problems().join("; ")));
     }
+    for n in &prep.notes {
+        info!("{n}");
+        notes.push(n.clone());
+    }
     // Named only now: a process that is not the title is never named.
     info!("host {host_name}, sha256 {port_sha256}");
-    let settings = Reader::new(&check);
+    let settings = Reader::new(check);
     match &settings {
         Ok(_) => info!("settings reader on: all {} settings sites match", title::settings::SITES.len()),
         Err(e) => warn!("{e}: every run records its settings as unavailable"),
@@ -794,13 +1092,22 @@ fn setup(
             if h.unwind_registered { "registered" } else { "NOT registered" }
         );
     }
+    let mut sites = check.site_list();
+    for s in &prep.boot_sites {
+        let name = if s.name.starts_with("boot:") {
+            s.name.to_owned()
+        } else {
+            format!("boot:{}", s.name)
+        };
+        sites.push((name, s.state.describe()));
+    }
     let build = BuildInfo {
         title_build: title::BUILD_NAME.to_owned(),
         verified: true,
         image_base: img.base as u64,
-        base_source: img.source.name().to_owned(),
+        base_source: effective_source.name().to_owned(),
         pe_timestamp: img.pe.map(|p| p.timestamp),
-        sites: check.site_list(),
+        sites,
     };
     let ctx = Context {
         config,
@@ -818,18 +1125,9 @@ fn setup(
     Ok((ctx, rt))
 }
 
-fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut Hotkey) {
+fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
     let c = ctx.config.clone();
-    overlay::update(|v| {
-        v.route = ctx.route.route.name.clone();
-        v.hotkey = c.hotkey_name.clone();
-        v.harness = c.auto_start;
-        v.plan = c.run_plan();
-        v.runs_total = c.series_runs.unwrap_or(c.measured_runs);
-        v.warmup_s = ctx.route.route.warmup_s;
-        v.duration_s = ctx.route.route.duration_s;
-        v.pause_s = c.between_runs_pause_s;
-    });
+    ui::set_session_view(ctx, &c);
     if c.auto_start {
         // Only a session that ends with its series loses the title's story
         // introduction (see `crate::startup`).
@@ -844,7 +1142,7 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut Hotkey) {
             if skip { " and the end of the title's start-up scripts" } else { "" },
             c.auto_start_delay_s
         );
-        overlay::set_stage(Stage::Waiting { startup: skip });
+        ui::set_waiting(skip);
         // No limit of its own: the outer harness's timeout ends a session
         // whose world never comes up; the log says how long it waited.
         let mut live_since: Option<Instant> = None;
@@ -890,32 +1188,36 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut Hotkey) {
         if c.exit_after_run {
             exit_process(if ok { EXIT_OK } else { EXIT_INVALID_RUN });
         }
-    } else {
-        info!("ready: press {} in game to start a series, again to cancel", c.hotkey_name);
-        overlay::set_stage(Stage::Ready { since: Instant::now() });
     }
-    loop {
-        if STOP.load(Ordering::Relaxed) {
-            return;
+    #[cfg(feature = "interactive")]
+    {
+        if !c.auto_start {
+            info!("ready: press {} in game to start a series, again to cancel", c.hotkey_name);
+            ui::set_ready();
         }
-        log::flush();
-        if hotkey.pressed() {
-            if let Some(why) = runtime_fault(rt) {
-                warn!("{} ignored: {why}; restart the game to benchmark again", c.hotkey_name);
-                overlay::notice(format!(
-                    "{} ignored: BenchFlight stopped after an internal error · restart the game",
-                    c.hotkey_name
-                ));
-                beep(c.beep, BEEP_FAIL);
-            } else if rt.title.live().world_live() {
-                run_series(ctx, rt, hotkey);
-            } else {
-                warn!("{} ignored: the world is not live (menu, pause or loading)", c.hotkey_name);
-                overlay::notice(format!("{} ignored: not in the game world (menu, pause or loading)", c.hotkey_name));
-                beep(c.beep, BEEP_FAIL);
+        loop {
+            if STOP.load(Ordering::Relaxed) {
+                return;
             }
+            log::flush();
+            if hotkey.pressed() {
+                if let Some(why) = runtime_fault(rt) {
+                    warn!("{} ignored: {why}; restart the game to benchmark again", c.hotkey_name);
+                    ui::notice(format!(
+                        "{} ignored: BenchFlight stopped after an internal error · restart the game",
+                        c.hotkey_name
+                    ));
+                    ui::beep_fail(c.beep);
+                } else if rt.title.live().world_live() {
+                    run_series(ctx, rt, hotkey);
+                } else {
+                    warn!("{} ignored: the world is not live (menu, pause or loading)", c.hotkey_name);
+                    ui::notice(format!("{} ignored: not in the game world (menu, pause or loading)", c.hotkey_name));
+                    ui::beep_fail(c.beep);
+                }
+            }
+            sleep(Duration::from_millis(50));
         }
-        sleep(Duration::from_millis(50));
     }
 }
 
@@ -950,7 +1252,7 @@ enum Flown {
 /// Flies the run plan; `true` if every measured run is valid and every file
 /// of the series was written (a process that flies only the prewarm run of
 /// the runner's fresh-process mode: if that run is valid).
-fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut Hotkey) -> bool {
+fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> bool {
     let c = &ctx.config;
     let started = now_utc();
     let folder = match &c.series_dir {
@@ -962,21 +1264,13 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut Hotkey) -> bool 
             &series_folder_name(&started, &ctx.route.route.name, &c.label),
         ),
     };
-    overlay::update(|v| {
-        v.warnings.clear();
-        v.notice = None;
-    });
+    ui::clear_series_notices();
     let (series_id, dir) = match folder {
         Ok(f) => f,
         Err(e) => {
             error!("cannot create the series folder: {e}");
-            overlay::set_stage(Stage::Finished(Outcome {
-                tone: Tone::Bad,
-                headline: "Series not started: the results folder cannot be made".into(),
-                detail: "Details: BenchFlight.log".into(),
-                since: Instant::now(),
-            }));
-            beep(c.beep, BEEP_FAIL);
+            ui::set_folder_failed();
+            ui::beep_fail(c.beep);
             return false;
         }
     };
@@ -1007,7 +1301,7 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut Hotkey) -> bool 
     for (i, kind) in plan.iter().copied().enumerate() {
         if i > 0 {
             let pause = Duration::from_secs_f64(c.between_runs_pause_s.max(0.0));
-            overlay::set_stage(Stage::Pause { next: i, until: Instant::now() + pause });
+            ui::set_pause(i, pause);
             if !pause_between(c.between_runs_pause_s, hotkey) {
                 info!("series cancelled during the pause");
                 cancelled = true;
@@ -1016,7 +1310,7 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut Hotkey) -> bool 
         }
         let run_started = now_utc();
         let flown = fly(ctx, rt, kind, i, hotkey, &mut cancel);
-        overlay::set_stage(Stage::Writing { index: i });
+        ui::set_writing(i);
         let flight = match flown {
             Flown::Result(flight) => *flight,
             Flown::Skipped(reason) => {
@@ -1085,68 +1379,16 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut Hotkey) -> bool 
             break;
         }
     }
-    let tally = Tally::of(&docs);
+    let tally = ui::Tally::of(&docs);
     files_ok &= write_series_files(ctx, &dir, &series_id, docs, cancelled);
     let ok = all_valid && files_ok && !cancelled;
     if !files_ok {
         error!("a file of the series was not written: the series does not pass");
     }
-    overlay::set_stage(Stage::Finished(tally.outcome(ok, cancelled, files_ok, &shown_dir(&dir, &ctx.paths.root))));
-    beep(c.beep, if ok { BEEP_OK } else { BEEP_FAIL });
+    tally.finish(ok, cancelled, files_ok, &shown_dir(&dir, &ctx.paths.root));
+    ui::beep_result(c.beep, ok);
     log::flush();
     ok
-}
-
-/// The measured runs of a series as the overlay sums them up at its end.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Tally {
-    measured: usize,
-    valid: usize,
-    /// Means over the valid measured runs (as the series summary takes them).
-    avg_fps: Option<f64>,
-    low_1pct_fps: Option<f64>,
-}
-
-impl Tally {
-    fn of(docs: &[(String, Value)]) -> Self {
-        let measured: Vec<&Value> = docs
-            .iter()
-            .map(|(_, d)| d)
-            .filter(|d| d["is_warmup_run"] != Value::Bool(true))
-            .collect();
-        let valid: Vec<&Value> = measured.iter().copied().filter(|d| d["valid"] == Value::Bool(true)).collect();
-        let mean = |key: &str| {
-            let v: Vec<f64> = valid.iter().filter_map(|d| d[key].as_f64()).collect();
-            (!v.is_empty() && v.len() == valid.len()).then(|| v.iter().sum::<f64>() / v.len() as f64)
-        };
-        Self { measured: measured.len(), valid: valid.len(), avg_fps: mean("avg_fps"), low_1pct_fps: mean("low_1pct_avg_fps") }
-    }
-
-    /// What the overlay says at the end of the series.
-    fn outcome(&self, ok: bool, cancelled: bool, files_ok: bool, folder: &str) -> Outcome {
-        let (tone, headline, detail) = if !files_ok {
-            (Tone::Bad, "A file of the series was not written".to_owned(), "Details: BenchFlight.log".to_owned())
-        } else if cancelled {
-            (
-                Tone::Warn,
-                "Series cancelled".to_owned(),
-                format!("{} measured run(s) written · {folder}", self.measured),
-            )
-        } else if ok {
-            let headline = match (self.avg_fps, self.low_1pct_fps) {
-                (Some(a), Some(l)) => format!("Done! Avg {a:.1} FPS · 1% Low {l:.1}"),
-                _ => "Done! Prewarm run written".to_owned(),
-            };
-            (Tone::Good, headline, format!("{} valid run(s) · saved to {folder}", self.valid))
-        } else {
-            (
-                Tone::Bad,
-                format!("Finished: {} of {} measured runs valid", self.valid, self.measured),
-                "Invalid runs are left out of the summary · details: BenchFlight.log".to_owned(),
-            )
-        };
-        Outcome { tone, headline, detail, since: Instant::now() }
-    }
 }
 
 /// Whether a run's validity decides the series' outcome (and the exit
@@ -1291,11 +1533,12 @@ fn skipped_result(kind: RunKind, reason: &str) -> RunResult {
         story_intro: None,
         measure_start_qpc: None,
         measure_end_qpc: None,
+        checkpoint_qpcs: Vec::new(),
     }
 }
 
 /// Waits between runs; `false` if the user cancelled or BenchFlight stops.
-fn pause_between(seconds: f64, hotkey: &mut Hotkey) -> bool {
+fn pause_between(seconds: f64, hotkey: &mut ui::Hotkey) -> bool {
     let end = Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
     while Instant::now() < end {
         if hotkey.pressed() || STOP.load(Ordering::Relaxed) {
@@ -1391,13 +1634,13 @@ fn frame_generation_check(trace: &Result<PresentTrace, TraceError>, result: &Run
 /// happens before the engine starts; during the run the worker only reads
 /// the status copy and takes the engine lock for cancel, watchdog and the
 /// result.
-fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey: &mut Hotkey, cancel: &mut bool) -> Flown {
+fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey: &mut ui::Hotkey, cancel: &mut bool) -> Flown {
     let c = &ctx.config;
     if let Some(why) = runtime_fault(rt) {
         error!("{}: not flown: {why}", kind.stem());
         return Flown::Skipped(reasons::INTERNAL_ERROR.into());
     }
-    overlay::set_stage(Stage::Preparing { index });
+    ui::set_preparing(index);
     // A restore left over from a watchdog-ended run must happen first.
     let t0 = Instant::now();
     let late = rt.status().restore_pending;
@@ -1464,7 +1707,7 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
             kind.stem()
         );
         let verdict = before.split(' ').next().unwrap_or(&before);
-        overlay::warn(format!("Background load before a run: {verdict}"));
+        ui::warn_panel(format!("Background load before a run: {verdict}"));
     }
     match read_settings(&ctx.settings, &Process) {
         Ok(s) => {
@@ -1474,7 +1717,7 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
                     [] => info!("preset {}: the settings in effect match it", c.preset.key()),
                     problems => {
                         warn!("preset {}: {}", c.preset.key(), problems.join("; "));
-                        overlay::warn(format!("The settings differ from preset {}", c.preset.key()));
+                        ui::warn_panel(format!("The settings differ from preset {}", c.preset.key()));
                     }
                 }
             }
@@ -1499,10 +1742,10 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
             "{}: first flight of this game process: the title's shader, pipeline and streaming caches start cold (warmup_runs = 1 flies a prewarm run first)",
             kind.stem()
         );
-        overlay::warn("First flight of this game: caches start cold (no prewarm run)");
+        ui::warn_panel("First flight of this game: caches start cold (no prewarm run)");
     }
-    overlay::set_stage(Stage::Flying { index });
-    beep(c.beep, BEEP_START);
+    ui::set_flying(index);
+    ui::beep_start(c.beep);
     info!(
         "{} started{} (hook calls so far: {} camera commits, {} script ticks)",
         kind.stem(),
@@ -1568,13 +1811,22 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
                     kind.stem()
                 );
                 if kind != RunKind::Prewarm {
-                    overlay::warn("A run started during the story introduction: not comparable");
+                    ui::warn_panel("A run started during the story introduction: not comparable");
                 }
             }
             Some(StoryIntro::Unknown) => warn!("{}: whether the story introduction ran could not be read", kind.stem()),
             Some(StoryIntro::NotRunning) => info!("{}: the story introduction was not running at the start", kind.stem()),
             None => {}
         }
+        let qpc_window = result
+            .measure_start_qpc
+            .zip(result.measure_end_qpc)
+            .filter(|&(s, e)| rt.qpc_freq > 0 && s <= e)
+            .map(|(start_ticks, end_ticks)| QpcWindow {
+                qpc_hz: rt.qpc_freq,
+                start_ticks,
+                end_ticks,
+            });
         let (telemetry, background) = samplers.map_or_else(|| (Telemetry::default(), None), Samplers::finish);
         let frame_generation = frame_generation_check(&trace, &result);
         drop(trace);
@@ -1593,7 +1845,8 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
                 settings,
                 first_flight_in_process: first_flight,
                 measurement_start_utc,
-                overlay: overlay::record(run_id),
+                qpc_window,
+                overlay: ui::overlay_record(run_id),
             },
         }));
     }
@@ -1602,7 +1855,8 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::tests::{Sim, plan};
+    use crate::engine::tests::{FREQ, Sim, plan};
+    use benchflight_model::config::OverlayMode;
     use benchflight_model::report::GpuInfo;
     use benchflight_model::verify;
 
@@ -1782,6 +2036,13 @@ mod tests {
                 first_flight_in_process: kind == RunKind::Prewarm,
                 // Every run starts its measurement at its own time (100 s apart).
                 measurement_start_utc: utc_of_qpc(1_000, 61_000, 1_000, 1_797_154_860_000 + 100_000 * i as u64),
+                qpc_window: result.measure_start_qpc.zip(result.measure_end_qpc).map(|(start_ticks, end_ticks)| {
+                    QpcWindow {
+                        qpc_hz: FREQ,
+                        start_ticks,
+                        end_ticks,
+                    }
+                }),
                 overlay: Some(OverlayRecord { mode: OverlayMode::BetweenRuns, shown_while_measuring: false }),
             };
             if kind != RunKind::Prewarm {
@@ -1814,6 +2075,11 @@ mod tests {
             );
             let start = ["2026-12-13T09:40:00.000Z", "2026-12-13T09:41:40.000Z", "2026-12-13T09:43:20.000Z"][i];
             assert_eq!(doc["run"]["measurement_start_utc"], Value::String(start.into()));
+            assert_eq!(doc["run"]["qpc_hz"], Value::from(FREQ));
+            assert!(matches!(
+                (doc["run"]["capture_start_qpc_ns"].as_u64(), doc["run"]["capture_end_qpc_ns"].as_u64()),
+                (Some(s), Some(e)) if s < e
+            ));
             validate_run(&doc).unwrap();
             // Re-read from disk and verify independently.
             let json = std::fs::read_to_string(dir.join(&file)).unwrap();
@@ -2114,8 +2380,11 @@ mod tests {
         assert!(decides_outcome(RunKind::Prewarm, false), "the prewarm-only process of the runner");
     }
 
+    #[cfg(feature = "interactive")]
     #[test]
     fn the_overlay_sums_up_the_series_at_its_end() {
+        use super::ui::Tally;
+        use crate::overlay::Tone;
         let doc = |prewarm: bool, valid: bool, avg: f64, low: f64| {
             serde_json::json!({ "is_warmup_run": prewarm, "valid": valid, "avg_fps": avg, "low_1pct_avg_fps": low })
         };

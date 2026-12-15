@@ -113,6 +113,10 @@ impl ScriptSide {
                         startup: std::mem::take(&mut self.startup),
                         ..Self::default()
                     };
+                } else if let Some(lock) = self.env.as_mut()
+                    && lock.target() != target
+                {
+                    lock.set_target(target.clone());
                 }
                 if self.failure.is_none() && self.restored.is_none() {
                     if !self.intro_checked {
@@ -237,9 +241,13 @@ impl ScriptSide {
     }
 
     fn ack(&mut self, ped: &impl PedWorld) -> Ack {
-        let (mut notes, weather_applied) = match &self.env {
-            Some(l) => (l.notes[self.notes_sent.min(l.notes.len())..].to_vec(), l.weather_applied()),
-            None => (Vec::new(), false),
+        let (mut notes, weather_applied, weather_failed) = match &self.env {
+            Some(l) => (
+                l.notes[self.notes_sent.min(l.notes.len())..].to_vec(),
+                l.weather_applied(),
+                l.weather_failed(),
+            ),
+            None => (Vec::new(), false, false),
         };
         self.notes_sent += notes.len();
         notes.append(&mut self.notes);
@@ -247,6 +255,7 @@ impl ScriptSide {
             run_id: self.run_id,
             env_applied: self.env_applied,
             weather_applied,
+            weather_failed,
             notes,
             player_bound: self.player.bound(),
             placed: self.player.updates,
@@ -279,6 +288,7 @@ mod tests {
                 time: Some((15, 0)),
                 weather: Some(weather.into()),
                 disable_dof: true,
+                ..EnvTarget::default()
             },
             follow,
         }
@@ -449,5 +459,42 @@ mod tests {
             .find(|a| a.restore.is_some());
         assert!(done.is_some());
         assert_eq!(s.debt.map(|d| run_name(d.run)).as_deref(), Some("run_01"));
+    }
+
+    #[test]
+    fn mid_flight_env_change_applies_and_restore_returns_original() {
+        let (w, e) = (FakeWorld::new(Vec3::new(0.0, 0.0, 0.0)), FakeEnv::new());
+        let mut s = ScriptSide::default();
+        // Start of run 1: 15:00 am_clear (index 1, dry -> zeroes wetness).
+        let a = s.tick(&run(1, None, "am_clear"), &w, &e, &none()).unwrap();
+        assert!(a.env_applied && a.weather_applied && !a.weather_failed);
+        assert_eq!(e.clock.get(), (15, 0, 0));
+        assert_eq!(e.weather.get().forced, 1);
+
+        // Mid-flight schedule transition on the SAME run_id: 22:00 rain (index 3).
+        let night = Order::Run {
+            run_id: 1,
+            kind: Some(RunKind::Measured(1)),
+            env: EnvTarget {
+                time: Some((22, 0)),
+                weather: Some("rain".into()),
+                disable_dof: true,
+                ..EnvTarget::default()
+            },
+            follow: None,
+        };
+        let a = s.tick(&night, &w, &e, &none()).unwrap();
+        assert!(a.env_applied && a.weather_applied && !a.weather_failed);
+        assert_eq!(e.clock.get(), (22, 0, 0));
+        assert_eq!(e.weather.get().forced, 3);
+
+        // Restore puts back the ORIGINAL pre-run state (21:47:13, weather 2/3, wetness, DoF 2).
+        let a = s.tick(&Order::Restore { run_id: 1 }, &w, &e, &none()).unwrap();
+        assert_eq!(a.restore.unwrap().environment, Some(true));
+        assert_eq!(e.clock.get(), (21, 47, 13));
+        assert_eq!(e.weather.get().forced, -1);
+        assert_eq!(e.weather.get().prev, 2);
+        assert_eq!(e.wet.get(), [0.7f32.to_bits(), 0.55f32.to_bits()]);
+        assert_eq!(e.dof.get(), Some((0x7FF0_0000_1000, 2)));
     }
 }

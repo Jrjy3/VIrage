@@ -11,7 +11,7 @@
 //!   bits (the upper register bits are then defined whatever the callee
 //!   reads); they are called on the script thread only.
 
-use benchflight_model::math::{Vec3, build_basis, pack_world_pos, unpack_world_pos};
+use benchflight_model::math::{Vec3, build_basis_roll, pack_world_pos, unpack_world_pos};
 
 use crate::engine::CameraWrite;
 use crate::envlock::{EnvAccess, WeatherState};
@@ -179,7 +179,7 @@ impl Title {
             let flags_ptr = frame.add(cf::FLAGS).cast::<u16>();
             let mut flags = flags_ptr.read_unaligned();
             if let Some(pose) = cam.pose {
-                let (r, f, u) = build_basis(pose.forward);
+                let (r, f, u) = build_basis_roll(pose.forward, cam.roll_rad);
                 frame.add(cf::RIGHT).cast::<[f32; 4]>().write_unaligned([r.x, r.y, r.z, 0.0]);
                 frame.add(cf::FORWARD).cast::<[f32; 4]>().write_unaligned([f.x, f.y, f.z, 0.0]);
                 frame.add(cf::UP).cast::<[f32; 4]>().write_unaligned([u.x, u.y, u.z, 0.0]);
@@ -425,6 +425,7 @@ mod tests {
                 pos,
                 forward: Vec3::new(0.0, -1.0, 0.0),
             }),
+            roll_rad: 0.0,
             fov_deg: Some(58.0),
             cut: false,
             disable_dof: true,
@@ -448,6 +449,7 @@ mod tests {
         let mut frame2 = frame;
         let release = CameraWrite {
             pose: None,
+            roll_rad: 0.0,
             fov_deg: None,
             cut: true,
             disable_dof: false,
@@ -456,6 +458,28 @@ mod tests {
         unsafe { t.write_camera(frame2.as_mut_ptr(), &release) };
         assert_eq!(frame2[..0xA4], frame[..0xA4]);
         assert_eq!(u16::from_le_bytes([frame2[0xA4], frame2[0xA5]]), 0x0100 | 0x0001 | 0x000C);
+
+        // Non-zero roll rotates Right and Up around Forward (`+pi/2` looking +Y: Right -> -Z, Up -> +X).
+        let mut rolled = [0u8; cam_frame::SIZE];
+        let banked = CameraWrite {
+            pose: Some(Pose {
+                pos: Vec3::new(0.0, 0.0, 10.0),
+                forward: Vec3::new(0.0, 1.0, 0.0),
+            }),
+            roll_rad: std::f32::consts::FRAC_PI_2,
+            fov_deg: None,
+            cut: false,
+            disable_dof: false,
+        };
+        // SAFETY: a full-size local camFrame.
+        unsafe { t.write_camera(rolled.as_mut_ptr(), &banked) };
+        let rf32 = |o: usize| f32::from_le_bytes(rolled[o..o + 4].try_into().unwrap());
+        let right = Vec3::new(rf32(cam_frame::RIGHT), rf32(cam_frame::RIGHT + 4), rf32(cam_frame::RIGHT + 8));
+        let fwd = Vec3::new(rf32(cam_frame::FORWARD), rf32(cam_frame::FORWARD + 4), rf32(cam_frame::FORWARD + 8));
+        let up = Vec3::new(rf32(cam_frame::UP), rf32(cam_frame::UP + 4), rf32(cam_frame::UP + 8));
+        assert!(right.dist(Vec3::new(0.0, 0.0, -1.0)) < 1e-5, "{right:?}");
+        assert!(fwd.dist(Vec3::new(0.0, 1.0, 0.0)) < 1e-5, "{fwd:?}");
+        assert!(up.dist(Vec3::new(1.0, 0.0, 0.0)) < 1e-5, "{up:?}");
     }
 
     #[test]

@@ -229,6 +229,46 @@
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
           "description": "UTC wall time of the measurement's time origin (elapsed_ms = 0) with milliseconds, e.g. 2026-12-13T14:33:31.612Z; null if the run never reached its measurement"
         },
+        "qpc_hz": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "QueryPerformanceFrequency ticks per second for the measurement QPC window; null when not recorded or absent in older documents"
+        },
+        "capture_start_qpc_ticks": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "QueryPerformanceCounter tick count at the start of the measurement window (elapsed_ms = 0); null when not recorded"
+        },
+        "capture_end_qpc_ticks": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "QueryPerformanceCounter tick count of the last measured frame; null when not recorded"
+        },
+        "capture_start_qpc_ns": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Start of the half-open [capture_start_qpc_ns, capture_end_qpc_ns) collector alignment interval in nanoseconds (128-bit integer conversion from capture_start_qpc_ticks and qpc_hz); null when not recorded"
+        },
+        "capture_end_qpc_ns": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "End of the half-open [capture_start_qpc_ns, capture_end_qpc_ns) collector alignment interval in nanoseconds (128-bit integer conversion from capture_end_qpc_ticks and qpc_hz); null when not recorded"
+        },
         "label": {
           "type": "string",
           "description": "free tag from the INI (port name / version)"
@@ -328,12 +368,13 @@
         },
         "base_source": {
           "enum": [
+            "port_callback",
             "preferred",
             "module_handle",
             "allocation_scan",
             "anchor_scan"
           ],
-          "description": "how the title image was found: preferred base, module handle, allocation walk or code anchors"
+          "description": "how the title image was found: port callback (victory_on_title_mapped / kelvaroq_on_title_mapped), preferred base, module handle, allocation walk or code anchors"
         },
         "pe_timestamp": {
           "type": [

@@ -34,8 +34,8 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_PROTECTION_FLAGS, PAGE_READWRITE,
-    VirtualAlloc, VirtualProtect,
+    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_PROTECTION_FLAGS, PAGE_READWRITE, VirtualAlloc,
+    VirtualFree, VirtualProtect,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenThread, ResumeThread, Sleep, SuspendThread,
@@ -283,6 +283,29 @@ fn protect(addr: usize, len: usize, prot: PAGE_PROTECTION_FLAGS) -> Option<PAGE_
     (unsafe { VirtualProtect(addr as _, len, prot, &mut old) } != 0).then_some(old)
 }
 
+/// Allocates read-execute memory within ±2 GB of `near`, copies `code`
+/// while read-write, switches protection to `PAGE_EXECUTE_READ` (strict
+/// W^X), and flushes the instruction cache.
+pub(crate) fn alloc_exec_near(near: usize, code: &[u8]) -> Result<usize, HookError> {
+    if code.is_empty() {
+        return Err(HookError::NoMemory);
+    }
+    let size = code.len().checked_add(0xFFF).ok_or(HookError::NoMemory)? & !0xFFF;
+    let block = alloc_near(near, size).ok_or(HookError::NoMemory)?;
+    // SAFETY: `block` is a fresh read-write allocation of `size >= code.len()` bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(code.as_ptr(), block as *mut u8, code.len());
+    }
+    if protect(block, size, PAGE_EXECUTE_READ).is_none() {
+        // SAFETY: `block` was allocated by `alloc_near` above and is not in use.
+        unsafe { VirtualFree(block as _, 0, MEM_RELEASE) };
+        return Err(HookError::Protect);
+    }
+    // SAFETY: flushing the instruction cache for our freshly committed code block.
+    unsafe { FlushInstructionCache(GetCurrentProcess(), block as _, size) };
+    Ok(block)
+}
+
 /// `CONTEXT` with the 16-byte alignment that `GetThreadContext` and
 /// `RtlCaptureContext` require. windows-sys declares the struct `repr(C)`
 /// only, which gives it the 8 of its fields: on a stack slot that is not
@@ -334,17 +357,39 @@ fn other_threads() -> Vec<HANDLE> {
 static SUSPENDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Writes `bytes` over code at `target` while all other threads are
-/// suspended outside `[target + 1, target + len)`. Nothing in the suspended
-/// window allocates or takes a lock (a suspended thread may hold the heap
-/// lock): every buffer exists before the first `SuspendThread`.
+/// suspended outside `[target, target + bytes.len())` (or
+/// `(target, target + bytes.len())` when `allow_entry_rip` is `true`).
+///
+/// Strict W^X: flips the target pages to `PAGE_READWRITE` while all other
+/// threads are stopped, re-verifies `expected`, copies `bytes`, restores
+/// the previous page protection, flushes the instruction cache, then
+/// resumes all threads. Nothing in the suspended window allocates or takes
+/// a lock (a suspended thread may hold the heap lock): every buffer exists
+/// before the first `SuspendThread`.
 ///
 /// `expected` (at least `bytes.len()` long) must still be at `target` once
 /// every other thread is stopped: the caller's own comparison ran while
 /// other threads (another tool installing its hook) could still write.
-fn patch_code(target: usize, bytes: &[u8], expected: &[u8]) -> Result<(), HookError> {
+pub(crate) fn patch_code_checked(
+    target: usize,
+    bytes: &[u8],
+    expected: &[u8],
+    allow_entry_rip: bool,
+) -> Result<(), HookError> {
+    if bytes.len() > expected.len() {
+        return Err(HookError::Mismatch);
+    }
+    let span = expected.len();
+    let Some(end) = target.checked_add(bytes.len()) else {
+        return Err(HookError::Unreadable);
+    };
+    if target.checked_add(span).is_none() {
+        return Err(HookError::Unreadable);
+    }
+    if span == 0 {
+        return Ok(());
+    }
     let _one = SUSPENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    debug_assert!(expected.len() >= bytes.len());
-    let span = bytes.len().max(expected.len());
     let threads = other_threads();
     let mut suspended = vec![false; threads.len()];
     let close_all = |threads: &[HANDLE]| {
@@ -377,32 +422,35 @@ fn patch_code(target: usize, bytes: &[u8], expected: &[u8]) -> Result<(), HookEr
                 break;
             }
             let rip = ctx.0.Rip as usize;
-            if rip > target && rip < target + bytes.len() {
+            let in_window = if allow_entry_rip {
+                rip > target && rip < end
+            } else {
+                (target..end).contains(&rip)
+            };
+            if in_window {
                 busy = true;
                 result = Err(HookError::Busy);
                 break;
             }
         }
         if !busy {
-            result = match protect(target, span, PAGE_EXECUTE_READWRITE) {
+            result = match protect(target, span, PAGE_READWRITE) {
                 Some(old) => {
-                    // SAFETY: the range is readable and writable now and no
-                    // other thread runs (or is stopped) inside it. Comparing
-                    // two slices allocates nothing.
+                    // SAFETY: the range is readable and writable (never
+                    // executable while writable) and every other thread is
+                    // suspended outside it. Comparing two slices allocates
+                    // nothing.
                     let current = unsafe { std::slice::from_raw_parts(target as *const u8, expected.len()) };
                     let r = if current == expected {
-                        // SAFETY: as above.
+                        // SAFETY: as above; `bytes.len() <= expected.len()`.
                         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), target as *mut u8, bytes.len()) };
                         Ok(())
                     } else {
                         Err(HookError::Changed)
                     };
-                    // SAFETY: restores the protection read above; flushing
-                    // our own process's code.
-                    unsafe {
-                        protect(target, span, old);
-                        FlushInstructionCache(GetCurrentProcess(), target as _, bytes.len());
-                    }
+                    let _ = protect(target, span, old);
+                    // SAFETY: flushing our own process's instruction cache.
+                    unsafe { FlushInstructionCache(GetCurrentProcess(), target as _, bytes.len()) };
                     r
                 }
                 None => Err(HookError::Protect),
@@ -422,6 +470,10 @@ fn patch_code(target: usize, bytes: &[u8], expected: &[u8]) -> Result<(), HookEr
     }
     close_all(&threads);
     result
+}
+
+fn patch_code(target: usize, bytes: &[u8], expected: &[u8]) -> Result<(), HookError> {
+    patch_code_checked(target, bytes, expected, true)
 }
 
 /// Installs an entry detour at `target`, whose first bytes must equal
@@ -799,5 +851,27 @@ mod tests {
         // SAFETY: as above.
         let r = unsafe { install(g, title::COMMIT_RENDERED_FRAME.bytes, count_only) };
         assert_eq!(r, Err(HookError::Mismatch));
+    }
+
+    #[test]
+    fn alloc_exec_near_and_strict_patch_code_enforce_wx() {
+        let near = alloc_exec_near_and_strict_patch_code_enforce_wx as *const () as usize;
+        assert_eq!(alloc_exec_near(near, &[]), Err(HookError::NoMemory));
+        // `mov eax, 42; ret`
+        let original = [0xB8u8, 42, 0, 0, 0, 0xC3];
+        let p = alloc_exec_near(near, &original).unwrap();
+        assert!((p as i64 - near as i64).unsigned_abs() < 0x8000_0000);
+        assert!(mem::query(p).is_some_and(|r| r.executable && !r.writable));
+        // SAFETY: `p` holds `mov eax, 42; ret` (win64 `fn() -> u32`).
+        let call: extern "system" fn() -> u32 = unsafe { std::mem::transmute(p) };
+        assert_eq!(call(), 42);
+        // Patch to `mov eax, 7; ret` with `allow_entry_rip = false`.
+        let replacement = [0xB8u8, 7, 0, 0, 0];
+        assert_eq!(patch_code_checked(p, &replacement, &original, false), Ok(()));
+        assert!(mem::query(p).is_some_and(|r| r.executable && !r.writable));
+        assert_eq!(call(), 7);
+        // Reject replacement longer than expected without touching memory.
+        assert_eq!(patch_code_checked(p, &[0x90; 7], &original, false), Err(HookError::Mismatch));
+        assert_eq!(call(), 7);
     }
 }

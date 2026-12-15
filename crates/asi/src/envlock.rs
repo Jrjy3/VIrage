@@ -4,17 +4,53 @@
 //! start of the warm-up (scripts cannot drift it), and restored exactly to
 //! the values found before the first change.
 
+use benchflight_model::scenario::{DensityTarget, EnvState, WeatherTarget};
+
 /// What the run wants; empty = leave the title alone.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct EnvTarget {
     pub time: Option<(u8, u8)>,
     pub weather: Option<String>,
+    /// Pre-resolved RAGE weather `(hash, dry)` when specified by hash rather
+    /// than name (used when `weather` is `None`).
+    pub weather_override: Option<(u32, bool)>,
     pub disable_dof: bool,
+    pub density: DensityTarget,
 }
 
 impl EnvTarget {
+    /// Builds an [`EnvTarget`] from a model [`EnvState`].
+    pub fn from_state(state: &EnvState) -> Self {
+        let (weather, weather_override) = match &state.weather {
+            Some(WeatherTarget::Name(name)) => (Some(name.clone()), None),
+            Some(WeatherTarget::Hash { hash, dry }) => (None, Some((*hash, *dry))),
+            None => (None, None),
+        };
+        Self {
+            time: state.time,
+            weather,
+            weather_override,
+            disable_dof: state.disable_dof,
+            density: state.density,
+        }
+    }
+
+    /// Resolved `(hash, dry)` if either a weather name or a raw hash override
+    /// is set.
+    pub fn resolved_weather(&self) -> Option<(u32, bool)> {
+        if let Some(name) = self.weather.as_deref() {
+            Some((joaat_lower(name), is_dry_weather(name)))
+        } else {
+            self.weather_override
+        }
+    }
+
+    pub fn has_weather(&self) -> bool {
+        self.weather.is_some() || self.weather_override.is_some()
+    }
+
     pub fn any(&self) -> bool {
-        self.time.is_some() || self.weather.is_some() || self.disable_dof
+        self.time.is_some() || self.has_weather() || self.disable_dof || self.density.any()
     }
 }
 
@@ -51,30 +87,23 @@ pub trait EnvAccess {
     /// `(manager, mode)` of the depth-of-field manager, if it exists.
     fn dof_mode(&self) -> Option<(usize, i32)>;
     fn set_dof_mode(&self, manager: usize, mode: i32) -> bool;
+    /// Sets optional per-frame pedestrian / vehicle density multipliers.
+    fn set_density_this_frame(&self, _ped: Option<f32>, _veh: Option<f32>) -> bool {
+        false
+    }
 }
 
 /// RAGE lowercase Jenkins one-at-a-time hash (`joaat`), as used for
 /// weather type names.
 pub fn joaat_lower(s: &str) -> u32 {
-    let mut h: u32 = 0;
-    for b in s.bytes() {
-        h = h.wrapping_add(u32::from(b.to_ascii_lowercase()));
-        h = h.wrapping_add(h << 10);
-        h ^= h >> 6;
-    }
-    h = h.wrapping_add(h << 3);
-    h ^= h >> 11;
-    h.wrapping_add(h << 15)
+    benchflight_model::scenario::joaat_lower(s)
 }
 
 /// Rain, storm and snow types keep their wetness; every other type is set
 /// "dry" (wetness accumulators zeroed), so a clear run never shows puddles
 /// left over from earlier weather.
 pub fn is_dry_weather(name: &str) -> bool {
-    let n = name.to_ascii_lowercase();
-    !["rain", "thunder", "storm", "wet", "snow", "drizzle"]
-        .iter()
-        .any(|w| n.contains(w))
+    benchflight_model::scenario::is_dry_weather(name)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +131,7 @@ pub struct EnvLock {
     dry: bool,
     saved: Option<Saved>,
     applied: Applied,
+    current_weather_applied: bool,
     weather_failed: bool,
     dof_missing: bool,
     /// Every depth-of-field manager object this lock switched off, with its
@@ -115,14 +145,14 @@ pub struct EnvLock {
 
 impl EnvLock {
     pub fn new(target: EnvTarget) -> Self {
-        let hash = target.weather.as_deref().map(joaat_lower);
-        let dry = target.weather.as_deref().is_some_and(is_dry_weather);
+        let resolved = target.resolved_weather();
         Self {
             target,
-            hash,
-            dry,
+            hash: resolved.map(|(h, _)| h),
+            dry: resolved.is_some_and(|(_, d)| d),
             saved: None,
             applied: Applied::default(),
+            current_weather_applied: false,
             weather_failed: false,
             dof_missing: false,
             dof_changed: Vec::new(),
@@ -131,9 +161,34 @@ impl EnvLock {
         }
     }
 
-    /// Weather actually locked (`false` if the name is unknown to the title).
+    /// Current target of this lock.
+    pub fn target(&self) -> &EnvTarget {
+        &self.target
+    }
+
+    /// Updates the target mid-flight while preserving the saved pre-run state,
+    /// applied restore flags, and tracked DoF managers.
+    pub fn set_target(&mut self, target: EnvTarget) {
+        let resolved = target.resolved_weather();
+        let new_hash = resolved.map(|(h, _)| h);
+        let new_dry = resolved.is_some_and(|(_, d)| d);
+        if new_hash != self.hash {
+            self.weather_failed = false;
+            self.current_weather_applied = false;
+        }
+        self.target = target;
+        self.hash = new_hash;
+        self.dry = new_dry;
+    }
+
+    /// Weather actually locked (`false` if the name/hash is unknown to the title).
     pub fn weather_applied(&self) -> bool {
-        self.applied.weather
+        self.current_weather_applied
+    }
+
+    /// Whether the current weather target permanently failed lookup.
+    pub fn weather_failed(&self) -> bool {
+        self.weather_failed
     }
 
     #[cfg(test)]
@@ -181,14 +236,16 @@ impl EnvLock {
                         }
                         env.set_weather_frozen(1);
                         self.applied.weather = true;
+                        self.current_weather_applied = true;
                         let w = env.weather();
                         done &= w.prev == idx && w.next == idx && w.forced == idx as i32 && w.frozen == 1;
                     }
                     None => {
                         self.weather_failed = true;
+                        self.current_weather_applied = false;
                         self.notes.push(format!(
                             "weather '{}' (hash {hash:#010x}) is not one of the title's {count} weather types: weather NOT locked",
-                            self.target.weather.as_deref().unwrap_or_default()
+                            self.target.weather.as_deref().unwrap_or("<hash>")
                         ));
                     }
                 }
@@ -213,6 +270,12 @@ impl EnvLock {
                 }
                 None => {}
             }
+        }
+        if self.target.density.any() {
+            let _ = env.set_density_this_frame(
+                self.target.density.pedestrian,
+                self.target.density.vehicle,
+            );
         }
         done
     }
@@ -272,6 +335,7 @@ pub(crate) mod tests {
         pub wet: Cell<[u32; 2]>,
         pub dof: Cell<Option<(usize, i32)>>,
         pub calls: RefCell<Vec<&'static str>>,
+        pub density_calls: RefCell<Vec<(Option<f32>, Option<f32>)>>,
     }
 
     impl FakeEnv {
@@ -285,6 +349,7 @@ pub(crate) mod tests {
                 wet: Cell::new([0.7f32.to_bits(), 0.55f32.to_bits()]),
                 dof: Cell::new(Some((0x7FF0_0000_1000, 2))),
                 calls: RefCell::new(Vec::new()),
+                density_calls: RefCell::new(Vec::new()),
             }
         }
     }
@@ -358,6 +423,10 @@ pub(crate) mod tests {
                 _ => false,
             }
         }
+        fn set_density_this_frame(&self, ped: Option<f32>, veh: Option<f32>) -> bool {
+            self.density_calls.borrow_mut().push((ped, veh));
+            true
+        }
     }
 
     fn target() -> EnvTarget {
@@ -365,6 +434,7 @@ pub(crate) mod tests {
             time: Some((15, 0)),
             weather: Some("am_clear".into()),
             disable_dof: true,
+            ..EnvTarget::default()
         }
     }
 
@@ -421,6 +491,7 @@ pub(crate) mod tests {
             time: None,
             weather: Some("no_such_weather".into()),
             disable_dof: false,
+            ..EnvTarget::default()
         });
         assert!(lock.apply(&env), "a permanent failure does not block the run");
         assert!(lock.apply(&env));
@@ -497,10 +568,50 @@ pub(crate) mod tests {
             time: None,
             weather: Some("rain".into()),
             disable_dof: false,
+            ..EnvTarget::default()
         });
         assert!(lock.apply(&env));
         assert_eq!(env.wet.get(), [0.7f32.to_bits(), 0.55f32.to_bits()]);
         assert!(lock.restore(&env));
         assert!(!env.calls.borrow().contains(&"set_wetness"));
+    }
+
+    #[test]
+    fn set_target_updates_mid_flight_and_restores_original_state() {
+        let env = FakeEnv::new();
+        let mut lock = EnvLock::new(target());
+        assert!(lock.apply(&env));
+        assert_eq!(env.clock.get(), (15, 0, 0));
+        assert_eq!(env.weather.get().forced, 1);
+
+        // Mid-flight transition via EnvState (hash weather + density + night clock).
+        let night = EnvState {
+            time: Some((22, 30)),
+            weather: Some(WeatherTarget::Hash {
+                hash: joaat_lower("rain"),
+                dry: false,
+            }),
+            disable_dof: true,
+            density: DensityTarget {
+                pedestrian: Some(0.4),
+                vehicle: Some(0.8),
+            },
+        };
+        let next = EnvTarget::from_state(&night);
+        assert!(next.any() && next.has_weather());
+        lock.set_target(next.clone());
+        assert_eq!(lock.target(), &next);
+        assert!(lock.apply(&env));
+        assert_eq!(env.clock.get(), (22, 30, 0));
+        assert_eq!(env.weather.get().forced, 3);
+        assert!(lock.weather_applied() && !lock.weather_failed());
+        assert_eq!(*env.density_calls.borrow(), vec![(Some(0.4), Some(0.8))]);
+
+        // Restore still puts back the pre-run original state (including wetness & DoF).
+        assert!(lock.restore(&env));
+        assert_eq!(env.clock.get(), (21, 47, 13));
+        assert_eq!(env.weather.get(), WeatherState { prev: 2, next: 3, forced: -1, frozen: 0 });
+        assert_eq!(env.wet.get(), [0.7f32.to_bits(), 0.55f32.to_bits()]);
+        assert_eq!(env.dof.get(), Some((0x7FF0_0000_1000, 2)));
     }
 }
