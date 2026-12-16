@@ -18,7 +18,12 @@
      no C runtime DLL (static CRT), no graphics DLL and no pdh.dll (DXGI and
      PDH are loaded at run time from System32 only, nothing is hooked); under
      -Headless also no user32.dll or gdi32.dll; exactly the exports DllMain,
-     InitializeASI, kelvaroq_on_title_mapped and victory_on_title_mapped.
+     InitializeASI, kelvaroq_on_title_mapped and victory_on_title_mapped,
+     compared case-sensitively, from the whole export address table (no
+     ordinal-only export, no forwarder). Both binaries must be x64 (COFF
+     machine 0x8664), with every section inside the file and every address
+     read from bytes the file stores. The runner imports no C runtime DLL and
+     exports nothing.
   5. dist\BenchFlight-<version>[-headless]\ gets mods\BenchFlight.asi,
      mods\BenchFlight.ini, mods\routes\*.flight, the runner (unless
      -SkipRunner), LICENSE, README.md, SOURCE.txt (where the source code of
@@ -143,7 +148,8 @@ foreach ($bin in $binaries) {
 
 function Read-PeDirectories([byte[]]$b) {
     $pe = [BitConverter]::ToInt32($b, 0x3C)
-    if ([BitConverter]::ToUInt32($b, $pe) -ne 0x4550) { throw 'not a PE file' }
+    if ($pe -lt 0 -or $pe + 24 -gt $b.Length -or [BitConverter]::ToUInt32($b, $pe) -ne 0x4550) { throw 'not a PE file' }
+    if ([BitConverter]::ToUInt16($b, $pe + 4) -ne 0x8664) { throw 'COFF machine is not x64 (0x8664)' }
     $sections = [BitConverter]::ToUInt16($b, $pe + 6)
     $optSize = [BitConverter]::ToUInt16($b, $pe + 20)
     $opt = $pe + 24
@@ -151,23 +157,30 @@ function Read-PeDirectories([byte[]]$b) {
     $table = $opt + $optSize
     $secs = for ($i = 0; $i -lt $sections; $i++) {
         $s = $table + 40 * $i
-        [pscustomobject]@{
-            Va  = [BitConverter]::ToUInt32($b, $s + 12)
-            Size = [Math]::Max([BitConverter]::ToUInt32($b, $s + 8), [BitConverter]::ToUInt32($b, $s + 16))
-            Raw = [BitConverter]::ToUInt32($b, $s + 20)
+        $sec = [pscustomobject]@{
+            Va      = [BitConverter]::ToUInt32($b, $s + 12)
+            Virtual = [BitConverter]::ToUInt32($b, $s + 8)
+            RawSize = [BitConverter]::ToUInt32($b, $s + 16)
+            Raw     = [BitConverter]::ToUInt32($b, $s + 20)
         }
+        if ([uint64]$sec.Raw + $sec.RawSize -gt $b.Length) { throw ('section {0} runs past the end of the file' -f $i) }
+        $sec
     }
     $toOffset = {
         param([uint32]$rva)
+        # Only bytes stored in the file: inside the section's virtual size and
+        # its raw data. Anything else is zero-filled memory, not file content.
         foreach ($s in $secs) {
-            if ($rva -ge $s.Va -and $rva -lt $s.Va + $s.Size) { return [int]($rva - $s.Va + $s.Raw) }
+            $size = [Math]::Min($s.Virtual, $s.RawSize)
+            if ($rva -ge $s.Va -and $rva -lt $s.Va + $size) { return [int]($rva - $s.Va + $s.Raw) }
         }
         throw ('RVA 0x{0:X} outside every section' -f $rva)
     }
     $cString = {
         param([int]$at)
         $end = $at
-        while ($b[$end] -ne 0) { $end++ }
+        while ($end -lt $b.Length -and $b[$end] -ne 0) { $end++ }
+        if ($end -ge $b.Length) { throw 'unterminated string' }
         return [Text.Encoding]::ASCII.GetString($b, $at, $end - $at)
     }
     $dir = $opt + 112 # PE32+: data directories
@@ -192,11 +205,28 @@ function Read-PeDirectories([byte[]]$b) {
     $exports = @()
     $expRva = [BitConverter]::ToUInt32($b, $dir)
     if ($expRva -ne 0) {
+        $expSize = [BitConverter]::ToUInt32($b, $dir + 4)
         $e = & $toOffset $expRva
+        $functions = [BitConverter]::ToUInt32($b, $e + 20)
         $count = [BitConverter]::ToUInt32($b, $e + 24)
-        $names = & $toOffset ([BitConverter]::ToUInt32($b, $e + 32))
-        for ($i = 0; $i -lt $count; $i++) {
-            $exports += & $cString (& $toOffset ([BitConverter]::ToUInt32($b, $names + 4 * $i)))
+        $eat = & $toOffset ([BitConverter]::ToUInt32($b, $e + 28))
+        # The whole export address table: an entry no name points to is an
+        # ordinal-only export, and an address inside the export directory is
+        # a forwarder to another DLL. The mod has neither.
+        $named = @{}
+        if ($count -gt 0) {
+            $names = & $toOffset ([BitConverter]::ToUInt32($b, $e + 32))
+            $ordinals = & $toOffset ([BitConverter]::ToUInt32($b, $e + 36))
+            for ($i = 0; $i -lt $count; $i++) {
+                $exports += & $cString (& $toOffset ([BitConverter]::ToUInt32($b, $names + 4 * $i)))
+                $named[[int][BitConverter]::ToUInt16($b, $ordinals + 2 * $i)] = $true
+            }
+        }
+        for ($i = 0; $i -lt $functions; $i++) {
+            $fn = [BitConverter]::ToUInt32($b, $eat + 4 * $i)
+            if ($fn -eq 0) { continue }
+            if (-not $named.ContainsKey($i)) { $exports += ('#ordinal{0}' -f $i) }
+            if ($fn -ge $expRva -and $fn -lt $expRva + $expSize) { $exports += ('#forwarder{0}' -f $i) }
         }
     }
     return [pscustomobject]@{ Imports = $imports; Exports = $exports }
@@ -212,8 +242,17 @@ $forbidden = $mod.Imports | Where-Object {
 }
 if ($forbidden) { throw "BenchFlight.asi must not import: $($forbidden -join ', ')" }
 $expected = @('DllMain', 'InitializeASI', 'kelvaroq_on_title_mapped', 'victory_on_title_mapped')
-if (Compare-Object ($mod.Exports | Sort-Object) ($expected | Sort-Object)) {
+if (Compare-Object -CaseSensitive ($mod.Exports | Sort-Object) ($expected | Sort-Object)) {
     throw "BenchFlight.asi exports $($mod.Exports -join ', '); expected exactly $($expected -join ', ')"
+}
+
+# The runner: a plain console program, statically linked to the C runtime.
+if (-not $SkipRunner) {
+    $runner = Read-PeDirectories ([IO.File]::ReadAllBytes($binaries[1]))
+    Write-Host "BenchFlightRunner.exe imports: $($runner.Imports -join ', ')"
+    $forbidden = $runner.Imports | Where-Object { $_ -match '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt-)' }
+    if ($forbidden) { throw "BenchFlightRunner.exe must not import: $($forbidden -join ', ')" }
+    if ($runner.Exports) { throw "BenchFlightRunner.exe must export nothing: $($runner.Exports -join ', ')" }
 }
 
 # --- 5: the distribution folder ---------------------------------------------
