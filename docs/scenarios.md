@@ -202,7 +202,10 @@ replace the path; the rest of the track is kept.
   A pass can then fly the same path at another speed: `speed_mps` (or
   `seconds`) in the pass stretches the replay to fit, the path and its views
   unchanged. Without either, the pass keeps the path's own duration.
-  `fast-drive` flies its path at 150 km/h, then at 220 km/h.
+  `fast-drive` flies its path at 150 km/h, then at 220 km/h. Above
+  200 km/h the game sometimes fails to spawn vehicles in time, so roads may
+  look emptier in the 220 km/h pass: that is the streaming limit the pass
+  shows, not a fault of the run.
 
 Then include the zone in a track (see below) and run it. The camera goes
 through the samples on a Catmull-Rom curve and turns between them; nothing
