@@ -2193,8 +2193,10 @@ mod tests {
     #[test]
     fn a_toml_track_loads_as_ordered_passes_and_unsupported_ones_fail_it() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut c = Config::default();
-        c.route = PathBuf::from(r"tracks\atlantic-day-night.toml");
+        let mut c = Config {
+            route: PathBuf::from(r"tracks\atlantic-day-night.toml"),
+            ..Config::default()
+        };
         let passes = load_routes(&repo, &c).unwrap();
         assert!(!passes.is_empty());
         for p in &passes {
