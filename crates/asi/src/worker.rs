@@ -63,8 +63,11 @@ static FLIGHTS: AtomicU32 = AtomicU32::new(0);
 
 /// Exit codes of the harness (`exit_after_run`).
 pub const EXIT_OK: u32 = 0;
-pub const EXIT_INVALID_RUN: u32 = 2;
-pub const EXIT_SETUP_FAILED: u32 = 3;
+// One namespace with the runner's codes (docs/failures.md): 0 success,
+// 21 `run_invalid`, 22 `setup_failed`. Never 2 or 3, which mean usage and
+// contaminated there.
+pub const EXIT_INVALID_RUN: u32 = 21;
+pub const EXIT_SETUP_FAILED: u32 = 22;
 
 /// No engine frame for this long ends an active run (watchdog).
 const STALL_S: f64 = 15.0;

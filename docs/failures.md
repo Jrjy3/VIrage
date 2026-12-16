@@ -27,8 +27,31 @@ keeps its meaning once published; new causes get new numbers.
 | 18 | `frame_data` | Frame intervals are missing or unreadable |
 | 19 | `tooling` | Load counters, Windows Performance Recorder or process cleanup failed |
 | 20 | `hook_not_loaded` | `virage.dll` is not in the game: no `virage-loaded.txt` in the run folder 90 s after launch, or the runner could not load it into the port. Check that the port runs the game, then try `--load-dlls-env` or `--mods-dir` (see [Other ports](usage.md#other-ports)) |
+| 21 | `run_invalid` | The VIrage DLL rejected a measured run (verifier, cancelled series, a result it could not write). `failure.game_exit_code` is 21 |
+| 22 | `setup_failed` | The VIrage DLL could not start: route missing, game build not verified, hooks refused. `failure.game_exit_code` is 22 |
 
 `failure.pass` is the 1-based pass that was running, when there was one.
+
+## One table for every launcher
+
+The numbers above are the only public exit codes. The in-game DLL uses the
+same table when it ends the game itself (harness mode, `exit_after_run`), so a
+launcher that starts the game with the DLL alone reads the same meanings:
+
+| Game exit | Meaning |
+| --- | --- |
+| 0 | Every measured run valid, every file written |
+| 21 | `run_invalid`: a measured run invalid, the series cancelled, or a result not written |
+| 22 | `setup_failed`: the DLL could not start |
+| Anything else | The game crashed or was closed from outside (`game_exited` when `record.py` runs it) |
+
+Versions before v1.0 of the DLL (BenchFlight) used 2 and 3 for the last two
+rows, which clashed with `usage` and `contaminated`.
+
+`BenchFlightRunner.exe` is a tool, not a run: it exits 0 when its check
+passes, 1 when a check fails (a run the verifier rejects, an INI with
+warnings), 2 on a usage error and 3 when it cannot do its work (files,
+counters).
 
 ## Hosting virage.dll without `record.py`
 
