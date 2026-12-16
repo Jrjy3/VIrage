@@ -515,6 +515,7 @@ impl Context {
     ) -> Result<(String, Value), String> {
         let stem = result.kind.stem();
         let mut report = self.report(result, extras, series_id, started_utc);
+        report.collectors = run_collectors(dir, report.qpc_window);
         let (csv, mut doc) = finish_run(&mut report, &result.frames, &self.config)?;
         let io = |e: std::io::Error| format!("cannot write the {stem} files: {e}");
         write_atomic(&dir.join(format!("{stem}.csv")), csv.as_bytes()).map_err(io)?;
@@ -532,6 +533,18 @@ impl Context {
         write_atomic(&dir.join(format!("{stem}.txt")), report.to_txt(&self.config).as_bytes()).map_err(io)?;
         Ok((format!("{stem}.json"), doc))
     }
+}
+
+/// The collector metrics of one run, summarized over its sample window
+/// `[start, end)` from the collector folder of the series in `dir`: what a
+/// launcher reads in `run_NN.json` without parsing `report.html`.
+fn run_collectors(dir: &Path, window: Option<QpcWindow>) -> Vec<benchflight_model::collectors::CollectorMetricSummary> {
+    let Some((start, end)) = window.and_then(|w| w.start_ns().zip(w.end_ns())) else {
+        return Vec::new();
+    };
+    let inherited = INHERITED_METRICS_DIR.get().and_then(|d| d.as_deref());
+    let (metrics, _) = metrics_dir_for(dir, inherited);
+    benchflight_model::collectors::load_metrics_folder(&metrics, start, end).summaries
 }
 
 /// `series_summary.json/.txt` over the run documents of this series.
@@ -2042,6 +2055,33 @@ mod tests {
     use benchflight_model::config::OverlayMode;
     use benchflight_model::report::GpuInfo;
     use benchflight_model::verify;
+
+    #[test]
+    fn a_run_document_keeps_its_collector_totals_and_peaks() {
+        let dir = temp_dir("j1-run-collectors");
+        std::fs::create_dir_all(dir.join("metrics")).unwrap();
+        // QPC at 10 MHz: the window is [1000 ns, 5000 ns).
+        let window = QpcWindow { qpc_hz: 10_000_000, start_ticks: 10, end_ticks: 50 };
+        std::fs::write(
+            dir.join("metrics").join("vodka.jsonl"),
+            "{\"metric\":\"render.dropped_draws\",\"value\":40,\"qpc_ns\":500}\n\
+             {\"metric\":\"render.dropped_draws\",\"value\":42,\"qpc_ns\":1000}\n\
+             {\"metric\":\"render.dropped_draws\",\"value\":49,\"qpc_ns\":4999}\n\
+             {\"metric\":\"render.dropped_draws\",\"value\":60,\"qpc_ns\":5000}\n\
+             {\"metric\":\"render.pending_pipelines\",\"value\":3,\"qpc_ns\":2000}\n\
+             {\"metric\":\"render.pending_pipelines\",\"value\":11,\"qpc_ns\":3000}\n",
+        )
+        .unwrap();
+        let got = run_collectors(&dir, Some(window));
+        let drops = got.iter().find(|m| m.metric == "render.dropped_draws").unwrap();
+        // Samples on `start` count, those on `end` belong to the next window.
+        assert_eq!((drops.samples, drops.first, drops.last, drops.delta), (2, 42.0, 49.0, 7.0));
+        let pending = got.iter().find(|m| m.metric == "render.pending_pipelines").unwrap();
+        assert_eq!(pending.max, 11.0);
+        assert!(drops.to_run_json().get("series").is_none());
+        assert!(run_collectors(&dir, None).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn metrics_dir_is_the_launchers_or_the_series_own() {

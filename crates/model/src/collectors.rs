@@ -47,6 +47,11 @@ pub struct CollectorMetricSummary {
     pub p50: f64,
     pub p95: f64,
     pub max: f64,
+    /// The first and last samples in time order, and `last - first`: the
+    /// total over the window of a counter that only grows (dropped draws).
+    pub first: f64,
+    pub last: f64,
+    pub delta: f64,
     /// Downsampled `[t_s, value]` pairs relative to `start_qpc_ns`.
     pub series: Vec<[f64; 2]>,
 }
@@ -70,8 +75,20 @@ impl CollectorMetricSummary {
             "p50": safe_round(self.p50, 4),
             "p95": safe_round(self.p95, 4),
             "max": safe_round(self.max, 4),
+            "first": safe_round(self.first, 4),
+            "last": safe_round(self.last, 4),
+            "delta": safe_round(self.delta, 4),
             "series": self.series.iter().map(|&[t, v]| [safe_round(t, 4), safe_round(v, 4)]).collect::<Vec<_>>(),
         })
+    }
+
+    /// The summary a run document keeps: the figures without the series.
+    pub fn to_run_json(&self) -> Value {
+        let mut v = self.to_json();
+        if let Some(o) = v.as_object_mut() {
+            o.remove("series");
+        }
+        v
     }
 }
 
@@ -188,6 +205,7 @@ pub fn summarize_window(
     let mut out = Vec::with_capacity(grouped.len());
     for (metric, mut pts) in grouped {
         pts.sort_by_key(|&(ns, _)| ns);
+        let (first, last) = (pts[0].1, pts[pts.len() - 1].1);
         let mut vals: Vec<f64> = pts.iter().map(|&(_, v)| v).collect();
         vals.sort_by(f64::total_cmp);
         let mut mean = 0.0f64;
@@ -208,6 +226,9 @@ pub fn summarize_window(
             p50: nearest_rank(&vals, 0.50),
             p95: nearest_rank(&vals, 0.95),
             max: vals[vals.len() - 1],
+            first,
+            last,
+            delta: last - first,
             series: downsample(&series_all, MAX_SERIES_POINTS),
         });
     }

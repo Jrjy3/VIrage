@@ -23,3 +23,10 @@ with path.open("a", encoding="utf-8") as output:
 For per-frame data, keep the file open and append continuously or in small batches. Flush regularly to retain measurements when the game stops. Use one file per producer to avoid concurrent writes. Document units or include them in the metric name, such as `memory.latency_ns`.
 
 `qpc_ns` is monotonic time in nanoseconds on the same Windows machine as the runner. In C or C++, convert `QueryPerformanceCounter` ticks using `QueryPerformanceFrequency`. In Python, use `time.perf_counter_ns()` at measurement time. Filter samples to each pass's half-open interval `[capture_start_qpc_ns, capture_end_qpc_ns)` in `run.json` `passes`. The top-level pair spans from the first pass's start to the last pass's end, including the moves between passes. The report declares the directory and contract version. The runner preserves raw files. See [run outputs](results.md).
+
+The in-game DLL summarizes every metric over each run's window in that run's
+`run_NN.json` `collectors`: `samples`, `min`, `mean`, `p50`, `p95`, `max`, and
+`first`, `last` and `delta = last - first` in time order. For a counter that
+only grows (`render.dropped_draws`), read `delta`, its total over the run; for a
+level (`render.pending_pipelines`), read `max`, its peak. A launcher reads them
+there without parsing `report.html`.
