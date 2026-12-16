@@ -515,6 +515,7 @@ impl Context {
     ) -> Result<(String, Value), String> {
         let stem = result.kind.stem();
         let mut report = self.report(result, extras, series_id, started_utc);
+        report.port_settings = Some(port_settings(dir));
         let (csv, mut doc) = finish_run(&mut report, &result.frames, &self.config)?;
         let io = |e: std::io::Error| format!("cannot write the {stem} files: {e}");
         write_atomic(&dir.join(format!("{stem}.csv")), csv.as_bytes()).map_err(io)?;
@@ -532,6 +533,30 @@ impl Context {
         write_atomic(&dir.join(format!("{stem}.txt")), report.to_txt(&self.config).as_bytes()).map_err(io)?;
         Ok((format!("{stem}.json"), doc))
     }
+}
+
+/// The port's settings for a run (`docs/port-settings.md`): the manifest the
+/// port published (`BENCHMARK_PORT_MANIFEST`, else `port.json` in the series'
+/// collector folder), else the variables of the known ports in this process.
+fn port_settings(dir: &Path) -> benchflight_model::port_settings::PortSettings {
+    use benchflight_model::port_settings::PortSettings;
+    let inherited = INHERITED_METRICS_DIR.get().and_then(|d| d.as_deref());
+    let manifest = std::env::var_os("BENCHMARK_PORT_MANIFEST")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| metrics_dir_for(dir, inherited).0.join("port.json"));
+    if let Ok(meta) = std::fs::metadata(&manifest)
+        && meta.is_file()
+        && meta.len() <= 64 * 1024
+    {
+        match std::fs::read_to_string(&manifest).map_err(|e| e.to_string()).and_then(|t| PortSettings::from_manifest(&t)) {
+            Ok(p) => return p,
+            // Never log the path itself (privacy).
+            Err(e) => warn!("port manifest ignored, using the port's variables: {}", benchflight_model::privacy::redact_paths(&e)),
+        }
+    }
+    PortSettings::from_environment(
+        std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())),
+    )
 }
 
 /// `series_summary.json/.txt` over the run documents of this series.

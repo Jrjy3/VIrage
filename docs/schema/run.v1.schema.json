@@ -1493,6 +1493,62 @@
         }
       }
     },
+    "port_settings": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "The port's own settings for the run (docs/port-settings.md). source: manifest (the port published port.json), environment (the values of the variables of the known ports VICTORY_*, KELVAROQ_*, LARP_*, VODKA_*) or unknown. Values that look like a path, an address, a user name or a secret are <redacted>; variables that name files, folders, DLLs or secrets are left out. fingerprint: port_cfg# + 12 hex digits of SHA-256 over the port name and the sorted key=value lines; null when unknown. Two series whose fingerprints differ compare as PORT SETTINGS MISMATCH. null when not recorded.",
+      "required": [
+        "source",
+        "port",
+        "version",
+        "commit",
+        "settings",
+        "fingerprint"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "manifest",
+            "environment",
+            "unknown"
+          ]
+        },
+        "port": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settings": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^port_cfg#[0-9a-f]{12}$"
+        }
+      },
+      "additionalProperties": false
+    },
     "definitions": {
       "type": "object",
       "additionalProperties": {

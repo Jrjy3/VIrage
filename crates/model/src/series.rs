@@ -205,6 +205,25 @@ fn comparability(runs: &[&(String, Value)]) -> Value {
     if runs.iter().any(|(_, d)| d.get("story_intro").is_some()) {
         out["story_intro_runs"] = json!(story_intro_runs(runs, StoryIntro::Running));
     }
+    // The port's settings, when the runs record them: those of the first run,
+    // and the runs whose settings differ from it.
+    let ports: Vec<(u64, &Value)> = runs
+        .iter()
+        .filter_map(|(_, d)| {
+            let p = d.get("port_settings").filter(|p| !p.is_null())?;
+            Some((d.pointer("/run/index").and_then(Value::as_u64).unwrap_or(0), p))
+        })
+        .collect();
+    if let Some((_, first)) = ports.first() {
+        out["port_settings"] = (*first).clone();
+        out["port_settings_differ_runs"] = json!(
+            ports
+                .iter()
+                .filter(|(_, p)| p.get("fingerprint") != first.get("fingerprint"))
+                .map(|(i, _)| *i)
+                .collect::<Vec<_>>()
+        );
+    }
     out
 }
 
@@ -608,6 +627,13 @@ pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
     if !intro_a.is_empty() || !intro_b.is_empty() {
         comparability_issues.push("story_intro_running".to_owned());
     }
+    let port_diff = crate::port_settings::differences(
+        a.pointer("/comparability/port_settings").unwrap_or(&Value::Null),
+        b.pointer("/comparability/port_settings").unwrap_or(&Value::Null),
+    );
+    if !port_diff.is_empty() {
+        comparability_issues.push("different_port_settings".to_owned());
+    }
     let comparable = comparability_issues.is_empty();
     let has_enough = enough(a) && enough(b);
     let judged = has_enough && comparable;
@@ -664,6 +690,15 @@ pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
         notes.push(format!(
             "{} and {} used different route files: results are not comparable",
             names.0, names.1
+        ));
+    }
+    if !port_diff.is_empty() {
+        notes.push(format!(
+            "{} vs {}: {} in {}: results are not comparable",
+            names.1,
+            names.0,
+            crate::port_settings::MISMATCH,
+            limited(&port_diff, 5, ", ")
         ));
     }
     for (side, intro) in [(names.0, &intro_a), (names.1, &intro_b)] {
@@ -802,6 +837,32 @@ mod tests {
         for same in [[Some(true); 3], [Some(false); 3], [None; 3], [None, Some(true), None]] {
             assert!(warned(&same).is_empty(), "{same:?}");
         }
+    }
+
+    #[test]
+    fn different_port_settings_make_two_series_not_comparable() {
+        use crate::port_settings::PortSettings;
+        let with = |refresh: &str| {
+            let mut docs = comparable_docs(&[1, 1, 1], &[Some(1.0), Some(1.0), Some(1.0)]);
+            let p = PortSettings::from_environment([("VICTORY_LIGHT_REFRESH", refresh)]).to_json();
+            for (_, d) in &mut docs {
+                d["port_settings"] = p.clone();
+            }
+            series_summary(&docs, 3, Vec::new())
+        };
+        let (a, b) = (with("1"), with("2"));
+        assert_eq!(a["comparability"]["port_settings_differ_runs"], json!([]));
+        let same = compare(&a, &with("1"));
+        assert_eq!(same["comparable"], json!(true), "{same}");
+        let c = compare(&a, &b);
+        assert_eq!(c["comparable"], json!(false));
+        assert_eq!(c["comparability_issues"], json!(["different_port_settings"]));
+        let notes = c["notes"].to_string();
+        assert!(notes.contains("PORT SETTINGS MISMATCH in VICTORY_LIGHT_REFRESH"), "{notes}");
+        // Runs that do not record them compare as before.
+        let plain = series_summary(&comparable_docs(&[1, 1, 1], &[Some(1.0); 3]), 3, Vec::new());
+        assert!(plain["comparability"].get("port_settings").is_none());
+        assert_eq!(compare(&a, &plain)["comparable"], json!(true));
     }
 
     #[test]
