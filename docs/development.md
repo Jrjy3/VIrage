@@ -72,11 +72,11 @@ Run `cargo test` and `cargo clippy --release` for the Rust side. After changing 
 
 For collection changes, check the raw format, timestamps and whether partial data remains readable after an interruption. Changes to the in-game measurement path require a reference run under the [project constitution](../.specify/memory/constitution.md). [Spec Kit](https://github.com/github/spec-kit) manages project specifications.
 
-## How BenchFlight boots on each port
+## How the VIrage DLL boots on each port
 
-The direct boot (no save, no front end, no prologue) must patch the title after the port maps it and before its first instruction. BenchFlight gets there in one of two ways, and logs which one as `boot (<timing>)`:
+The direct boot (no save, no front end, no prologue) must patch the title after the port maps it and before its first instruction. The VIrage DLL (built from `crates/asi`, still shipped as `BenchFlight.asi` until #49) gets there in one of two ways, and logs which one as `boot (<timing>)`:
 
-| Port | How it loads BenchFlight | Boot timing |
+| Port | How it loads the VIrage DLL | Boot timing |
 | --- | --- | --- |
 | Victory | `VICTORY_LOAD_DLLS`, then calls `victory_on_title_mapped` | `port_callback` |
 | Kelvaroq | Its launcher's script hooks, then calls `kelvaroq_on_title_mapped` | `port_callback` |
