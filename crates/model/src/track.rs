@@ -385,10 +385,10 @@ fn read_track(path: &Path, override_: &Table, stack: &[PathBuf]) -> Res<Vec<Reso
             }
         };
         let (flight_weather, flight_weather_after_half) = (weather("weather")?, weather("weather_after_half")?);
-        let (seconds, requested_speed) = if let Some(ps) = path_seconds {
-            if entry.contains_key("seconds") || entry.contains_key("speed_mps") {
-                return Err(format!("{name}: a recorded path sets its own duration"));
-            }
+        // A recorded path keeps its own duration unless the pass sets seconds
+        // or speed_mps: the replay is then stretched to fit (same path).
+        let own_duration = path_seconds.filter(|_| !entry.contains_key("seconds") && !entry.contains_key("speed_mps"));
+        let (seconds, requested_speed) = if let Some(ps) = own_duration {
             let s = number(Some(&Toml::Integer(round_half_even(ps) as i64)), 8.0, 3600.0, "[path] duration", false)?;
             (s, None)
         } else if entry.contains_key("speed_mps") {

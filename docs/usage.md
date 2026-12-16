@@ -56,10 +56,10 @@ is the common baseline (the camera flies alone over six zones); `atlantic` and
 
 ## How long a run takes
 
-`virage-reference` takes about 11 minutes from launch to the report: about
+`virage-reference` takes about 14 minutes from launch to the report: about
 80 s to load, then for each zone about 20 s to get there and warm up before
 its measured flight. Four zones fly 51 to 60 s each, the walk through Jason's
-house 46 s and the road at 180 km/h 172 s: about 7½ minutes measured. A first
+house 46 s and the road at 150 km/h (206 s) then 220 km/h (140 s): about 10½ minutes measured. A first
 launch that still prepares shaders, a slow disk or the wait for the PC to be
 idle make it longer. `record.py` prints the expected duration of the chosen
 track before it starts the game.

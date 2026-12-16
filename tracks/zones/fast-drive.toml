@@ -1,15 +1,24 @@
 # Fast drive: a flight along the roads north of Jason's house, faster than any other
 # zone. The game drove the car itself (route_scout N, to a map waypoint) and
 # route_scout recorded the camera (M) on 2026-12-08 (path-10, 8.7 km in 438 s).
-# The flight goes the whole drive, into the denser streets at its end, and switches
-# between noon and night every 30 s, then stays at night to the end.
+# The flight goes the whole drive, into the denser streets at its end, twice: at
+# 150 km/h, then at 220 km/h, each pass half at noon and half at night. The recorded
+# replay is stretched to each speed (same path, same views).
 [route]
 motion = "camera"
 
 [[passes]]
-name = "day-night"
+name = "150kmh-day-night"
+speed_mps = 41.667
 hour = 12
-hour_changes = [[30, 22], [60, 12], [90, 22]]
+hour_after_half = 22
+weather = "sunny"
+
+[[passes]]
+name = "220kmh-day-night"
+speed_mps = 61.111
+hour = 12
+hour_after_half = 22
 weather = "sunny"
 
 # Camera path written by path_tool.py, not by hand; the run replays it as it is.
