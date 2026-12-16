@@ -21,6 +21,10 @@ struct CollisionDebt {
     /// The run whose restore failed.
     run: Option<RunKind>,
     attempts: u32,
+    /// Stopped actively calling `set_collision` after `REPAIR_ATTEMPTS`, while
+    /// still blocking new player-flight binds until collision is restored or
+    /// the local player ped changes.
+    gave_up: bool,
 }
 
 /// A run as the log names it (`run_01`, `prewarm`).
@@ -186,6 +190,7 @@ impl ScriptSide {
                                         ped: owed,
                                         run: self.kind,
                                         attempts: 0,
+                                        gave_up: false,
                                     });
                                 }
                                 Some((r.ok, r.error_m))
@@ -215,8 +220,24 @@ impl ScriptSide {
     }
 
     /// One attempt to switch a collision owed by an earlier run back on.
+    ///
+    /// After [`REPAIR_ATTEMPTS`] on-foot refusals by the title, stops calling
+    /// `set_collision` every tick but **keeps the debt** so a future player
+    /// flight can never record `collision_bits == 3` as the player's original
+    /// state until collision is actually back on (`collision_bits == 0`) or
+    /// the local ped changes.
     fn settle_debt(&mut self, ped: &impl PedWorld) {
         let Some(mut d) = self.debt else { return };
+        if d.gave_up {
+            // Passive check: clear only once the title itself restores
+            // collision or the local player changes to a different ped.
+            if let Some(now) = ped.snapshot()
+                && (!now.same_ped(&d.ped) || now.collision_bits == 0)
+            {
+                self.debt = None;
+            }
+            return;
+        }
         if repair_collision(ped, &d.ped) {
             crate::info!(
                 "player collision switched back on (left off by the failed restore of {})",
@@ -231,13 +252,12 @@ impl ScriptSide {
         }
         if d.attempts >= REPAIR_ATTEMPTS {
             crate::warn!(
-                "the title refused to switch the player's collision back on {REPAIR_ATTEMPTS} times ({}): given up",
+                "the title refused to switch the player's collision back on {REPAIR_ATTEMPTS} times ({}): stopping repair retries; player flights stay blocked until collision is restored or the ped changes",
                 run_name(d.run)
             );
-            self.debt = None;
-        } else {
-            self.debt = Some(d);
+            d.gave_up = true;
         }
+        self.debt = Some(d);
     }
 
     fn ack(&mut self, ped: &impl PedWorld) -> Ack {
@@ -496,5 +516,44 @@ mod tests {
         assert_eq!(e.weather.get().prev, 2);
         assert_eq!(e.wet.get(), [0.7f32.to_bits(), 0.55f32.to_bits()]);
         assert_eq!(e.dof.get(), Some((0x7FF0_0000_1000, 2)));
+    }
+
+    #[test]
+    fn collision_debt_never_silently_expires_after_repair_attempts() {
+        let start = Vec3::new(1.0, 1.0, 1.0);
+        let (w, e) = (FakeWorld::new(start), FakeEnv::new());
+        let mut s = ScriptSide::default();
+        s.tick(&run(1, Some(Vec3::new(9.0, 9.0, 9.0)), "am_clear"), &w, &e, &none()).unwrap();
+        let bound = w.state.get().unwrap();
+        assert_eq!(bound.collision_bits, 3);
+        // Fail restore so collision debt is recorded.
+        w.state.set(None);
+        s.tick(&run(1, Some(Vec3::new(9.5, 9.0, 9.0)), "am_clear"), &w, &e, &none()).unwrap();
+        for _ in 0..=crate::player::RESTORE_ATTEMPTS {
+            let a = s.tick(&Order::Restore { run_id: 1 }, &w, &e, &none()).unwrap();
+            if a.restore.is_some() {
+                break;
+            }
+        }
+        assert!(s.debt.is_some());
+
+        // Title refuses collision repair beyond REPAIR_ATTEMPTS on-foot ticks.
+        w.state.set(Some(bound));
+        w.ignore_collision.set(true);
+        for _ in 0..(REPAIR_ATTEMPTS + 10) {
+            s.tick(&Order::None, &w, &e, &none());
+        }
+        // Debt MUST still be held (`gave_up = true`) so a new player flight cannot
+        // mistakenly record `collision_bits == 3` as the original state.
+        assert!(s.debt.is_some_and(|d| d.gave_up));
+        let a = s.tick(&run(2, Some(Vec3::new(9.0, 9.0, 9.0)), "am_clear"), &w, &e, &none()).unwrap();
+        assert!(a.failure.unwrap().contains("earlier failed restore"));
+        assert!(!a.player_bound);
+
+        // Once the ped changes (e.g. respawn), debt clears cleanly.
+        let new_ped = PedState { ped: bound.ped + 0x1000, collision_bits: 0, ..bound };
+        w.state.set(Some(new_ped));
+        s.tick(&Order::None, &w, &e, &none());
+        assert!(s.debt.is_none());
     }
 }

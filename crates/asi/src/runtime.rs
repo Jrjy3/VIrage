@@ -177,6 +177,14 @@ impl Runtime {
         }
     }
 
+    pub fn script_faulted(&self) -> bool {
+        self.script_faulted.load(Ordering::Acquire)
+    }
+
+    pub fn frame_faulted(&self) -> bool {
+        self.frame_faulted.load(Ordering::Acquire)
+    }
+
     fn script_tick(&self) {
         self.script_calls.fetch_add(1, Ordering::Relaxed);
         let order = self.engine_guard().order();
@@ -213,11 +221,15 @@ pub unsafe extern "system" fn on_commit_frame(regs: *mut Regs) {
     // SAFETY: the thunk passes a valid register block.
     let frame = unsafe { (*regs).rcx } as usize;
     if catch_unwind(AssertUnwindSafe(|| rt.frame(frame))).is_err() {
-        rt.frame_faulted.store(true, Ordering::Relaxed);
-        crate::error!("internal error in the camera hook (see the PANIC line): camera hook disabled, run ended");
-        let mut e = rt.engine_guard();
-        e.force_finish(benchflight_model::reasons::INTERNAL_ERROR);
-        rt.publish(&e);
+        rt.frame_faulted.store(true, Ordering::Release);
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let mut e = rt.engine_guard();
+            e.force_finish(benchflight_model::reasons::INTERNAL_ERROR);
+            *rt.status.lock().unwrap_or_else(|p| p.into_inner()) = e.status();
+        }));
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            crate::error!("internal error in the camera hook (see the PANIC line): camera hook disabled, run ended");
+        }));
     }
 }
 
@@ -232,11 +244,15 @@ pub unsafe extern "system" fn on_script_tick(_regs: *mut Regs) {
         return;
     }
     if catch_unwind(AssertUnwindSafe(|| rt.script_tick())).is_err() {
-        rt.script_faulted.store(true, Ordering::Relaxed);
-        crate::error!("internal error in the script hook (see the PANIC line): script hook disabled");
-        let mut e = rt.engine_guard();
-        e.force_finish(benchflight_model::reasons::INTERNAL_ERROR);
-        rt.publish(&e);
+        rt.script_faulted.store(true, Ordering::Release);
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let mut e = rt.engine_guard();
+            e.force_finish(benchflight_model::reasons::INTERNAL_ERROR);
+            *rt.status.lock().unwrap_or_else(|p| p.into_inner()) = e.status();
+        }));
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            crate::error!("internal error in the script hook (see the PANIC line): script hook disabled");
+        }));
     }
 }
 

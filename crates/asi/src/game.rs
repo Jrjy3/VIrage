@@ -17,7 +17,47 @@ use crate::engine::CameraWrite;
 use crate::envlock::{EnvAccess, WeatherState};
 use crate::mem;
 use crate::player::{PedState, PedWorld};
-use crate::startup::{ScriptThread, ScriptThreads};
+use crate::startup::{ScriptThread, ScriptThreads, ThreadScan};
+
+/// Result of an ECS ped-component lookup: distinguishes a cleanly verified
+/// absent slot (`0xFFFF`) from an unreadable/corrupt table so vehicle checks
+/// fail closed instead of assuming on-foot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ComponentLookup {
+    Present(usize, u64),
+    Absent,
+    Unreadable,
+}
+
+/// Tri-state vehicle occupancy of the local player ped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VehicleState {
+    OnFoot,
+    Seated,
+    Unknown,
+}
+
+/// Evaluates vehicle occupancy from a ped-component lookup result and raw
+/// vehicle-component flags read (testable offline without a game image).
+fn classify_vehicle_state(lookup: ComponentLookup, read_flags: impl FnOnce(usize) -> Option<u32>) -> VehicleState {
+    match lookup {
+        ComponentLookup::Absent => VehicleState::OnFoot,
+        ComponentLookup::Unreadable => VehicleState::Unknown,
+        ComponentLookup::Present(veh, size) => {
+            if size < (title::PED_VEHICLE_FLAGS + 4) as u64 {
+                return VehicleState::Unknown;
+            }
+            let Some(flags) = read_flags(veh) else {
+                return VehicleState::Unknown;
+            };
+            if flags & title::PED_IN_VEHICLE_BIT != 0 {
+                VehicleState::Seated
+            } else {
+                VehicleState::OnFoot
+            }
+        }
+    }
+}
 use crate::title::{self, cam_frame};
 
 type SetCollisionFn = unsafe extern "C" fn(usize, u32, u32, u32);
@@ -139,8 +179,9 @@ impl Title {
         pos.is_finite().then_some(pos)
     }
 
-    /// `(component, element size)` of a ped component (ECS tables).
-    fn ped_component(&self, index: usize, comp: usize) -> Option<(usize, u64)> {
+    /// Looks up one ped component in the ECS tables, distinguishing an
+    /// explicit absent slot (`0xFFFF`) from any read/bounds error.
+    fn ped_component_lookup(&self, index: usize, comp: usize) -> ComponentLookup {
         let stride = self.get::<u32>(title::PED_COMP_STRIDE) as usize;
         let map = self.get::<u64>(title::PED_COMP_MAP);
         let pools = self.get::<u64>(title::PED_COMP_POOLS);
@@ -150,20 +191,43 @@ impl Title {
             || !mem::ptr_ok_align(map, 2)
             || !mem::ptr_ok(pools)
         {
-            return None;
+            return ComponentLookup::Unreadable;
         }
-        let slot = mem::read_u16(map as usize + (index * stride + comp) * 2)?;
+        let Some(slot) = mem::read_u16(map as usize + (index * stride + comp) * 2) else {
+            return ComponentLookup::Unreadable;
+        };
         if slot == 0xFFFF {
-            return None;
+            return ComponentLookup::Absent;
         }
         let pool = pools as usize + comp * 16;
-        let pool_base = mem::read_u64(pool)?;
-        let elem = mem::read_u64(pool + 8)?;
+        let Some(pool_base) = mem::read_u64(pool) else {
+            return ComponentLookup::Unreadable;
+        };
+        let Some(elem) = mem::read_u64(pool + 8) else {
+            return ComponentLookup::Unreadable;
+        };
         if !mem::ptr_ok_align(pool_base, 4) || !(1..=0x4_0000).contains(&elem) {
-            return None;
+            return ComponentLookup::Unreadable;
         }
-        let c = pool_base.checked_add(u64::from(slot).checked_mul(elem)?)?;
-        mem::ptr_ok_align(c, 4).then_some((c as usize, elem))
+        let Some(offset) = u64::from(slot).checked_mul(elem) else {
+            return ComponentLookup::Unreadable;
+        };
+        let Some(c) = pool_base.checked_add(offset) else {
+            return ComponentLookup::Unreadable;
+        };
+        if mem::ptr_ok_align(c, 4) {
+            ComponentLookup::Present(c as usize, elem)
+        } else {
+            ComponentLookup::Unreadable
+        }
+    }
+
+    /// `(component, element size)` of a ped component (ECS tables).
+    fn ped_component(&self, index: usize, comp: usize) -> Option<(usize, u64)> {
+        match self.ped_component_lookup(index, comp) {
+            ComponentLookup::Present(c, elem) => Some((c, elem)),
+            ComponentLookup::Absent | ComponentLookup::Unreadable => None,
+        }
     }
 
     /// Writes the flight camera into the `camFrame` the title is about to
@@ -219,11 +283,12 @@ impl PedWorld for Title {
         if handle & title::HANDLE_TYPE_MASK != title::HANDLE_TYPE_PED {
             return None;
         }
-        if let Some((veh, _)) = self.ped_component(index, title::PED_COMP_VEHICLE) {
-            let seated = mem::read_u32(veh + title::PED_VEHICLE_FLAGS)? & title::PED_IN_VEHICLE_BIT != 0;
-            if seated && mem::read_u64(veh + title::PED_VEHICLE_PTR).is_some_and(mem::ptr_ok) {
-                return None;
-            }
+        let veh_state = classify_vehicle_state(
+            self.ped_component_lookup(index, title::PED_COMP_VEHICLE),
+            |veh| mem::read_u32(veh + title::PED_VEHICLE_FLAGS),
+        );
+        if veh_state != VehicleState::OnFoot {
+            return None;
         }
         let (phys, size) = self.ped_component(index, title::PED_COMP_PHYSICS)?;
         if size < title::PED_PHYSICS_MIN_SIZE {
@@ -271,30 +336,48 @@ impl ScriptThreads for Title {
         unsafe { (s.faded_out)() != 0 }
     }
 
-    fn threads(&self) -> Option<Vec<ScriptThread>> {
+    fn threads(&self) -> ThreadScan {
         use title::startup as st;
-        self.startup.as_ref()?;
+        if self.startup.is_none() {
+            return ThreadScan::Unavailable;
+        }
         let count = self.get::<u16>(st::THREAD_COUNT);
         let array = self.get::<u64>(st::THREADS);
         if count == 0 || count > st::MAX_THREADS || !mem::ptr_ok(array) {
-            return None;
+            return ThreadScan::Unavailable;
         }
-        let list = (0..usize::from(count))
-            .filter_map(|i| {
-                let t = mem::read_u64(array as usize + i * 8)?;
-                if !mem::ptr_ok(t) {
-                    return None;
-                }
-                let t = t as usize;
-                Some(ScriptThread {
-                    addr: t,
-                    id: mem::read_u32(t + st::THREAD_ID)?,
-                    state: mem::read_u8(t + st::THREAD_STATE)?,
-                    name_hash: mem::read_u32(t + st::THREAD_NAME_HASH)?,
-                })
-            })
-            .collect();
-        Some(list)
+        let mut list = Vec::with_capacity(usize::from(count));
+        let mut incomplete = false;
+        for i in 0..usize::from(count) {
+            let Some(t) = mem::read_u64(array as usize + i * 8) else {
+                incomplete = true;
+                continue;
+            };
+            if !mem::ptr_ok(t) {
+                incomplete = true;
+                continue;
+            }
+            let t = t as usize;
+            let (Some(id), Some(state), Some(name_hash)) = (
+                mem::read_u32(t + st::THREAD_ID),
+                mem::read_u8(t + st::THREAD_STATE),
+                mem::read_u32(t + st::THREAD_NAME_HASH),
+            ) else {
+                incomplete = true;
+                continue;
+            };
+            list.push(ScriptThread {
+                addr: t,
+                id,
+                state,
+                name_hash,
+            });
+        }
+        if incomplete {
+            ThreadScan::Partial(list)
+        } else {
+            ThreadScan::Complete(list)
+        }
     }
 
     fn kill(&self, t: &ScriptThread) -> Option<u8> {
@@ -617,7 +700,9 @@ mod tests {
         FADED.store(0, Ordering::SeqCst);
         assert!(!t.screen_faded_out());
         // The list, as the title holds it.
-        let list = t.threads().expect("a readable list");
+        let ThreadScan::Complete(list) = t.threads() else {
+            panic!("expected complete thread list");
+        };
         assert_eq!(list.len(), 5);
         assert_eq!((list[1].id, list[1].state, list[1].name_hash), (6, 2, st::STORY000));
         assert_eq!(list[1].addr, objects[1].as_ptr() as usize);
@@ -648,10 +733,43 @@ mod tests {
         assert_eq!([state(0), state(1), state(2), state(3)], [2, st::STATE_ENDED, 0, st::STATE_ENDED]);
         assert_eq!(skip.outcome().unwrap().ended, ["story000", "script 0x72E73A29"]);
         // An ended thread is never called again.
-        assert_eq!(t.kill(&t.threads().unwrap()[1]), None);
+        let ThreadScan::Complete(after_list) = t.threads() else {
+            panic!("expected complete thread list");
+        };
+        assert_eq!(t.kill(&after_list[1]), None);
         // Twice, with the reference's arguments (render 0, fourth 1).
         let cams: Vec<u32> = CAMS.iter().map(|c| c.load(Ordering::SeqCst)).collect();
         assert_eq!(cams, [2, 1, 0]);
+        // Corrupting one slot turns the scan into Partial rather than silently dropping it.
+        let mut bad_array = array.clone();
+        bad_array[2] = 0;
+        put(st::THREADS, bad_array.as_ptr() as u64, 8);
+        assert!(matches!(t.threads(), ThreadScan::Partial(ref v) if v.len() == 3));
         drop(foreign);
+    }
+
+    #[test]
+    fn vehicle_state_is_tri_state_and_fails_closed() {
+        assert_eq!(classify_vehicle_state(ComponentLookup::Absent, |_| panic!()), VehicleState::OnFoot);
+        assert_eq!(
+            classify_vehicle_state(ComponentLookup::Unreadable, |_| panic!()),
+            VehicleState::Unknown
+        );
+        assert_eq!(
+            classify_vehicle_state(ComponentLookup::Present(0x1000, 8), |_| Some(0)),
+            VehicleState::Unknown
+        );
+        assert_eq!(
+            classify_vehicle_state(ComponentLookup::Present(0x1000, 0x900), |_| None),
+            VehicleState::Unknown
+        );
+        assert_eq!(
+            classify_vehicle_state(ComponentLookup::Present(0x1000, 0x900), |_| Some(title::PED_IN_VEHICLE_BIT)),
+            VehicleState::Seated
+        );
+        assert_eq!(
+            classify_vehicle_state(ComponentLookup::Present(0x1000, 0x900), |_| Some(0)),
+            VehicleState::OnFoot
+        );
     }
 }

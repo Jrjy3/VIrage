@@ -25,10 +25,13 @@
 
 use std::fmt;
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    STILL_ACTIVE,
+};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     CONTEXT, CONTEXT_CONTROL_AMD64, FlushInstructionCache, GetThreadContext, IMAGE_RUNTIME_FUNCTION_ENTRY,
-    IMAGE_RUNTIME_FUNCTION_ENTRY_0, RtlAddFunctionTable,
+    IMAGE_RUNTIME_FUNCTION_ENTRY_0, RtlAddFunctionTable, RtlDeleteFunctionTable,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -38,8 +41,8 @@ use windows_sys::Win32::System::Memory::{
     VirtualFree, VirtualProtect,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenThread, ResumeThread, Sleep, SuspendThread,
-    THREAD_GET_CONTEXT, THREAD_SUSPEND_RESUME,
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetExitCodeThread, OpenThread, ResumeThread, Sleep,
+    SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
 };
 
 use crate::mem;
@@ -146,10 +149,13 @@ pub fn steal_len(b: &[u8], min: usize) -> Option<usize> {
 const PROLOG_LEN: u8 = 18;
 /// Thunk bytes before the stolen instructions.
 const THUNK_HEAD: usize = 157;
-/// Layout of one hook block: function table entry, unwind info, thunk.
+/// Layout of one hook block: 2 function table entries (`0x00..0x18`),
+/// primary unwind info (`0x20..0x38`), stolen-prologue unwind info
+/// (`0x40..0x7C`), thunk code (`0x80..`).
 const BLOCK_SIZE: usize = 0x1_0000;
-const UNWIND_OFF: usize = 0x10;
-const THUNK_OFF: usize = 0x40;
+const UNWIND_OFF: usize = 0x20;
+const STOLEN_UNWIND_OFF: usize = 0x40;
+const THUNK_OFF: usize = 0x80;
 
 /// Machine code of a thunk calling `callback`, then running `stolen` and
 /// jumping to `resume`.
@@ -210,6 +216,113 @@ pub fn unwind_info() -> [u8; 24] {
         u[5 + i * 2] = c[1];
     }
     u
+}
+
+/// Builds x64 `UNWIND_INFO` (version 1, no handler) covering the relocated
+/// `stolen` prologue instructions at the tail of the thunk (`THUNK_OFF +
+/// THUNK_HEAD .. THUNK_OFF + code.len()`), so stack walkers have valid unwind
+/// records across every byte of the thunk.
+pub fn stolen_unwind_info(stolen: &[u8]) -> Option<Vec<u8>> {
+    const PUSH: u8 = 0; // UWOP_PUSH_NONVOL
+    const ALLOC_LARGE: u8 = 1; // UWOP_ALLOC_LARGE
+    const ALLOC_SMALL: u8 = 2; // UWOP_ALLOC_SMALL
+    const SET_FPREG: u8 = 3; // UWOP_SET_FPREG
+    const SAVE_NONVOL: u8 = 4; // UWOP_SAVE_NONVOL
+
+    let mut ops: Vec<Vec<[u8; 2]>> = Vec::new();
+    let mut frame_reg: u8 = 0;
+    let mut off = 0usize;
+    while off < stolen.len() {
+        let slice = &stolen[off..];
+        let len = decode_len(slice)?;
+        let end = u8::try_from(off + len).ok()?;
+        match slice {
+            [b @ 0x50..=0x57, ..] => {
+                let reg = b - 0x50;
+                // Windows x64 forbids UWOP_PUSH_NONVOL for RSP (register 4).
+                if reg == 4 {
+                    return None;
+                }
+                ops.push(vec![[end, PUSH | (reg << 4)]]);
+            }
+            [rex @ 0x40..=0x4F, b @ 0x50..=0x57, ..] => {
+                let reg = (b - 0x50) | ((rex & 1) << 3);
+                if reg == 4 {
+                    return None;
+                }
+                ops.push(vec![[end, PUSH | (reg << 4)]]);
+            }
+            [0x48, 0x83, 0xEC, imm8, ..] => {
+                // x86-64 `0x83 /5 ib` sign-extends `imm8`; negative values add to RSP.
+                let signed = i8::from_le_bytes([*imm8]);
+                if signed <= 0 {
+                    return None;
+                }
+                let size = signed as usize;
+                if !size.is_multiple_of(8) {
+                    return None;
+                }
+                let info = ((size / 8) - 1) as u8;
+                ops.push(vec![[end, ALLOC_SMALL | (info << 4)]]);
+            }
+            [0x48, 0x81, 0xEC, b0, b1, b2, b3, ..] => {
+                // x86-64 `0x81 /5 id` sign-extends `imm32`.
+                let signed = i32::from_le_bytes([*b0, *b1, *b2, *b3]);
+                if signed <= 0 {
+                    return None;
+                }
+                let size = signed as u32;
+                if !size.is_multiple_of(8) {
+                    return None;
+                }
+                if (8..=128).contains(&size) {
+                    let info = ((size / 8) - 1) as u8;
+                    ops.push(vec![[end, ALLOC_SMALL | (info << 4)]]);
+                } else if (size / 8) <= u32::from(u16::MAX) {
+                    let scaled = (size / 8) as u16;
+                    ops.push(vec![[end, ALLOC_LARGE], scaled.to_le_bytes()]);
+                } else {
+                    let lo = (size & 0xFFFF) as u16;
+                    let hi = (size >> 16) as u16;
+                    ops.push(vec![[end, ALLOC_LARGE | (1 << 4)], lo.to_le_bytes(), hi.to_le_bytes()]);
+                }
+            }
+            [rex @ (0x48 | 0x4C), 0x89, m, 0x24, d8, ..] if m & 0xC7 == 0x44 => {
+                let reg = ((*rex & 0x04) << 1) | ((m >> 3) & 7);
+                let signed = i8::from_le_bytes([*d8]);
+                if reg == 4 || signed < 0 || !(signed as u8).is_multiple_of(8) {
+                    return None;
+                }
+                let scaled = u16::from((signed as u8) / 8);
+                ops.push(vec![[end, SAVE_NONVOL | (reg << 4)], scaled.to_le_bytes()]);
+            }
+            [0x48, 0x8B, 0xEC, ..] | [0x48, 0x89, 0xE5, ..] => {
+                frame_reg = 5; // RBP
+                ops.push(vec![[end, SET_FPREG]]);
+            }
+            _ => return None,
+        }
+        off += len;
+    }
+
+    // UNWIND_CODE entries are stored in descending order of code offset.
+    let mut flat: Vec<[u8; 2]> = Vec::new();
+    for op in ops.into_iter().rev() {
+        flat.extend(op);
+    }
+    let count = u8::try_from(flat.len()).ok()?;
+    let prolog_len = u8::try_from(stolen.len()).ok()?;
+    let padded_slots = flat.len().next_multiple_of(2);
+    let mut out = vec![0u8; 4 + padded_slots * 2];
+    out[0] = 1; // version 1, flags 0
+    out[1] = prolog_len;
+    out[2] = count;
+    out[3] = frame_reg;
+    for (i, slot) in flat.iter().enumerate() {
+        out[4 + i * 2] = slot[0];
+        out[5 + i * 2] = slot[1];
+    }
+    Some(out)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -320,34 +433,131 @@ impl Context16 {
     }
 }
 
-/// Opened handles of every other thread of this process.
-fn other_threads() -> Vec<HANDLE> {
+/// Opened `(tid, handle)` pairs of every other live thread of this process.
+///
+/// Fails closed with [`HookError::ThreadState`] if the thread snapshot cannot
+/// be taken or if any non-exited thread cannot be opened (only threads that
+/// already exited between enumeration and `OpenThread`, reported as
+/// `ERROR_INVALID_PARAMETER`, are skipped).
+fn other_threads() -> Result<Vec<(u32, HANDLE)>, HookError> {
     let mut out = Vec::with_capacity(256);
     // SAFETY: Toolhelp snapshot of our own process' threads; every handle
-    // opened here is closed by `close_all`.
+    // opened here is closed on error or by `close_all`.
     unsafe {
         let pid = GetCurrentProcessId();
         let me = GetCurrentThreadId();
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         if snap == INVALID_HANDLE_VALUE {
-            return out;
+            return Err(HookError::ThreadState);
         }
         let mut te: THREADENTRY32 = std::mem::zeroed();
         te.dwSize = size_of::<THREADENTRY32>() as u32;
-        let mut ok = Thread32First(snap, &mut te) != 0;
-        while ok {
+        if Thread32First(snap, &mut te) == 0 {
+            CloseHandle(snap);
+            return Err(HookError::ThreadState);
+        }
+        loop {
             if te.th32OwnerProcessID == pid && te.th32ThreadID != me {
-                let h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, 0, te.th32ThreadID);
-                if !h.is_null() {
-                    out.push(h);
+                let h = OpenThread(
+                    THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION,
+                    0,
+                    te.th32ThreadID,
+                );
+                if h.is_null() {
+                    if GetLastError() != ERROR_INVALID_PARAMETER {
+                        for (_, opened) in out {
+                            CloseHandle(opened);
+                        }
+                        CloseHandle(snap);
+                        return Err(HookError::ThreadState);
+                    }
+                } else {
+                    out.push((te.th32ThreadID, h));
                 }
             }
             te.dwSize = size_of::<THREADENTRY32>() as u32;
-            ok = Thread32Next(snap, &mut te) != 0;
+            if Thread32Next(snap, &mut te) == 0 {
+                if GetLastError() != ERROR_NO_MORE_FILES {
+                    for (_, opened) in out {
+                        CloseHandle(opened);
+                    }
+                    CloseHandle(snap);
+                    return Err(HookError::ThreadState);
+                }
+                break;
+            }
         }
         CloseHandle(snap);
     }
-    out
+    Ok(out)
+}
+
+/// Allocation-free check while other threads are suspended: returns `Ok(true)`
+/// if any thread of this process other than the current thread is NOT in
+/// `known_tids` (meaning a new thread spawned after our snapshot).
+fn has_untracked_thread(known_tids: &[u32]) -> Result<bool, HookError> {
+    // SAFETY: stack-only Toolhelp scan; allocates nothing on the process heap.
+    unsafe {
+        let pid = GetCurrentProcessId();
+        let me = GetCurrentThreadId();
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return Err(HookError::ThreadState);
+        }
+        let mut te: THREADENTRY32 = std::mem::zeroed();
+        te.dwSize = size_of::<THREADENTRY32>() as u32;
+        if Thread32First(snap, &mut te) == 0 {
+            CloseHandle(snap);
+            return Err(HookError::ThreadState);
+        }
+        let mut found_new = false;
+        loop {
+            if te.th32OwnerProcessID == pid
+                && te.th32ThreadID != me
+                && !known_tids.contains(&te.th32ThreadID)
+            {
+                found_new = true;
+                break;
+            }
+            te.dwSize = size_of::<THREADENTRY32>() as u32;
+            if Thread32Next(snap, &mut te) == 0 {
+                if GetLastError() != ERROR_NO_MORE_FILES {
+                    CloseHandle(snap);
+                    return Err(HookError::ThreadState);
+                }
+                break;
+            }
+        }
+        CloseHandle(snap);
+        Ok(found_new)
+    }
+}
+
+/// RAII guard guaranteeing every suspended thread is resumed and every opened
+/// thread handle is closed on scope exit (including early returns or panics).
+struct SuspendGuard<'a> {
+    threads: Vec<(u32, HANDLE)>,
+    suspended: &'a mut Vec<bool>,
+}
+
+impl Drop for SuspendGuard<'_> {
+    fn drop(&mut self) {
+        for (i, &(_, h)) in self.threads.iter().enumerate() {
+            if self.suspended.get(i).copied().unwrap_or(false) {
+                // SAFETY: we suspended this thread during the guarded attempt.
+                unsafe { ResumeThread(h) };
+            }
+            // SAFETY: handle was opened by `other_threads`.
+            unsafe { CloseHandle(h) };
+        }
+    }
+}
+
+/// True if `h` has already exited (exit code != `STILL_ACTIVE`).
+fn thread_has_exited(h: HANDLE) -> bool {
+    let mut code = STILL_ACTIVE as u32;
+    // SAFETY: valid handle with `THREAD_QUERY_LIMITED_INFORMATION`.
+    unsafe { GetExitCodeThread(h, &mut code) != 0 && code != STILL_ACTIVE as u32 }
 }
 
 /// Held by whoever suspends other threads of this process. Two threads
@@ -360,16 +570,12 @@ static SUSPENDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// suspended outside `[target, target + bytes.len())` (or
 /// `(target, target + bytes.len())` when `allow_entry_rip` is `true`).
 ///
-/// Strict W^X: flips the target pages to `PAGE_READWRITE` while all other
-/// threads are stopped, re-verifies `expected`, copies `bytes`, restores
-/// the previous page protection, flushes the instruction cache, then
-/// resumes all threads. Nothing in the suspended window allocates or takes
-/// a lock (a suspended thread may hold the heap lock): every buffer exists
-/// before the first `SuspendThread`.
-///
-/// `expected` (at least `bytes.len()` long) must still be at `target` once
-/// every other thread is stopped: the caller's own comparison ran while
-/// other threads (another tool installing its hook) could still write.
+/// Fail-closed & strict W^X: re-enumerates threads on every attempt, refuses
+/// on snapshot/open/suspend failure of any live thread, verifies no new thread
+/// spawned after the snapshot before flipping `PAGE_READWRITE`, re-verifies
+/// `expected`, copies `bytes`, requires page-protection restore to succeed,
+/// flushes the instruction cache, then resumes all threads. Nothing in the
+/// suspended window allocates on the heap or takes a lock.
 pub(crate) fn patch_code_checked(
     target: usize,
     bytes: &[u8],
@@ -390,85 +596,121 @@ pub(crate) fn patch_code_checked(
         return Ok(());
     }
     let _one = SUSPENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let threads = other_threads();
-    let mut suspended = vec![false; threads.len()];
-    let close_all = |threads: &[HANDLE]| {
-        for &h in threads {
-            // SAFETY: handles opened by `other_threads`.
-            unsafe { CloseHandle(h) };
-        }
-    };
     let mut result = Err(HookError::Busy);
     // The context buffer exists before the first suspension (no allocation
     // in the window; it is on the stack anyway).
     let mut ctx = Context16::zeroed();
+    let mut tids: Vec<u32> = Vec::with_capacity(256);
+    let mut suspended: Vec<bool> = Vec::with_capacity(256);
     for _attempt in 0..100 {
-        for (i, &h) in threads.iter().enumerate() {
-            // SAFETY: valid thread handle with THREAD_SUSPEND_RESUME.
-            suspended[i] = unsafe { SuspendThread(h) } != u32::MAX;
-        }
-        let mut busy = false;
-        for (i, &h) in threads.iter().enumerate() {
-            if !suspended[i] {
+        let threads = match other_threads() {
+            Ok(t) => t,
+            Err(e) => {
+                result = Err(e);
+                std::thread::yield_now();
                 continue;
             }
-            ctx.0.ContextFlags = CONTEXT_CONTROL_AMD64;
-            // SAFETY: suspended thread, 16-byte aligned out-pointer;
-            // GetThreadContext also waits until the suspension took effect.
-            let ok = unsafe { GetThreadContext(h, &mut ctx.0) } != 0;
-            if !ok {
-                busy = true;
-                result = Err(HookError::ThreadState);
-                break;
-            }
-            let rip = ctx.0.Rip as usize;
-            let in_window = if allow_entry_rip {
-                rip > target && rip < end
-            } else {
-                (target..end).contains(&rip)
-            };
-            if in_window {
-                busy = true;
-                result = Err(HookError::Busy);
-                break;
-            }
-        }
-        if !busy {
-            result = match protect(target, span, PAGE_READWRITE) {
-                Some(old) => {
-                    // SAFETY: the range is readable and writable (never
-                    // executable while writable) and every other thread is
-                    // suspended outside it. Comparing two slices allocates
-                    // nothing.
-                    let current = unsafe { std::slice::from_raw_parts(target as *const u8, expected.len()) };
-                    let r = if current == expected {
-                        // SAFETY: as above; `bytes.len() <= expected.len()`.
-                        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), target as *mut u8, bytes.len()) };
-                        Ok(())
-                    } else {
-                        Err(HookError::Changed)
-                    };
-                    let _ = protect(target, span, old);
-                    // SAFETY: flushing our own process's instruction cache.
-                    unsafe { FlushInstructionCache(GetCurrentProcess(), target as _, bytes.len()) };
-                    r
+        };
+        tids.clear();
+        tids.extend(threads.iter().map(|&(tid, _)| tid));
+        suspended.clear();
+        suspended.resize(threads.len(), false);
+
+        let mut retry = false;
+        let mut fatal = false;
+        {
+            let guard = SuspendGuard { threads, suspended: &mut suspended };
+            for (i, &(_, h)) in guard.threads.iter().enumerate() {
+                // SAFETY: valid thread handle with THREAD_SUSPEND_RESUME.
+                let prev = unsafe { SuspendThread(h) };
+                if prev == u32::MAX {
+                    if thread_has_exited(h) {
+                        continue;
+                    }
+                    // A thread mid-teardown can fail SuspendThread before its
+                    // exit code flips off STILL_ACTIVE; resume, yield and
+                    // re-snapshot while remaining strictly fail-closed.
+                    result = Err(HookError::ThreadState);
+                    retry = true;
+                    break;
                 }
-                None => Err(HookError::Protect),
-            };
-        }
-        for (i, &h) in threads.iter().enumerate() {
-            if suspended[i] {
-                // SAFETY: we suspended this thread above.
-                unsafe { ResumeThread(h) };
+                guard.suspended[i] = true;
+            }
+            if !fatal && !retry {
+                for (i, &(_, h)) in guard.threads.iter().enumerate() {
+                    if !guard.suspended[i] {
+                        continue;
+                    }
+                    ctx.0.ContextFlags = CONTEXT_CONTROL_AMD64;
+                    // SAFETY: suspended thread, 16-byte aligned out-pointer;
+                    // GetThreadContext also waits until the suspension took effect.
+                    let ok = unsafe { GetThreadContext(h, &mut ctx.0) } != 0;
+                    if !ok {
+                        if thread_has_exited(h) {
+                            continue;
+                        }
+                        result = Err(HookError::ThreadState);
+                        retry = true;
+                        break;
+                    }
+                    let rip = ctx.0.Rip as usize;
+                    let in_window = if allow_entry_rip {
+                        rip > target && rip < end
+                    } else {
+                        (target..end).contains(&rip)
+                    };
+                    if in_window {
+                        result = Err(HookError::Busy);
+                        retry = true;
+                        break;
+                    }
+                }
+            }
+            if !fatal && !retry {
+                match has_untracked_thread(&tids) {
+                    Ok(true) => {
+                        result = Err(HookError::Busy);
+                        retry = true;
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        result = Err(e);
+                        fatal = true;
+                    }
+                }
+            }
+            if !fatal && !retry {
+                result = match protect(target, span, PAGE_READWRITE) {
+                    Some(old) => {
+                        // SAFETY: the range is readable and writable (never
+                        // executable while writable) and every other thread is
+                        // suspended outside it. Comparing two slices allocates
+                        // nothing.
+                        let current = unsafe { std::slice::from_raw_parts(target as *const u8, expected.len()) };
+                        let mut r = if current == expected {
+                            // SAFETY: as above; `bytes.len() <= expected.len()`.
+                            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), target as *mut u8, bytes.len()) };
+                            Ok(())
+                        } else {
+                            Err(HookError::Changed)
+                        };
+                        if protect(target, span, old).is_none() {
+                            r = Err(HookError::Protect);
+                        }
+                        // SAFETY: flushing our own process's instruction cache.
+                        unsafe { FlushInstructionCache(GetCurrentProcess(), target as _, bytes.len()) };
+                        r
+                    }
+                    None => Err(HookError::Protect),
+                };
             }
         }
-        if !busy {
+        if fatal || !retry {
             break;
         }
         // SAFETY: plain sleep while no thread is suspended.
         unsafe { Sleep(1) };
     }
-    close_all(&threads);
     result
 }
 
@@ -498,38 +740,90 @@ pub unsafe fn install(target: usize, expected: &[u8], callback: Callback) -> Res
         });
     }
     let stolen = steal_len(expected, 5).ok_or(HookError::Undecodable)?;
+    let stolen_unwind = stolen_unwind_info(&expected[..stolen]).ok_or(HookError::Undecodable)?;
+    if STOLEN_UNWIND_OFF + stolen_unwind.len() > THUNK_OFF {
+        return Err(HookError::Undecodable);
+    }
     let block = alloc_near(target, BLOCK_SIZE).ok_or(HookError::NoMemory)?;
     let thunk = block + THUNK_OFF;
-    let code = build_thunk(callback as usize, &expected[..stolen], target + stolen);
-    let entry = IMAGE_RUNTIME_FUNCTION_ENTRY {
-        BeginAddress: THUNK_OFF as u32,
-        EndAddress: (THUNK_OFF + THUNK_HEAD) as u32,
-        Anonymous: IMAGE_RUNTIME_FUNCTION_ENTRY_0 {
-            UnwindData: UNWIND_OFF as u32,
-        },
+    let rel = match i32::try_from((thunk as i64) - (target as i64 + 5)) {
+        Ok(r) => r,
+        Err(_) => {
+            // SAFETY: `block` was just allocated by `alloc_near` and is unpublished.
+            unsafe { VirtualFree(block as _, 0, MEM_RELEASE) };
+            return Err(HookError::NoMemory);
+        }
     };
+    let code = build_thunk(callback as usize, &expected[..stolen], target + stolen);
+    let entries = [
+        IMAGE_RUNTIME_FUNCTION_ENTRY {
+            BeginAddress: THUNK_OFF as u32,
+            EndAddress: (THUNK_OFF + THUNK_HEAD) as u32,
+            Anonymous: IMAGE_RUNTIME_FUNCTION_ENTRY_0 {
+                UnwindData: UNWIND_OFF as u32,
+            },
+        },
+        IMAGE_RUNTIME_FUNCTION_ENTRY {
+            BeginAddress: (THUNK_OFF + THUNK_HEAD) as u32,
+            EndAddress: (THUNK_OFF + code.len()) as u32,
+            Anonymous: IMAGE_RUNTIME_FUNCTION_ENTRY_0 {
+                UnwindData: STOLEN_UNWIND_OFF as u32,
+            },
+        },
+    ];
     // SAFETY: `block` is our fresh read-write allocation of BLOCK_SIZE bytes;
-    // the three parts do not overlap and fit.
+    // the function table (24 B at 0x00), both unwind infos (0x20 & 0x40), and
+    // the thunk (0x80..) do not overlap and fit.
     unsafe {
-        std::ptr::write_unaligned(block as *mut IMAGE_RUNTIME_FUNCTION_ENTRY, entry);
+        std::ptr::copy_nonoverlapping(
+            entries.as_ptr(),
+            block as *mut IMAGE_RUNTIME_FUNCTION_ENTRY,
+            entries.len(),
+        );
         let u = unwind_info();
         std::ptr::copy_nonoverlapping(u.as_ptr(), (block + UNWIND_OFF) as *mut u8, u.len());
+        std::ptr::copy_nonoverlapping(
+            stolen_unwind.as_ptr(),
+            (block + STOLEN_UNWIND_OFF) as *mut u8,
+            stolen_unwind.len(),
+        );
         std::ptr::copy_nonoverlapping(code.as_ptr(), thunk as *mut u8, code.len());
     }
     // W^X: the block is never writable and executable at the same time.
-    protect(block, BLOCK_SIZE, PAGE_EXECUTE_READ).ok_or(HookError::Protect)?;
+    if protect(block, BLOCK_SIZE, PAGE_EXECUTE_READ).is_none() {
+        // SAFETY: `block` was never published or executed.
+        unsafe { VirtualFree(block as _, 0, MEM_RELEASE) };
+        return Err(HookError::Protect);
+    }
     // SAFETY: flushing our own code block.
     unsafe { FlushInstructionCache(GetCurrentProcess(), block as _, BLOCK_SIZE) };
-    // SAFETY: the table lives in the block, which is never freed.
-    let unwind_registered =
-        unsafe { RtlAddFunctionTable(block as *const IMAGE_RUNTIME_FUNCTION_ENTRY, 1, block as u64) } != 0;
+    // SAFETY: the 2-entry table lives in the block.
+    let unwind_registered = unsafe {
+        RtlAddFunctionTable(block as *const IMAGE_RUNTIME_FUNCTION_ENTRY, entries.len() as u32, block as u64)
+    } != 0;
 
-    let rel = (thunk as i64) - (target as i64 + 5);
-    let rel = i32::try_from(rel).map_err(|_| HookError::NoMemory)?;
     let mut patch = vec![0xCCu8; stolen];
     patch[0] = 0xE9;
     patch[1..5].copy_from_slice(&rel.to_le_bytes());
-    patch_code(target, &patch, expected)?;
+    if let Err(err) = patch_code(target, &patch, expected) {
+        // Free the block & unregister unwind data whenever our patch was
+        // definitely not published (pre-write failure or `expected[..stolen]`
+        // still intact). Never free if `patch` may already be live.
+        let mut cur = vec![0u8; stolen];
+        let untouched = matches!(
+            err,
+            HookError::Changed | HookError::Busy | HookError::ThreadState | HookError::Mismatch | HookError::Unreadable
+        ) || (mem::read_into(target, &mut cur) && cur == expected[..stolen]);
+        if untouched {
+            if unwind_registered {
+                // SAFETY: matches the RtlAddFunctionTable call above; target was never patched.
+                unsafe { RtlDeleteFunctionTable(block as *const IMAGE_RUNTIME_FUNCTION_ENTRY) };
+            }
+            // SAFETY: block was never reachable from any thread.
+            unsafe { VirtualFree(block as _, 0, MEM_RELEASE) };
+        }
+        return Err(err);
+    }
     let mut check = vec![0u8; stolen];
     if !mem::read_into(target, &mut check) || check != patch {
         return Err(HookError::Protect);
@@ -800,9 +1094,9 @@ mod tests {
         let mut c = Context16::zeroed();
         let ok = {
             let _one = SUSPENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let threads = other_threads();
+            let threads = other_threads().unwrap();
             assert!(!threads.is_empty());
-            let h = threads[0];
+            let (_, h) = threads[0];
             c.0.ContextFlags = CONTEXT_CONTROL_AMD64;
             // SAFETY: a thread of this process, an aligned out-buffer; it is
             // resumed right after the read (nothing allocates in between);
@@ -811,7 +1105,7 @@ mod tests {
                 SuspendThread(h);
                 let ok = GetThreadContext(h, &mut c.0) != 0;
                 ResumeThread(h);
-                for h in threads {
+                for (_, h) in threads {
                     CloseHandle(h);
                 }
                 ok
@@ -873,5 +1167,60 @@ mod tests {
         // Reject replacement longer than expected without touching memory.
         assert_eq!(patch_code_checked(p, &[0x90; 7], &original, false), Err(HookError::Mismatch));
         assert_eq!(call(), 7);
+    }
+
+    #[test]
+    fn unwind_table_covers_entire_thunk_including_stolen_prologue_and_tail_jmp() {
+        use windows_sys::Win32::System::Diagnostics::Debug::RtlLookupFunctionEntry;
+
+        // Verify stolen_unwind_info on both real title prologues.
+        let commit_stolen = &title::COMMIT_RENDERED_FRAME.bytes[..steal_len(title::COMMIT_RENDERED_FRAME.bytes, 5).unwrap()];
+        let u_commit = stolen_unwind_info(commit_stolen).unwrap();
+        assert_eq!(u_commit[0], 1); // version 1
+        assert_eq!(u_commit[1], 9); // push rsi (1) + push rdi (1) + sub rsp, 0xF8 (7)
+        assert_eq!(u_commit[2], 4); // ALLOC_LARGE (2 slots) + PUSH rdi + PUSH rsi
+
+        let scr_stolen = &title::SCR_THREAD_UPDATE_ALL.bytes[..steal_len(title::SCR_THREAD_UPDATE_ALL.bytes, 5).unwrap()];
+        let u_scr = stolen_unwind_info(scr_stolen).unwrap();
+        assert_eq!(u_scr[0], 1);
+        assert_eq!(u_scr[1], 5); // push r15 (2) + push r14 (2) + push rsi (1)
+        assert_eq!(u_scr[2], 3); // 3 PUSH_NONVOL codes
+
+        // Install a real hook and confirm Windows' RtlLookupFunctionEntry resolves
+        // every part of the thunk: head, stolen bytes, and final `jmp [rip+0]`.
+        let f = exec(&commit_like());
+        // SAFETY: synthetic function matching COMMIT_RENDERED_FRAME prologue.
+        let h = unsafe { install(f, title::COMMIT_RENDERED_FRAME.bytes, count_only) }.unwrap();
+        assert!(h.unwind_registered);
+        let full_len = THUNK_HEAD + h.stolen + 14;
+        for off in [0usize, 18, THUNK_HEAD - 1, THUNK_HEAD, THUNK_HEAD + h.stolen, full_len - 1] {
+            let mut img_base = 0u64;
+            // SAFETY: lookup of a registered dynamic function table entry.
+            let found = unsafe { RtlLookupFunctionEntry((h.thunk + off) as u64, &mut img_base, std::ptr::null_mut()) };
+            assert!(!found.is_null(), "missing unwind entry at thunk+{off}");
+        }
+    }
+
+    #[test]
+    fn stolen_unwind_info_rejects_negative_and_unaligned_immediates() {
+        // Negative imm8 (`sub rsp, -8` = adds to RSP) and unaligned imm8 (`sub rsp, 4`)
+        assert!(stolen_unwind_info(&[0x48, 0x83, 0xEC, 0xF8]).is_none());
+        assert!(stolen_unwind_info(&[0x48, 0x83, 0xEC, 0x04]).is_none());
+        assert!(stolen_unwind_info(&[0x48, 0x83, 0xEC, 0x00]).is_none());
+        // Negative imm32 and unaligned imm32
+        assert!(stolen_unwind_info(&[0x48, 0x81, 0xEC, 0xF8, 0xFF, 0xFF, 0xFF]).is_none());
+        assert!(stolen_unwind_info(&[0x48, 0x81, 0xEC, 0x04, 0x00, 0x00, 0x00]).is_none());
+        // Negative disp8, unaligned disp8, and RSP save (`reg == 4`) in `mov [rsp+d8], r64`
+        assert!(stolen_unwind_info(&[0x48, 0x89, 0x5C, 0x24, 0xF8]).is_none());
+        assert!(stolen_unwind_info(&[0x48, 0x89, 0x5C, 0x24, 0x04]).is_none());
+        assert!(stolen_unwind_info(&[0x48, 0x89, 0x64, 0x24, 0x08]).is_none());
+        // `push rsp` (0x54) and REX-without-B `push rsp` (0x40 0x54) are illegal UWOP_PUSH_NONVOL,
+        // while `push r12` (0x41 0x54, reg = 12) is valid.
+        assert!(stolen_unwind_info(&[0x54]).is_none());
+        assert!(stolen_unwind_info(&[0x40, 0x54]).is_none());
+        assert!(stolen_unwind_info(&[0x41, 0x54]).is_some());
+        // Valid 8-byte aligned positive imm8 and non-RSP mov [rsp+8], rbx still succeed
+        assert!(stolen_unwind_info(&[0x48, 0x83, 0xEC, 0x28]).is_some());
+        assert!(stolen_unwind_info(&[0x48, 0x89, 0x5C, 0x24, 0x08]).is_some());
     }
 }
