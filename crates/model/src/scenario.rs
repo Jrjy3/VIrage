@@ -174,10 +174,15 @@ pub struct EnvSchedule {
 pub const POSE_SEMANTICS_VERSION: u32 = 1;
 
 impl EnvSchedule {
-    /// A schedule checked against a pass of `duration_s` seconds: every change
-    /// at a finite time strictly inside the pass, in increasing order. Use
-    /// this rather than building the struct, which [`Self::step_at`] trusts.
+    /// A schedule checked against a pass of `duration_s` seconds: valid
+    /// initial state (time/density), plus every change at a finite time
+    /// strictly inside `(0, duration_s)`, in strictly increasing order, with
+    /// valid keyframe time values.
     pub fn new(initial: EnvState, changes: Vec<EnvKeyframe>, duration_s: f64) -> Result<Self, String> {
+        if !(duration_s.is_finite() && duration_s > 0.0) {
+            return Err(format!("environment schedule duration_s must be finite and positive (got {duration_s})"));
+        }
+        validate_env_state(&initial)?;
         let mut last = 0.0;
         for (i, kf) in changes.iter().enumerate() {
             if !(kf.at_s.is_finite() && kf.at_s > last && kf.at_s < duration_s) {
@@ -186,6 +191,11 @@ impl EnvSchedule {
                     i + 1,
                     kf.at_s
                 ));
+            }
+            if let Some((h, m)) = kf.time
+                && (h > 23 || m > 59)
+            {
+                return Err(format!("environment change {}: invalid time {h:02}:{m:02}", i + 1));
             }
             last = kf.at_s;
         }
@@ -236,10 +246,38 @@ impl EnvSchedule {
     }
 }
 
+fn validate_env_state(state: &EnvState) -> Result<(), String> {
+    if let Some((h, m)) = state.time
+        && (h > 23 || m > 59)
+    {
+        return Err(format!("invalid environment time {h:02}:{m:02}"));
+    }
+    for (name, v) in [
+        ("pedestrian", state.density.pedestrian),
+        ("vehicle", state.density.vehicle),
+    ] {
+        if let Some(d) = v
+            && (!d.is_finite() || !(0.0..=1.0).contains(&d))
+        {
+            return Err(format!("density.{name} must be finite and in 0..=1"));
+        }
+    }
+    Ok(())
+}
+
 /// Allocation-free camera trajectory sampled by pass time `t_s` (seconds).
 pub trait PoseSource: Send + Sync + std::fmt::Debug {
     fn duration_s(&self) -> f64;
     fn total_len_m(&self) -> f64;
+    /// Nominal travel speed along the trajectory in m/s (`0.0` for static poses).
+    fn speed_mps(&self) -> f64 {
+        let dur = self.duration_s();
+        if dur > 0.0 {
+            self.total_len_m() / dur
+        } else {
+            0.0
+        }
+    }
     fn sample(&self, t_s: f64) -> Pose;
     fn roll_rad(&self, _t_s: f64) -> f32 {
         0.0
@@ -284,6 +322,9 @@ impl FlightPass {
     }
 
     pub fn from_route(route: FlightRoute, env: EnvSchedule) -> Result<Self, String> {
+        if route.static_camera {
+            return Err("static_camera route must use StaticCameraPass".to_owned());
+        }
         let spline = ArcSpline::build(&route.waypoints)?;
         Ok(Self { route, spline, env })
     }
@@ -310,6 +351,10 @@ impl PoseSource for FlightPass {
 
     fn total_len_m(&self) -> f64 {
         self.spline.total_len()
+    }
+
+    fn speed_mps(&self) -> f64 {
+        FlightPass::speed_mps(self)
     }
 
     fn sample(&self, t_s: f64) -> Pose {
@@ -671,6 +716,155 @@ impl PoseSource for WaypointPath {
     }
 }
 
+/// Fixed standing camera pose (`PoseSource`) holding one world position and
+/// viewing direction for `duration_s` seconds (zero movement / minimal
+/// streaming noise).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StaticCameraPose {
+    pose: Pose,
+    roll_rad: f32,
+    duration_s: f64,
+}
+
+impl StaticCameraPose {
+    pub fn new(pos: Vec3, forward: Vec3, duration_s: f64) -> Result<Self, String> {
+        if !pos.is_finite() {
+            return Err("static camera position must be finite".to_owned());
+        }
+        let Some(forward) = forward.normalize() else {
+            return Err("static camera forward direction must be non-zero and finite".to_owned());
+        };
+        if !duration_s.is_finite() || duration_s <= 0.0 {
+            return Err("static camera duration_s must be positive and finite".to_owned());
+        }
+        Ok(Self {
+            pose: Pose { pos, forward },
+            roll_rad: 0.0,
+            duration_s,
+        })
+    }
+
+    pub fn look_at(pos: Vec3, target: Vec3, duration_s: f64) -> Result<Self, String> {
+        if !target.is_finite() {
+            return Err("static camera look_at must be finite".to_owned());
+        }
+        let delta = target - pos;
+        if delta.len() < 0.01 {
+            return Err("static camera look_at must be distinct from position".to_owned());
+        }
+        Self::new(pos, delta, duration_s)
+    }
+
+    pub fn with_roll_rad(mut self, roll_rad: f32) -> Result<Self, String> {
+        if !roll_rad.is_finite() {
+            return Err("static camera roll_rad must be finite".to_owned());
+        }
+        self.roll_rad = roll_rad;
+        Ok(self)
+    }
+
+    pub fn pose(&self) -> Pose {
+        self.pose
+    }
+}
+
+impl PoseSource for StaticCameraPose {
+    fn duration_s(&self) -> f64 {
+        self.duration_s
+    }
+
+    fn total_len_m(&self) -> f64 {
+        0.0
+    }
+
+    fn sample(&self, _t_s: f64) -> Pose {
+        self.pose
+    }
+
+    fn roll_rad(&self, _t_s: f64) -> f32 {
+        self.roll_rad
+    }
+}
+
+/// Standing-camera benchmark pass backed by [`StaticCameraPose`].
+#[derive(Clone, Debug)]
+pub struct StaticCameraPass {
+    pub route: FlightRoute,
+    pub camera: StaticCameraPose,
+    pub env: EnvSchedule,
+}
+
+impl StaticCameraPass {
+    pub fn from_route(route: FlightRoute, env: EnvSchedule) -> Result<Self, String> {
+        if !route.static_camera {
+            return Err("StaticCameraPass requires a static_camera route".to_owned());
+        }
+        let pos = *route
+            .waypoints
+            .first()
+            .ok_or_else(|| "static_camera route has no position".to_owned())?;
+        let forward = route
+            .static_forward()
+            .ok_or_else(|| "static_camera route has no viewing direction".to_owned())?;
+        let camera = StaticCameraPose::new(pos, forward, route.duration_s)?;
+        Ok(Self { route, camera, env })
+    }
+
+    pub fn from_route_default_env(route: FlightRoute) -> Result<Self, String> {
+        let env = EnvSchedule::constant(EnvState {
+            time: route.time_of_day,
+            weather: route.weather.clone().map(WeatherTarget::Name),
+            disable_dof: route.disable_dof,
+            density: DensityTarget::default(),
+        });
+        Self::from_route(route, env)
+    }
+}
+
+impl PoseSource for StaticCameraPass {
+    fn duration_s(&self) -> f64 {
+        self.camera.duration_s()
+    }
+
+    fn total_len_m(&self) -> f64 {
+        0.0
+    }
+
+    fn sample(&self, t_s: f64) -> Pose {
+        self.camera.sample(t_s)
+    }
+
+    fn roll_rad(&self, t_s: f64) -> f32 {
+        self.camera.roll_rad(t_s)
+    }
+}
+
+impl ScenarioPass for StaticCameraPass {
+    fn name(&self) -> &str {
+        &self.route.name
+    }
+
+    fn warmup_s(&self) -> f64 {
+        self.route.warmup_s
+    }
+
+    fn fov_deg(&self) -> Option<f32> {
+        self.route.fov_deg
+    }
+
+    fn player_mode(&self) -> PlayerMode {
+        PlayerMode::Untouched
+    }
+
+    fn disable_dof(&self) -> bool {
+        self.env.initial.disable_dof
+    }
+
+    fn env_schedule(&self) -> &EnvSchedule {
+        &self.env
+    }
+}
+
 /// A general pass composed of any [`PoseSource`] (such as
 /// [`RecordedCameraPath`] or [`WaypointPath`]) plus pass metadata, environment
 /// schedule and checkpoints.
@@ -700,6 +894,10 @@ impl PoseSource for TrackPass {
 
     fn roll_rad(&self, t_s: f64) -> f32 {
         self.path.roll_rad(t_s)
+    }
+
+    fn speed_mps(&self) -> f64 {
+        self.path.speed_mps()
     }
 }
 
@@ -855,6 +1053,24 @@ mod tests {
     fn flight_pass_matches_plan_pose_bit_for_bit_for_every_shipped_route() {
         for (file, text) in SHIPPED_ROUTES {
             let route = FlightRoute::parse(text).unwrap_or_else(|e| panic!("{file}: {e}"));
+            if route.static_camera {
+                let pass = StaticCameraPass::from_route_default_env(route.clone()).unwrap();
+                assert_eq!(pass.name(), route.name.as_str());
+                assert_eq!(pass.warmup_s(), route.warmup_s);
+                assert_eq!(pass.duration_s(), route.duration_s);
+                assert_eq!(pass.total_len_m(), 0.0);
+                assert_eq!(pass.fov_deg(), route.fov_deg);
+                assert_eq!(pass.player_mode(), PlayerMode::Untouched);
+                assert_eq!(pass.disable_dof(), route.disable_dof);
+                let expected_fwd = route.static_forward().unwrap();
+                let p0 = pass.sample(0.0);
+                assert_eq!(p0.pos, route.waypoints[0], "{file}");
+                assert!(p0.forward.dist(expected_fwd) < 1e-6, "{file}");
+                for t_s in [-1.0, 0.0, route.duration_s * 0.5, route.duration_s] {
+                    assert_eq!(pass.sample(t_s), p0, "{file} at {t_s}");
+                }
+                continue;
+            }
             let spline = ArcSpline::build(&route.waypoints).unwrap();
             let pass = FlightPass::from_route_default_env(route.clone()).unwrap();
 
@@ -1167,5 +1383,157 @@ mod tests {
         assert!(quarter_checkpoints(0.0).is_empty());
         assert!(quarter_checkpoints(-5.0).is_empty());
         assert!(quarter_checkpoints(f64::NAN).is_empty());
+    }
+
+    #[test]
+    fn env_schedule_new_rejects_unordered_and_invalid_entries() {
+        let valid = EnvSchedule::new(
+            EnvState {
+                time: Some((15, 0)),
+                weather: Some(WeatherTarget::Name("am_clear".into())),
+                disable_dof: true,
+                density: DensityTarget {
+                    pedestrian: Some(0.5),
+                    vehicle: Some(1.0),
+                },
+            },
+            vec![
+                EnvKeyframe {
+                    at_s: 5.0,
+                    time: Some((16, 0)),
+                    weather: None,
+                },
+                EnvKeyframe {
+                    at_s: 15.0,
+                    time: Some((23, 30)),
+                    weather: Some(WeatherTarget::Name("am_fog".into())),
+                },
+            ],
+            60.0,
+        )
+        .unwrap();
+        assert_eq!(valid.step_at(15.0), 2);
+        assert_eq!(valid.at(15.0).time, Some((23, 30)));
+
+        // Out-of-order keyframes rejected.
+        assert!(
+            EnvSchedule::new(
+                EnvState::default(),
+                vec![
+                    EnvKeyframe { at_s: 20.0, time: None, weather: None },
+                    EnvKeyframe { at_s: 10.0, time: None, weather: None },
+                ],
+                60.0,
+            )
+            .is_err()
+        );
+        // Negative / NaN timestamp rejected.
+        assert!(
+            EnvSchedule::new(
+                EnvState::default(),
+                vec![EnvKeyframe { at_s: -1.0, time: None, weather: None }],
+                60.0,
+            )
+            .is_err()
+        );
+        assert!(
+            EnvSchedule::new(
+                EnvState::default(),
+                vec![EnvKeyframe { at_s: f64::NAN, time: None, weather: None }],
+                60.0,
+            )
+            .is_err()
+        );
+        // Bad time / out-of-range density rejected.
+        assert!(
+            EnvSchedule::new(
+                EnvState { time: Some((24, 0)), ..EnvState::default() },
+                Vec::new(),
+                60.0,
+            )
+            .is_err()
+        );
+        assert!(
+            EnvSchedule::new(
+                EnvState {
+                    density: DensityTarget { pedestrian: Some(1.5), vehicle: None },
+                    ..EnvState::default()
+                },
+                Vec::new(),
+                60.0,
+            )
+            .is_err()
+        );
+        // Non-finite or non-positive duration_s rejected even with empty changes.
+        for bad_dur in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+            assert!(EnvSchedule::new(EnvState::default(), Vec::new(), bad_dur).is_err());
+        }
+        assert!(
+            EnvSchedule::new(
+                EnvState::default(),
+                vec![EnvKeyframe { at_s: 10.0, time: Some((12, 0)), weather: None }],
+                f64::INFINITY,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn track_pass_delegates_explicit_speed_mps() {
+        let (_, text) = SHIPPED_ROUTES
+            .iter()
+            .find(|(n, _)| *n == "city_brickell_50kmh_60s.flight")
+            .expect("brickell route shipped");
+        let route = FlightRoute::parse(text).unwrap();
+        let expected_speed = route.speed_kmh / 3.6;
+        let flight = FlightPass::from_route_default_env(route).unwrap();
+        assert!((flight.speed_mps() - expected_speed).abs() < 1e-9);
+        let wrapped = TrackPass {
+            path: Box::new(flight),
+            name: "wrapped".into(),
+            warmup_s: 0.0,
+            fov_deg: None,
+            player_mode: PlayerMode::Untouched,
+            env_schedule: EnvSchedule::constant(EnvState::default()),
+            checkpoints_s: Vec::new(),
+        };
+        assert!((wrapped.speed_mps() - expected_speed).abs() < 1e-9);
+    }
+
+    #[test]
+    fn static_camera_pose_and_pass_hold_constant_pose_and_shipped_route() {
+        assert_send_sync::<StaticCameraPose>();
+        assert_send_sync::<StaticCameraPass>();
+
+        let (_, text) = SHIPPED_ROUTES
+            .iter()
+            .find(|(n, _)| *n == "static_gpu_30s.flight")
+            .expect("static_gpu_30s shipped");
+        let route = FlightRoute::parse(text).unwrap();
+        assert!(FlightPass::from_route_default_env(route.clone()).is_err());
+
+        let pass = StaticCameraPass::from_route_default_env(route).unwrap();
+        assert_eq!(pass.name(), "static_gpu_30s");
+        assert_eq!(pass.duration_s(), 30.0);
+        assert_eq!(pass.total_len_m(), 0.0);
+        assert_eq!(pass.player_mode(), PlayerMode::Untouched);
+        assert_eq!(pass.sample(0.0), pass.sample(15.0));
+        assert_eq!(pass.sample(0.0), pass.sample(30.0));
+        assert_eq!(pass.roll_rad(5.0), 0.0);
+        assert!((pass.sample(0.0).forward.len() - 1.0).abs() < 1e-5);
+
+        let rolled = StaticCameraPose::look_at(
+            Vec3::new(0.0, 0.0, 10.0),
+            Vec3::new(0.0, 50.0, 10.0),
+            10.0,
+        )
+        .unwrap()
+        .with_roll_rad(0.25)
+        .unwrap();
+        assert_eq!(rolled.roll_rad(3.0), 0.25);
+        assert!(
+            StaticCameraPose::look_at(Vec3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 2.0, 3.0), 10.0)
+                .is_err()
+        );
     }
 }

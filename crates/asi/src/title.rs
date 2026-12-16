@@ -178,13 +178,45 @@ pub const CLOCK_HMS: usize = 0x0AB5_CDD0;
 pub const CLOCK_TIME_CHANGED: usize = 0x092E_0030;
 pub const CLOCK_SCRIPT_PAUSED: usize = 0x092E_0031;
 
-/// `CWeather`: type count (`u32`), types array (`ptr`, stride 0x38, hash at +0).
+/// `CWeather`: type count (`u32`), types array (`ptr`, stride 0x38, hash at +0),
+/// current/next weather indices, interpolation weight, forced/frozen flags, and
+/// transition/cycle/blend globals mutated by `SET_WEATHER_TYPE` (`0x143E950F0` ->
+/// `0x142370E20`, `0x142371E60`, `0x142370EB0`, `0x142370940`) and
+/// `ClearOverride` (`0x142370E70`), all verified in Ghidra against build 1.0.2.1.
 pub const WEATHER_NUM_TYPES: usize = 0x0AB4_5E80;
 pub const WEATHER_TYPES: usize = 0x0AB4_5EB8;
 pub const WEATHER_PREV: usize = 0x0AB4_6190;
 pub const WEATHER_NEXT: usize = 0x0AB4_6194;
+/// `f32` blend weight `m_interp` between `WEATHER_PREV` and `WEATHER_NEXT`
+/// (raw 32-bit pattern; written by `FUN_142370970`, `FUN_142370DB0`).
+pub const WEATHER_INTERP: usize = 0x0AB4_6198;
+/// `u8` override flag (`142371EB6`: `mov [0x14ab461ac], sil`).
+pub const WEATHER_OVERRIDE_FLAG: usize = 0x0AB4_61AC;
+/// `i32` active transition target weather index (`-1` = none; `142370ECF`).
+pub const WEATHER_TRANSITION_TARGET: usize = 0x0AB4_61B0;
+/// `f32` transition duration (`142370ED5`), remaining time (`142370EDD`) and
+/// normalized progress (`142370EC5`), stored as raw 32-bit patterns.
+pub const WEATHER_TRANSITION_DURATION: usize = 0x0AB4_61B4;
+pub const WEATHER_TRANSITION_REMAINING: usize = 0x0AB4_61B8;
+pub const WEATHER_TRANSITION_PROGRESS: usize = 0x0AB4_61BC;
+/// `f32` scheduled cycle transition duration (`142370E22`).
+pub const WEATHER_CYCLE_DURATION: usize = 0x0AB4_61C0;
+/// `u8` transition state flags (`142370EE5`, `142370EEC`) and scheduled cycle
+/// pending flag (`142370E28`).
+pub const WEATHER_TRANSITION_FLAG: usize = 0x0AB4_61C4;
+pub const WEATHER_TRANSITION_PERSIST: usize = 0x0AB4_61C5;
+pub const WEATHER_CYCLE_PENDING: usize = 0x0AB4_61C6;
+/// `u32` next scheduled cycle timestamp (`142370E39`, `142371E7B`).
+pub const WEATHER_CYCLE_NEXT_TIME: usize = 0x0AB4_61C8;
 pub const WEATHER_FORCED: usize = 0x0AB4_61CC;
 pub const WEATHER_FROZEN: usize = 0x0AB4_61D0;
+/// Active weather-blend state reset by `FUN_142370940` inside `FUN_142371E60`:
+/// `61E8` (`u64`: `[blend_prev: u32, blend_next: u32]`, `-1` when idle),
+/// `61F0` (`u64`: `[blend_interp: f32, blend_duration: f32]`),
+/// `61F8` (`u32`: `blend_elapsed: f32`).
+pub const WEATHER_BLEND_PAIR: usize = 0x0AB4_61E8;
+pub const WEATHER_BLEND_TIMING: usize = 0x0AB4_61F0;
+pub const WEATHER_BLEND_ELAPSED: usize = 0x0AB4_61F8;
 /// Wetness accumulators (`f32`) zeroed by `SET_WEATHER_TYPE(.., dry = 1)`
 /// (`143E9514E`: two `mov dword` stores of 0). The title moves them a step
 /// per update (`FUN_140D74BF0` for A, `FUN_140D74D60` for B, which follows
@@ -262,7 +294,7 @@ pub const CALLED_SITES: [CodeSite; 6] = [
 
 /// All `.data` RVAs the benchmark touches (with access width); the settings
 /// reader's own, only read, are in [`settings::GLOBALS`].
-pub const DATA_GLOBALS: [(usize, usize); 21] = [
+pub const DATA_GLOBALS: [(usize, usize); 35] = [
     (SYS_PAUSE, 1),
     (ENGINE_FRAME_QPC, 8),
     (UI_FRONTEND, 1),
@@ -276,8 +308,22 @@ pub const DATA_GLOBALS: [(usize, usize); 21] = [
     (WEATHER_TYPES, 8),
     (WEATHER_PREV, 4),
     (WEATHER_NEXT, 4),
+    (WEATHER_INTERP, 4),
+    (WEATHER_OVERRIDE_FLAG, 1),
+    (WEATHER_TRANSITION_TARGET, 4),
+    (WEATHER_TRANSITION_DURATION, 4),
+    (WEATHER_TRANSITION_REMAINING, 4),
+    (WEATHER_TRANSITION_PROGRESS, 4),
+    (WEATHER_CYCLE_DURATION, 4),
+    (WEATHER_TRANSITION_FLAG, 1),
+    (WEATHER_TRANSITION_PERSIST, 1),
+    (WEATHER_CYCLE_PENDING, 1),
+    (WEATHER_CYCLE_NEXT_TIME, 4),
     (WEATHER_FORCED, 4),
     (WEATHER_FROZEN, 1),
+    (WEATHER_BLEND_PAIR, 8),
+    (WEATHER_BLEND_TIMING, 8),
+    (WEATHER_BLEND_ELAPSED, 4),
     (WEATHER_WET_A, 4),
     (WEATHER_WET_B, 4),
     (DOF_MANAGER, 8),

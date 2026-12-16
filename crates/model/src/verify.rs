@@ -362,10 +362,12 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
         }
     };
 
-    if let Some(r) = &route
-        && let Ok(sp) = ArcSpline::build(&r.waypoints)
-    {
-        check_route_members(&mut v, &doc, r, sp.total_len());
+    if let Some(r) = &route {
+        if r.static_camera {
+            check_route_members(&mut v, &doc, r, 0.0);
+        } else if let Ok(sp) = ArcSpline::build(&r.waypoints) {
+            check_route_members(&mut v, &doc, r, sp.total_len());
+        }
     }
 
     check_settings(&mut v, &doc);
@@ -638,36 +640,65 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
         ),
     );
 
-    // Route coverage: positions on the spline, moving forward, reaching the end.
+    // Route coverage: positions on the spline (or fixed static spot), moving
+    // forward, reaching the end.
     if let Some(r) = &route {
-        match ArcSpline::build(&r.waypoints) {
-            Ok(sp) => {
-                let mut s_prev = 0.0f64;
-                let mut worst = 0.0f32;
-                let mut backwards = 0usize;
-                for f in &frames {
-                    let (s, d) = sp.nearest(f.pos, s_prev, 60.0);
-                    worst = worst.max(d);
-                    if s + 0.05 < s_prev {
-                        backwards += 1;
+        if r.static_camera {
+            match r.waypoints.first().copied() {
+                Some(anchor) => {
+                    let worst = frames
+                        .iter()
+                        .map(|f| f.pos.dist(anchor))
+                        .fold(0.0f32, f32::max);
+                    v.add(
+                        "route_path",
+                        worst <= ROUTE_TOLERANCE_M,
+                        format!("static camera max drift {worst:.3} m"),
+                    );
+                    let route_time = doc["route_time_s"].as_f64().unwrap_or(0.0);
+                    if valid {
+                        v.add(
+                            "route_complete",
+                            route_time + 1e-6 >= r.duration_s,
+                            format!(
+                                "static camera held for {route_time:.3} s of {:.1} s",
+                                r.duration_s
+                            ),
+                        );
                     }
-                    s_prev = s_prev.max(s);
                 }
-                v.add(
-                    "route_path",
-                    worst <= ROUTE_TOLERANCE_M && backwards == 0,
-                    format!("max off-route {worst:.3} m, backward steps {backwards}"),
-                );
-                let route_time = doc["route_time_s"].as_f64().unwrap_or(0.0);
-                let expected = (r.speed_mps(sp.total_len()) * route_time.min(r.duration_s))
-                    .min(sp.total_len());
-                if valid {
-                    let reached = (s_prev - expected).abs() <= 1.0;
-                    v.add("route_complete", reached && route_time + 1e-6 >= r.duration_s,
-                        format!("flew {s_prev:.1} m of {expected:.1} m, route time {route_time:.3} s of {:.1} s", r.duration_s));
-                }
+                None => v.add("route_path", false, "static_camera route has no position"),
             }
-            Err(e) => v.add("route_path", false, e),
+        } else {
+            match ArcSpline::build(&r.waypoints) {
+                Ok(sp) => {
+                    let mut s_prev = 0.0f64;
+                    let mut worst = 0.0f32;
+                    let mut backwards = 0usize;
+                    for f in &frames {
+                        let (s, d) = sp.nearest(f.pos, s_prev, 60.0);
+                        worst = worst.max(d);
+                        if s + 0.05 < s_prev {
+                            backwards += 1;
+                        }
+                        s_prev = s_prev.max(s);
+                    }
+                    v.add(
+                        "route_path",
+                        worst <= ROUTE_TOLERANCE_M && backwards == 0,
+                        format!("max off-route {worst:.3} m, backward steps {backwards}"),
+                    );
+                    let route_time = doc["route_time_s"].as_f64().unwrap_or(0.0);
+                    let expected = (r.speed_mps(sp.total_len()) * route_time.min(r.duration_s))
+                        .min(sp.total_len());
+                    if valid {
+                        let reached = (s_prev - expected).abs() <= 1.0;
+                        v.add("route_complete", reached && route_time + 1e-6 >= r.duration_s,
+                            format!("flew {s_prev:.1} m of {expected:.1} m, route time {route_time:.3} s of {:.1} s", r.duration_s));
+                    }
+                }
+                Err(e) => v.add("route_path", false, e),
+            }
         }
     }
 
@@ -1400,8 +1431,9 @@ pub(crate) mod tests {
     pub(crate) fn honest_run(route_file: usize) -> (String, Vec<u8>, &'static str) {
         let (_, text) = SHIPPED_ROUTES[route_file];
         let r = FlightRoute::parse(text).unwrap();
-        let sp = ArcSpline::build(&r.waypoints).unwrap();
-        let v = r.speed_mps(sp.total_len());
+        let sp = (!r.static_camera).then(|| ArcSpline::build(&r.waypoints).unwrap());
+        let length_m = sp.as_ref().map_or(0.0, ArcSpline::total_len);
+        let v = r.speed_mps(length_m);
         let mut frames = Vec::new();
         let (mut t, mut route_t, mut i) = (0.0f64, 0.0f64, 0u64);
         while route_t < r.duration_s {
@@ -1412,11 +1444,17 @@ pub(crate) mod tests {
                 route_t += dt / 1000.0;
             }
             t += dt;
-            let s = (v * route_t.min(r.duration_s)).min(sp.total_len());
+            let pos = match &sp {
+                Some(sp) => {
+                    let s = (v * route_t.min(r.duration_s)).min(length_m);
+                    sp.sample_pos(s)
+                }
+                None => r.waypoints[0],
+            };
             frames.push(FrameSample {
                 elapsed_ms: t,
                 dt_ms: dt,
-                pos: sp.sample_pos(s),
+                pos,
                 sys_pause: if stall { 2 } else { 0 },
                 live: !stall,
             });
@@ -1424,7 +1462,7 @@ pub(crate) mod tests {
         }
         let mut rep: RunReport = sample_report(1, 60.0, true);
         rep.telemetry.samples.truncate(10);
-        rep.route = flown_route(&r, sp.total_len(), text, &Config::default());
+        rep.route = flown_route(&r, length_m, text, &Config::default());
         rep.route_time_s = route_t;
         rep.integrity.route_sha256 = rep.route.sha256.clone();
         // Measured like the .asi does: one present per title frame, and a

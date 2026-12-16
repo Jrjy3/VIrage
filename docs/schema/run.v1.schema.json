@@ -306,7 +306,8 @@
         "mode": {
           "enum": [
             "player_flight",
-            "camera"
+            "camera",
+            "static_camera"
           ]
         },
         "warmup_s": {

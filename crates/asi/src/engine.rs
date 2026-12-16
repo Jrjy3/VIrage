@@ -91,6 +91,9 @@ impl Plan {
             weather: env.weather.clone(),
             disable_dof: pass.disable_dof(),
             player_flight: pass.player_mode() == PlayerMode::FollowBehind,
+            static_camera: false,
+            look_at: None,
+            yaw_deg: None,
             waypoints: Vec::new(),
             ignored: Vec::new(),
         };
@@ -114,7 +117,11 @@ impl Plan {
     }
 
     pub fn speed_mps(&self) -> f64 {
-        self.route.speed_mps(self.spline.total_len())
+        if let Some(pass) = &self.pass {
+            pass.speed_mps()
+        } else {
+            self.route.speed_mps(self.spline.total_len())
+        }
     }
 
     pub fn duration_s(&self) -> f64 {
