@@ -644,7 +644,9 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
     // Route coverage: positions on the spline (or fixed static spot), moving
     // forward, reaching the end.
     if let Some(r) = &route {
-        if r.static_camera {
+        if !r.camera_path.is_empty() {
+            check_recorded_path(&mut v, r, &frames, valid, doc["route_time_s"].as_f64().unwrap_or(0.0));
+        } else if r.static_camera {
             match r.waypoints.first().copied() {
                 Some(anchor) => {
                     let worst = frames
@@ -1341,6 +1343,60 @@ pub fn verify_membership(runs: &[(String, Value)], summary_present: bool) -> Ver
         );
     }
     v
+}
+
+/// Route coverage of a recorded camera path (#70), like the spline check:
+/// every measured frame lies on the path (within the route tolerance),
+/// never going back, and a valid run reaches its end. The path is sampled
+/// every 5 ms and each frame is matched to the nearest segment from where
+/// the previous frame was, searched up to 2 s ahead.
+fn check_recorded_path(v: &mut Verification, r: &FlightRoute, frames: &[FrameSample], valid: bool, route_time: f64) {
+    use crate::math::Vec3;
+    use crate::scenario::{PoseSource, RecordedCameraPath};
+    let path = match RecordedCameraPath::from_samples(&r.camera_path) {
+        Ok(p) => p,
+        Err(e) => {
+            v.add("route_path", false, format!("cam: {e}"));
+            return;
+        }
+    };
+    const STEP_S: f64 = 0.005;
+    let n = (path.duration_s() / STEP_S).ceil() as usize;
+    let dense: Vec<Vec3> = (0..=n).map(|i| path.sample((i as f64 * STEP_S).min(path.duration_s())).pos).collect();
+    let seg_dist = |i: usize, q: Vec3| -> f32 {
+        let (a, b) = (dense[i], dense[(i + 1).min(dense.len() - 1)]);
+        let ab = b - a;
+        let len2 = ab.dot(ab);
+        let t = if len2 > 0.0 { ((q - a).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        q.dist(Vec3::new(a.x + ab.x * t, a.y + ab.y * t, a.z + ab.z * t))
+    };
+    let window = (2.0 / STEP_S) as usize;
+    let mut idx = 0usize;
+    let mut worst = 0.0f32;
+    for f in frames {
+        let mut best = (f32::INFINITY, idx);
+        for i in idx..(idx + window).min(dense.len()) {
+            let d = seg_dist(i, f.pos);
+            if d <= best.0 + 1e-4 {
+                best = (d, i);
+            }
+        }
+        worst = worst.max(best.0);
+        idx = best.1;
+    }
+    v.add(
+        "route_path",
+        worst <= ROUTE_TOLERANCE_M,
+        format!("recorded path: max off-path {worst:.3} m"),
+    );
+    if valid {
+        let reached = idx + 2 >= dense.len().saturating_sub(1);
+        v.add(
+            "route_complete",
+            reached && route_time + 1e-6 >= r.duration_s,
+            format!("recorded path: reached {:.1} s of {:.1} s, route time {route_time:.3} s", idx as f64 * STEP_S, r.duration_s),
+        );
+    }
 }
 
 #[cfg(test)]

@@ -95,6 +95,7 @@ impl Plan {
             look_at: None,
             yaw_deg: None,
             waypoints: Vec::new(),
+            camera_path: Vec::new(),
             ignored: Vec::new(),
         };
         let spline = ArcSpline::build(&[Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)])

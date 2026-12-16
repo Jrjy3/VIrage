@@ -495,7 +495,21 @@ impl Context {
         let env = EnvSchedule::new(self.env.to_env_state(), self.route.env_changes.clone(), route.duration_s)
             .unwrap_or_else(|_| EnvSchedule::constant(self.env.to_env_state()));
         let max_frames = Plan::frame_capacity(&route, self.config.max_streaming_pause_ms);
-        let pass: Arc<dyn ScenarioPass> = if route.static_camera {
+        let pass: Arc<dyn ScenarioPass> = if !route.camera_path.is_empty() {
+            // A recorded camera path (#70): replayed as it is, at its own
+            // varying speed.
+            let path = benchflight_model::scenario::RecordedCameraPath::from_samples(&route.camera_path)
+                .expect("validated cam samples build a RecordedCameraPath");
+            Arc::new(benchflight_model::scenario::TrackPass {
+                path: Box::new(path),
+                name: route.name.clone(),
+                warmup_s: route.warmup_s,
+                fov_deg: route.fov_deg,
+                player_mode: benchflight_model::scenario::PlayerMode::Untouched,
+                checkpoints_s: benchflight_model::scenario::quarter_checkpoints(route.duration_s),
+                env_schedule: env,
+            })
+        } else if route.static_camera {
             Arc::new(
                 StaticCameraPass::from_route(route, env)
                     .expect("validated static_camera route builds a StaticCameraPass"),
@@ -2191,7 +2205,7 @@ mod tests {
     }
 
     #[test]
-    fn a_toml_track_loads_as_ordered_passes_and_unsupported_ones_fail_it() {
+    fn a_toml_track_loads_as_ordered_passes() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut c = Config::default();
         c.route = PathBuf::from(r"tracks\atlantic-day-night.toml");
@@ -2204,9 +2218,8 @@ mod tests {
             assert!(p.spline.is_some());
         }
         c.route = PathBuf::from(r"tracks\virage-reference.toml");
-        let err = load_routes(&repo, &c).unwrap_err();
-        assert!(err.contains("recorded camera paths"), "{err}");
-        assert!(err.contains("jason-house") && err.contains("fast-drive"), "{err}");
+        let reference = load_routes(&repo, &c).unwrap();
+        assert!(reference.iter().any(|p| !p.route.camera_path.is_empty()), "recorded paths load");
     }
 
     fn context(root: &Path, config: Config) -> Context {
