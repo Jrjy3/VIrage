@@ -120,6 +120,11 @@ impl ScriptSide {
                 } else if let Some(lock) = self.env.as_mut()
                     && lock.target() != target
                 {
+                    crate::info!(
+                        "environment change during the pass: time {}, weather {}",
+                        target.time.map_or_else(|| "kept".to_owned(), |(h, m)| format!("{h:02}:{m:02}")),
+                        target.weather.as_deref().unwrap_or("kept")
+                    );
                     lock.set_target(target.clone());
                 }
                 if self.failure.is_none() && self.restored.is_none() {
