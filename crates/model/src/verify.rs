@@ -505,6 +505,7 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
         },
     );
     check_qpc_window(&mut v, &doc, &frames);
+    check_passes(&mut v, &doc);
 
     // Statistics recomputed from the CSV.
     let dts: Vec<f64> = frames.iter().map(|f| f.dt_ms).collect();
@@ -937,6 +938,80 @@ fn check_qpc_window(v: &mut Verification, doc: &Value, frames: &[FrameSample]) {
         format!(
             "QPC span {span_ms:.3} ms vs CSV elapsed_ms {elapsed_ms:.3} ms (diff {diff_ms:.4} ms, tolerance {tol_ms:.4} ms)"
         ),
+    );
+}
+
+/// When the document carries an optional `passes` array, verify monotonic pass
+/// indexing, exact per-pass `qpc_to_ns` conversion, and containment inside the
+/// outer run QPC window when present.
+fn check_passes(v: &mut Verification, doc: &Value) {
+    let Some(passes) = doc.get("passes").and_then(Value::as_array) else {
+        return;
+    };
+    if passes.is_empty() {
+        return;
+    }
+    let outer_hz = doc.pointer("/run/qpc_hz").and_then(Value::as_u64);
+    let outer_start = doc.pointer("/run/capture_start_qpc_ns").and_then(Value::as_u64);
+    let outer_end = doc.pointer("/run/capture_end_qpc_ns").and_then(Value::as_u64);
+    let mut bad = Vec::new();
+    let mut prev_end_ns: Option<u64> = None;
+    for (i, p) in passes.iter().enumerate() {
+        if p.get("index").and_then(Value::as_u64) != Some(i as u64) {
+            bad.push(format!("pass {i}: expected index {i}"));
+        }
+        let pq = [
+            p.get("qpc_hz"),
+            p.get("capture_start_qpc_ticks"),
+            p.get("capture_end_qpc_ticks"),
+            p.get("capture_start_qpc_ns"),
+            p.get("capture_end_qpc_ns"),
+        ];
+        if pq.iter().any(|f| f.is_some_and(|v| !v.is_null())) {
+            let frames = p.get("frames").and_then(Value::as_u64).unwrap_or(0);
+            match (
+                pq[0].and_then(Value::as_u64),
+                pq[1].and_then(Value::as_u64),
+                pq[2].and_then(Value::as_u64),
+                pq[3].and_then(Value::as_u64),
+                pq[4].and_then(Value::as_u64),
+            ) {
+                (Some(hz), Some(st), Some(en), Some(sns), Some(ens))
+                    if hz > 0
+                        && outer_hz.is_none_or(|ohz| hz == ohz)
+                        && (st < en || (frames == 0 && st == en))
+                        && (sns < ens || (frames == 0 && sns == ens))
+                        && report::qpc_to_ns(st, hz) == Some(sns)
+                        && report::qpc_to_ns(en, hz) == Some(ens) =>
+                {
+                    if let (Some(os), Some(oe)) = (outer_start, outer_end)
+                        && (sns < os || ens > oe)
+                    {
+                        bad.push(format!(
+                            "pass {i}: QPC window [{sns}, {ens}) lies outside run window [{os}, {oe})"
+                        ));
+                    }
+                    if let Some(prev) = prev_end_ns
+                        && sns < prev
+                    {
+                        bad.push(format!(
+                            "pass {i}: QPC start {sns} overlaps previous pass end {prev}"
+                        ));
+                    }
+                    prev_end_ns = Some(ens);
+                }
+                _ => bad.push(format!("pass {i}: invalid QPC window")),
+            }
+        }
+    }
+    v.add(
+        "passes",
+        bad.is_empty(),
+        if bad.is_empty() {
+            format!("{} pass(es) verified", passes.len())
+        } else {
+            bad.join("; ")
+        },
     );
 }
 
@@ -1987,5 +2062,124 @@ pub(crate) mod tests {
         }
         legacy["definitions"].as_object_mut().unwrap().remove("capture_qpc_window");
         assert!(definitions_match(&legacy["definitions"], &want, &legacy));
+    }
+
+    #[test]
+    fn multi_pass_summaries_validate_and_reject_out_of_bounds_qpc_windows() {
+        use crate::report::{PassSummary, QpcWindow, finish_run};
+        let (_, text) = SHIPPED_ROUTES[0];
+        let r = FlightRoute::parse(text).unwrap();
+        let sp = ArcSpline::build(&r.waypoints).unwrap();
+        let mut rep = sample_report(1, 60.0, true);
+        let frames = crate::report::tests::sample_frames(60.0, false);
+        let hz = 10_000_000u64;
+        let start = 100_000_000u64;
+        let span_ticks = (frames.last().unwrap().elapsed_ms * hz as f64 / 1000.0).round() as u64;
+        rep.route = flown_route(&r, sp.total_len(), text, &Config::default());
+        rep.route_time_s = frames.last().unwrap().elapsed_ms / 1000.0;
+        rep.integrity.route_sha256 = rep.route.sha256.clone();
+        rep.qpc_window = Some(QpcWindow {
+            qpc_hz: hz,
+            start_ticks: start,
+            end_ticks: start + span_ticks,
+        });
+        rep.passes = vec![
+            PassSummary {
+                index: 0,
+                name: "zone-1".into(),
+                frames: 30,
+                duration_s: 0.5,
+                avg_fps: Some(60.0),
+                p50_ms: Some(16.67),
+                p95_ms: Some(16.67),
+                p99_ms: Some(16.67),
+                low_1pct_avg_fps: Some(60.0),
+                qpc_window: Some(QpcWindow {
+                    qpc_hz: hz,
+                    start_ticks: start,
+                    end_ticks: start + span_ticks / 2,
+                }),
+            },
+            PassSummary {
+                index: 1,
+                name: "zone-2".into(),
+                frames: 30,
+                duration_s: 0.5,
+                avg_fps: Some(60.0),
+                p50_ms: Some(16.67),
+                p95_ms: Some(16.67),
+                p99_ms: Some(16.67),
+                low_1pct_avg_fps: Some(60.0),
+                qpc_window: Some(QpcWindow {
+                    qpc_hz: hz,
+                    start_ticks: start + span_ticks / 2,
+                    end_ticks: start + span_ticks,
+                }),
+            },
+        ];
+        let (csv, doc) = finish_run(&mut rep, &frames, &Config::default()).unwrap();
+        validate_run(&doc).unwrap();
+        let json = serde_json::to_string(&doc).unwrap();
+        let ok = verify_run(&RunInputs {
+            json: &json,
+            csv: Some(csv.as_bytes()),
+            route: None,
+            ..RunInputs::default()
+        });
+        assert!(ok.checks.iter().any(|c| c.name == "passes" && c.ok == Some(true)), "{}", ok.to_text());
+
+        // Pass window extending outside run window must fail `passes`.
+        let mut bad_doc = doc.clone();
+        bad_doc["passes"][1]["capture_end_qpc_ticks"] = json!(start + span_ticks + 10_000);
+        bad_doc["passes"][1]["capture_end_qpc_ns"] =
+            json!(report::qpc_to_ns(start + span_ticks + 10_000, hz).unwrap());
+        let bad_json = serde_json::to_string(&bad_doc).unwrap();
+        let bad = verify_run(&RunInputs {
+            json: &bad_json,
+            csv: Some(csv.as_bytes()),
+            route: None,
+            ..RunInputs::default()
+        });
+        assert!(bad.checks.iter().any(|c| c.name == "passes" && c.ok == Some(false)), "{}", bad.to_text());
+
+        // Partial pass QPC window (`qpc_hz: null` with non-null ticks/ns) must fail `passes`.
+        let mut partial_doc = doc.clone();
+        partial_doc["passes"][0]["qpc_hz"] = Value::Null;
+        let partial_json = serde_json::to_string(&partial_doc).unwrap();
+        let partial = verify_run(&RunInputs {
+            json: &partial_json,
+            csv: Some(csv.as_bytes()),
+            route: None,
+            ..RunInputs::default()
+        });
+        assert!(partial.checks.iter().any(|c| c.name == "passes" && c.ok == Some(false)), "{}", partial.to_text());
+
+        // Empty `[t, t)` window on a non-empty pass (`frames > 0`) must fail `passes`.
+        let mut empty_doc = doc.clone();
+        empty_doc["passes"][0]["capture_end_qpc_ticks"] = empty_doc["passes"][0]["capture_start_qpc_ticks"].clone();
+        empty_doc["passes"][0]["capture_end_qpc_ns"] = empty_doc["passes"][0]["capture_start_qpc_ns"].clone();
+        let empty_json = serde_json::to_string(&empty_doc).unwrap();
+        let empty = verify_run(&RunInputs {
+            json: &empty_json,
+            csv: Some(csv.as_bytes()),
+            route: None,
+            ..RunInputs::default()
+        });
+        assert!(empty.checks.iter().any(|c| c.name == "passes" && c.ok == Some(false)), "{}", empty.to_text());
+
+        // Mismatched `pass.qpc_hz != run.qpc_hz` must fail `passes`.
+        let mut hz_doc = doc.clone();
+        let other_hz = hz / 2;
+        hz_doc["passes"][0]["qpc_hz"] = json!(other_hz);
+        hz_doc["passes"][0]["capture_start_qpc_ns"] = json!(report::qpc_to_ns(start, other_hz).unwrap());
+        hz_doc["passes"][0]["capture_end_qpc_ns"] = json!(report::qpc_to_ns(start + span_ticks / 2, other_hz).unwrap());
+        let hz_json = serde_json::to_string(&hz_doc).unwrap();
+        let hz_chk = verify_run(&RunInputs {
+            json: &hz_json,
+            csv: Some(csv.as_bytes()),
+            route: None,
+            ..RunInputs::default()
+        });
+        assert!(hz_chk.checks.iter().any(|c| c.name == "passes" && c.ok == Some(false)), "{}", hz_chk.to_text());
     }
 }

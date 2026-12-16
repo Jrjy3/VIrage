@@ -631,7 +631,9 @@ fn build_report(a: &ReportArgs, generated_utc: &str) -> Result<(String, usize, u
             let csv = std::fs::read(dir.join(file).with_extension("csv")).ok();
             let route = folder::route_file_of(dir, doc);
             let files = html::RunFiles { file, json: &json, csv: csv.as_deref(), route: route.as_deref() };
-            runs.push(html::report_run(&side, &files).map_err(UsageError)?);
+            let mut run = html::report_run(&side, &files).map_err(UsageError)?;
+            run.attach_collectors_from_dir(dir);
+            runs.push(run);
         }
     }
     let passed = runs.iter().filter(|r| r.verified == Some(true)).count();

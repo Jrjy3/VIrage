@@ -11,6 +11,7 @@
 
 pub mod analysis;
 pub mod background;
+pub mod collectors;
 pub mod config;
 pub mod folder;
 pub mod framegen;

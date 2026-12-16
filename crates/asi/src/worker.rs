@@ -335,19 +335,28 @@ pub fn metrics_dir_for(series: &Path, inherited: Option<&str>) -> (PathBuf, bool
     }
 }
 
+/// Launcher-provided `BENCHMARK_METRICS_DIR`, snapshotted once before this
+/// process ever calls `set_process_env`, so a second interactive series in the
+/// same game session never mistakes Series 1's exported folder for a
+/// launcher-owned directory.
+static INHERITED_METRICS_DIR: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
 /// Creates the series' collector folder and, when this process chose it,
 /// exports `BENCHMARK_METRICS_DIR` so plugins loaded later and child
-/// processes inherit it. Raw files in it are never rewritten or removed.
-fn prepare_metrics_dir(series: &Path) -> std::io::Result<()> {
-    let inherited = std::env::var("BENCHMARK_METRICS_DIR").ok();
-    let (dir, own) = metrics_dir_for(series, inherited.as_deref());
+/// processes inherit it. Returns the resolved collector folder. Raw files in
+/// it are never rewritten or removed.
+fn prepare_metrics_dir(series: &Path) -> std::io::Result<PathBuf> {
+    let inherited = INHERITED_METRICS_DIR
+        .get_or_init(|| std::env::var("BENCHMARK_METRICS_DIR").ok())
+        .as_deref();
+    let (dir, own) = metrics_dir_for(series, inherited);
     std::fs::create_dir_all(&dir)?;
     if own {
         set_process_env("BENCHMARK_METRICS_DIR", &dir);
     }
     // Never log the path itself (privacy).
     info!("collector folder ready ({})", if own { "series/metrics" } else { "from the launcher" });
-    Ok(())
+    Ok(dir)
 }
 
 /// Sets a variable in this process's environment block through Win32
@@ -535,11 +544,38 @@ pub fn write_series(dir: &Path, docs: &[(String, Value)], planned: u32, notes: V
     Ok(sum)
 }
 
+/// Verification summary returned by [`write_report`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportCheck {
+    pub verified: usize,
+    pub total: usize,
+    pub series_problems: usize,
+}
+
+impl ReportCheck {
+    pub fn all_passed(self) -> bool {
+        self.verified == self.total && self.series_problems == 0
+    }
+}
+
 /// `report.html` over the runs of this series. Every run is read back from
-/// disk (JSON, CSV, the route file of the folder) and checked by the
-/// verifier, so the report shows exactly the files a reader receives;
-/// returns how many runs pass.
-pub fn write_report(dir: &Path, docs: &[(String, Value)], group: &str, route_file: &str) -> Result<usize, String> {
+/// disk (JSON, CSV, the route file of the folder, and optional
+/// `metrics/*.jsonl` collectors) and checked by the verifier, so the report
+/// shows exactly the files a reader receives.
+pub fn write_report(dir: &Path, docs: &[(String, Value)], group: &str, route_file: &str) -> Result<ReportCheck, String> {
+    write_report_with_metrics(dir, None, docs, group, route_file)
+}
+
+/// Same as [`write_report`], optionally reading external `*.jsonl` collectors
+/// from `metrics_dir` (e.g. a launcher-owned `BENCHMARK_METRICS_DIR`) instead
+/// of `<dir>/metrics`.
+pub fn write_report_with_metrics(
+    dir: &Path,
+    metrics_dir: Option<&Path>,
+    docs: &[(String, Value)],
+    group: &str,
+    route_file: &str,
+) -> Result<ReportCheck, String> {
     let route = std::fs::read(dir.join(route_file)).ok();
     let mut runs = Vec::with_capacity(docs.len());
     for (file, _) in docs {
@@ -551,7 +587,13 @@ pub fn write_report(dir: &Path, docs: &[(String, Value)], group: &str, route_fil
             csv: csv.as_deref(),
             route: route.as_deref(),
         };
-        runs.push(html::report_run(group, &files)?);
+        let mut run = html::report_run(group, &files)?;
+        if let Some(m) = metrics_dir {
+            run.attach_collectors_from_metrics_dir(m);
+        } else {
+            run.attach_collectors_from_dir(dir);
+        }
+        runs.push(run);
     }
     // The folder as one series: the page names any problem and then does
     // not claim a verified series.
@@ -560,10 +602,15 @@ pub fn write_report(dir: &Path, docs: &[(String, Value)], group: &str, route_fil
     for p in &problems {
         warn!("report.html: {p}");
     }
+    let series_problems = problems.len();
     let side = html::SideCheck { group: group.to_owned(), problems };
     let page = html::render_checked(&runs, &[side], &now_utc())?;
     write_atomic(&dir.join("report.html"), page.as_bytes()).map_err(|e| format!("cannot write report.html: {e}"))?;
-    Ok(runs.iter().filter(|r| r.verified == Some(true)).count())
+    Ok(ReportCheck {
+        verified: runs.iter().filter(|r| r.verified == Some(true)).count(),
+        total: runs.len(),
+        series_problems,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1364,10 +1411,14 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> b
     };
     // Every file of the series must be written for the series to pass.
     let mut files_ok = true;
-    if let Err(e) = prepare_metrics_dir(&dir) {
-        error!("cannot create the collector folder: {e}");
-        files_ok = false;
-    }
+    let metrics_dir = match prepare_metrics_dir(&dir) {
+        Ok(m) => Some(m),
+        Err(e) => {
+            error!("cannot create the collector folder: {e}");
+            files_ok = false;
+            None
+        }
+    };
     if let Err(e) = write_atomic(&dir.join(&ctx.route.file_name), &ctx.route.bytes) {
         error!("cannot copy the route file into the series folder: {e}");
         files_ok = false;
@@ -1430,6 +1481,10 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> b
         }
         match ctx.write_run(&dir, result, extras, &series_id, &run_started) {
             Ok((file, doc)) => {
+                if let Err(problems) = validate_run(&doc) {
+                    error!("{}: schema self-check failed ({}); series cannot exit clean", kind.stem(), problems.join("; "));
+                    files_ok = false;
+                }
                 if kind == RunKind::Prewarm {
                     prewarm = prewarm_ref(ctx, &file, &doc, PrewarmRef::THIS_SESSION);
                 }
@@ -1472,7 +1527,7 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> b
         }
     }
     let tally = ui::Tally::of(&docs);
-    files_ok &= write_series_files(ctx, &dir, &series_id, docs, cancelled);
+    files_ok &= write_series_files(ctx, &dir, metrics_dir.as_deref(), &series_id, docs, cancelled);
     let ok = all_valid && files_ok && !cancelled;
     if !files_ok {
         error!("a file of the series was not written: the series does not pass");
@@ -1511,9 +1566,17 @@ fn restore_text(r: &RestoreAck) -> String {
 /// run file in the folder (the runs of the earlier processes included, so
 /// the last process leaves the summary of the whole series). `false` if a
 /// file could not be written.
-fn write_series_files(ctx: &Context, dir: &Path, series_id: &str, own: Vec<(String, Value)>, cancelled: bool) -> bool {
+fn write_series_files(
+    ctx: &Context,
+    dir: &Path,
+    metrics_dir: Option<&Path>,
+    series_id: &str,
+    own: Vec<(String, Value)>,
+    cancelled: bool,
+) -> bool {
     let c = &ctx.config;
     let mut notes = Vec::new();
+    let own_had_runs = !own.is_empty();
     let docs = if c.series_dir.is_some() {
         let (docs, problems) = folder_docs(dir);
         for p in &problems {
@@ -1525,7 +1588,7 @@ fn write_series_files(ctx: &Context, dir: &Path, series_id: &str, own: Vec<(Stri
         own
     };
     if docs.is_empty() {
-        return true;
+        return notes.is_empty() && !own_had_runs;
     }
     if cancelled {
         notes.push("series cancelled before all planned runs were flown".to_owned());
@@ -1539,8 +1602,20 @@ fn write_series_files(ctx: &Context, dir: &Path, series_id: &str, own: Vec<(Stri
         }
     }
     let group = if c.label.is_empty() { series_id } else { c.label.as_str() };
-    match write_report(dir, &docs, group, &ctx.route.file_name) {
-        Ok(n) => info!("report.html written: {n} of {} run(s) pass the verifier", docs.len()),
+    match write_report_with_metrics(dir, metrics_dir, &docs, group, &ctx.route.file_name) {
+        Ok(chk) => {
+            info!(
+                "report.html written: {} of {} run(s) pass the verifier ({} series problem(s))",
+                chk.verified, chk.total, chk.series_problems
+            );
+            if !chk.all_passed() {
+                error!(
+                    "self-verification failed: {}/{} run(s) verified, {} series problem(s): series does not pass",
+                    chk.verified, chk.total, chk.series_problems
+                );
+                ok = false;
+            }
+        }
         Err(e) => {
             error!("report.html not written: {e}");
             ok = false;
@@ -2256,7 +2331,10 @@ mod tests {
             std::fs::remove_dir_all(d).unwrap();
         }
         // report.html: all three runs, read back from disk and verified.
-        assert_eq!(write_report(&dir, &docs, "legend-1.2", &ctx.route.file_name), Ok(3));
+        assert_eq!(
+            write_report(&dir, &docs, "legend-1.2", &ctx.route.file_name).map(|c| c.verified),
+            Ok(3)
+        );
         let page = std::fs::read_to_string(dir.join("report.html")).unwrap();
         assert!(page.starts_with("<!DOCTYPE html>"));
         let open = r#"<script type="application/json" id="bf-data">"#;
@@ -2278,7 +2356,10 @@ mod tests {
         let mut cols: Vec<&str> = line.split(',').collect();
         cols[2] = "1.0000";
         std::fs::write(dir.join("run_02.csv"), csv.replace(&line, &cols.join(","))).unwrap();
-        assert_eq!(write_report(&dir, &docs, "legend-1.2", &ctx.route.file_name), Ok(2));
+        assert_eq!(
+            write_report(&dir, &docs, "legend-1.2", &ctx.route.file_name).map(|c| c.verified),
+            Ok(2)
+        );
         // Missing run files are an error, not an empty report.
         assert!(write_report(&dir, &[("run_09.json".into(), Value::Null)], "x", &ctx.route.file_name).unwrap_err().contains("run_09.json"));
         // Privacy: the folder lies under the user's profile (the temp
@@ -2467,7 +2548,7 @@ mod tests {
             let (file, doc) = ctx.write_run(&folder, &r, Extras::default(), &id, "2026-12-13T10:15:00Z").unwrap();
             assert_eq!(doc["run"]["of"], Value::from(3), "run.of is the whole series'");
             assert_eq!(doc["run"]["series_id"], Value::from("20261213-101500Z_city_60s_legend"));
-            assert!(write_series_files(&ctx, &folder, &id, vec![(file, doc)], false));
+            assert!(write_series_files(&ctx, &folder, None, &id, vec![(file, doc)], false));
             let sum: Value =
                 serde_json::from_str(&std::fs::read_to_string(folder.join("series_summary.json")).unwrap()).unwrap();
             assert_eq!(sum["runs_planned"], Value::from(3));
@@ -2536,16 +2617,16 @@ mod tests {
         // The folder vanished (a removed drive, a cleaned-up temp folder):
         // neither the summary nor report.html can be written, and the
         // series (so the exit code) does not pass.
-        assert!(!write_series_files(&ctx, &root.join("gone"), "s1", docs.clone(), false));
+        assert!(!write_series_files(&ctx, &root.join("gone"), None, "s1", docs.clone(), false));
         // Nothing to summarize is not a failure.
-        assert!(write_series_files(&ctx, &root.join("gone"), "s1", Vec::new(), false));
+        assert!(write_series_files(&ctx, &root.join("gone"), None, "s1", Vec::new(), false));
         // A run document whose files are not in the folder: the summary is
         // written, report.html (which reads every run back) is not, and
         // that alone fails the series. (A complete series folder passes:
         // `simulated_series_writes_files_that_pass_the_verifier`.)
         let dir = root.join("series");
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(!write_series_files(&ctx, &dir, "s1", docs, false));
+        assert!(!write_series_files(&ctx, &dir, None, "s1", docs, false));
         assert!(dir.join("series_summary.json").is_file());
         assert!(!dir.join("report.html").exists());
         std::fs::remove_dir_all(&root).unwrap();
@@ -2630,5 +2711,94 @@ mod tests {
             assert!(check.passed(), "{route_file}:\n{}", check.to_text());
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn verifier_failure_still_writes_diagnostic_report_and_fails_series_exit_contract() {
+        let dir = temp_dir("b09-verify-gate");
+        let config = Config {
+            route: PathBuf::from(r"routes\static_gpu_30s.flight"),
+            measured_runs: 1,
+            warmup_runs: Some(0),
+            ..Config::default()
+        };
+        let ctx = context(&dir, config);
+        std::fs::write(dir.join(&ctx.route.file_name), &ctx.route.bytes).unwrap();
+        let mut sim = Sim::new();
+        sim.engine.start(ctx.plan(RunKind::Measured(1))).unwrap();
+        for n in 0..10_000 {
+            sim.frame(16.0 + (n % 3) as f64 * 0.1, 0, false, 1);
+            if sim.engine.phase() == Phase::Done {
+                break;
+            }
+        }
+        let result = sim.engine.take_result().unwrap();
+        assert!(result.valid());
+        let (file, doc) = ctx
+            .write_run(&dir, &result, Extras::default(), "20261215-130000Z_b09", &now_utc())
+            .unwrap();
+
+        // Tamper with the CSV on disk so self-verification must reject the run.
+        let csv_path = dir.join("run_01.csv");
+        let mut csv = std::fs::read_to_string(&csv_path).unwrap();
+        csv.push_str("# tampered\n");
+        std::fs::write(&csv_path, csv).unwrap();
+
+        let ok = write_series_files(&ctx, &dir, None, "20261215-130000Z_b09", vec![(file, doc)], false);
+        assert!(
+            !ok,
+            "a run rejected by the verifier must fail write_series_files (blocking EXIT_OK)"
+        );
+        assert!(
+            dir.join("report.html").is_file(),
+            "diagnostic report.html must still be written"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_report_with_metrics_reads_launcher_owned_metrics_dir() {
+        let dir = temp_dir("f34-03-ext-metrics");
+        let ext_metrics = temp_dir("f34-03-launcher-metrics");
+        let config = Config {
+            route: PathBuf::from(r"routes\static_gpu_30s.flight"),
+            measured_runs: 1,
+            warmup_runs: Some(0),
+            ..Config::default()
+        };
+        let ctx = context(&dir, config);
+        std::fs::write(dir.join(&ctx.route.file_name), &ctx.route.bytes).unwrap();
+        let mut sim = Sim::new();
+        sim.engine.start(ctx.plan(RunKind::Measured(1))).unwrap();
+        for n in 0..10_000 {
+            sim.frame(16.0 + (n % 3) as f64 * 0.1, 0, false, 1);
+            if sim.engine.phase() == Phase::Done {
+                break;
+            }
+        }
+        let result = sim.engine.take_result().unwrap();
+        let start_ticks = result.measure_start_qpc.unwrap();
+        let end_ticks = result.measure_end_qpc.unwrap();
+        let win = QpcWindow { qpc_hz: FREQ, start_ticks, end_ticks };
+        let start_ns = win.start_ns().unwrap();
+        let mid_ns = start_ns + 500_000_000;
+        std::fs::write(
+            ext_metrics.join("port.jsonl"),
+            format!("{{\"qpc_ns\":{mid_ns},\"metric\":\"shader_stalls\",\"value\":3.0}}\n"),
+        )
+        .unwrap();
+        let extras = Extras { qpc_window: Some(win), ..Extras::default() };
+        let (file, doc) = ctx
+            .write_run(&dir, &result, extras, "20261215-131000Z_e4", &now_utc())
+            .unwrap();
+
+        // Series has NO `<dir>/metrics`; report.html must ingest from launcher-owned `ext_metrics`.
+        assert!(!dir.join("metrics").exists());
+        let ok = write_series_files(&ctx, &dir, Some(&ext_metrics), "20261215-131000Z_e4", vec![(file, doc)], false);
+        assert!(ok);
+        let html = std::fs::read_to_string(dir.join("report.html")).unwrap();
+        assert!(html.contains("shader_stalls"), "launcher-owned BENCHMARK_METRICS_DIR must reach report.html");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&ext_metrics);
     }
 }

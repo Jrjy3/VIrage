@@ -234,7 +234,7 @@
             "integer",
             "null"
           ],
-          "minimum": 0,
+          "minimum": 1,
           "description": "QueryPerformanceFrequency ticks per second for the measurement QPC window; null when not recorded or absent in older documents"
         },
         "capture_start_qpc_ticks": {
@@ -1408,6 +1408,90 @@
         null
       ],
       "description": "Whether the title's story introduction (the start-up script story000 and the script beside it) was running when this run started, read from the title's script list on the run's first script tick. running = the title renders a much lighter scene while it runs, so this run is not comparable with runs without it; unknown = the script list could not be read; null = not checked (the run ended before its first script tick); absent in documents written before it was recorded. run_NN.csv repeats it in its header line `# story_intro:` (`n/a (not checked)` for null)."
+    },
+    "passes": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "description": "Optional per-pass summaries for multi-pass tracks; omitted on single-pass runs.",
+      "items": {
+        "type": "object",
+        "required": [
+          "index",
+          "name",
+          "frames",
+          "duration_s"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "frames": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "duration_s": {
+            "type": "number",
+            "minimum": 0
+          },
+          "avg_fps": {
+            "$ref": "#/$defs/fps"
+          },
+          "p50_ms": {
+            "$ref": "#/$defs/ms"
+          },
+          "p95_ms": {
+            "$ref": "#/$defs/ms"
+          },
+          "p99_ms": {
+            "$ref": "#/$defs/ms"
+          },
+          "low_1pct_avg_fps": {
+            "$ref": "#/$defs/fps"
+          },
+          "qpc_hz": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "capture_start_qpc_ticks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "capture_end_qpc_ticks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "capture_start_qpc_ns": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "capture_end_qpc_ns": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          }
+        }
+      }
     },
     "definitions": {
       "type": "object",

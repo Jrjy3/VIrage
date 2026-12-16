@@ -590,7 +590,27 @@ pub fn compare(a: &Value, b: &Value) -> Value {
 /// compares sides C, D, ... against A).
 pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
     let enough = |x: &Value| x["runs_valid"].as_u64().unwrap_or(0) >= MIN_RUNS_FOR_VERDICT;
-    let judged = enough(a) && enough(b);
+    let route_mismatch = a.pointer("/route/sha256") != b.pointer("/route/sha256");
+    let intro_list = |x: &Value| -> Vec<String> {
+        x.pointer("/comparability/story_intro_runs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(Value::to_string)
+            .collect()
+    };
+    let intro_a = intro_list(a);
+    let intro_b = intro_list(b);
+    let mut comparability_issues = Vec::new();
+    if route_mismatch {
+        comparability_issues.push("different_route".to_owned());
+    }
+    if !intro_a.is_empty() || !intro_b.is_empty() {
+        comparability_issues.push("story_intro_running".to_owned());
+    }
+    let comparable = comparability_issues.is_empty();
+    let has_enough = enough(a) && enough(b);
+    let judged = has_enough && comparable;
     let mut metrics = serde_json::Map::new();
     for (name, higher_better) in METRICS {
         let (ma, mb) = (&a["metrics"][*name], &b["metrics"][*name]);
@@ -634,26 +654,19 @@ pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
         })
     };
     let mut notes = Vec::new();
-    if !judged {
+    if !has_enough {
         notes.push(format!(
             "no verdict: {} has {} and {} has {} valid run(s); the noise between runs needs at least {MIN_RUNS_FOR_VERDICT} per side",
             names.0, a["runs_valid"], names.1, b["runs_valid"]
         ));
     }
-    if a.pointer("/route/sha256") != b.pointer("/route/sha256") {
+    if route_mismatch {
         notes.push(format!(
             "{} and {} used different route files: results are not comparable",
             names.0, names.1
         ));
     }
-    for (side, x) in [(names.0, a), (names.1, b)] {
-        let intro: Vec<String> = x
-            .pointer("/comparability/story_intro_runs")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .map(Value::to_string)
-            .collect();
+    for (side, intro) in [(names.0, &intro_a), (names.1, &intro_b)] {
         if !intro.is_empty() {
             notes.push(format!(
                 "{side} has runs measured during the title's story introduction ({}): the title renders a much lighter scene then, so they are not comparable with runs without it",
@@ -680,6 +693,8 @@ pub fn compare_sides(a: &Value, b: &Value, names: (&str, &str)) -> Value {
         "schema": COMPARE_SCHEMA,
         "schema_version": 1,
         "route": a["route"]["name"],
+        "comparable": comparable,
+        "comparability_issues": comparability_issues,
         "a": side(a),
         "b": side(b),
         "metrics": metrics,
@@ -702,6 +717,7 @@ pub fn compare_txt(c: &Value) -> String {
         name("a"),
         name("b"),
     );
+    let not_comparable = c["comparable"] == Value::Bool(false);
     for (metric, _) in METRICS {
         let m = &c["metrics"][*metric];
         if m.is_null() {
@@ -709,6 +725,7 @@ pub fn compare_txt(c: &Value) -> String {
             continue;
         }
         let verdict = match (m["beyond_noise"].as_bool(), m["b_better"].as_bool()) {
+            (None, _) if not_comparable => "no verdict (not comparable)",
             (None, _) => "no verdict (too few runs)",
             (Some(false), _) => "within noise",
             (Some(true), Some(true)) => "B better",
@@ -1114,5 +1131,24 @@ mod tests {
         let z = compare(&a, &a);
         assert_eq!(z["metrics"]["hitches_250ms"]["delta_pct"], json!(0.0));
         assert!(compare_txt(&c).contains("n/a"));
+    }
+
+    #[test]
+    fn story_intro_incomparability_blocks_verdicts_and_marks_not_comparable() {
+        let mut runs_a = docs(&[60.0, 61.0, 60.5], None);
+        for (_, d) in &mut runs_a {
+            d["story_intro"] = json!("not_running");
+        }
+        let mut runs_b = docs(&[80.0, 81.0, 80.5], None);
+        runs_b[0].1["story_intro"] = json!("running");
+        runs_b[1].1["story_intro"] = json!("not_running");
+        runs_b[2].1["story_intro"] = json!("not_running");
+        let a = series_summary(&runs_a, 3, vec![]);
+        let b = series_summary(&runs_b, 3, vec![]);
+        let c = compare(&a, &b);
+        assert_eq!(c["comparable"], json!(false));
+        assert_eq!(c["comparability_issues"], json!(["story_intro_running"]));
+        assert_eq!(c["metrics"]["avg_fps"]["beyond_noise"], Value::Null);
+        assert!(compare_txt(&c).contains("no verdict (not comparable)"));
     }
 }

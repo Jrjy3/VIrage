@@ -318,6 +318,65 @@ impl QpcWindow {
     }
 }
 
+/// Summary of one pass within a multi-pass run (optional; omitted for
+/// single-pass runs).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PassSummary {
+    pub index: u32,
+    pub name: String,
+    pub frames: u64,
+    pub duration_s: f64,
+    pub avg_fps: Option<f64>,
+    pub p50_ms: Option<f64>,
+    pub p95_ms: Option<f64>,
+    pub p99_ms: Option<f64>,
+    pub low_1pct_avg_fps: Option<f64>,
+    pub qpc_window: Option<QpcWindow>,
+}
+
+impl PassSummary {
+    pub fn to_json(&self) -> Value {
+        let num = |v: Option<f64>, d: i32| {
+            v.filter(|x| x.is_finite() && *x >= 0.0)
+                .map_or(Value::Null, |x| json!(round(x, d)))
+        };
+        let duration_s = if self.duration_s.is_finite() && self.duration_s >= 0.0 {
+            round(self.duration_s, 4)
+        } else {
+            0.0
+        };
+        let (qpc_hz, start_ticks, end_ticks, start_ns, end_ns) = match self.qpc_window {
+            Some(w) if w.qpc_hz > 0 && w.start_ticks <= w.end_ticks => match (w.start_ns(), w.end_ns()) {
+                (Some(s), Some(e)) => (
+                    json!(w.qpc_hz),
+                    json!(w.start_ticks),
+                    json!(w.end_ticks),
+                    json!(s),
+                    json!(e),
+                ),
+                _ => (Value::Null, Value::Null, Value::Null, Value::Null, Value::Null),
+            },
+            _ => (Value::Null, Value::Null, Value::Null, Value::Null, Value::Null),
+        };
+        json!({
+            "index": self.index,
+            "name": self.name,
+            "frames": self.frames,
+            "duration_s": duration_s,
+            "avg_fps": num(self.avg_fps, 2),
+            "p50_ms": num(self.p50_ms, 4),
+            "p95_ms": num(self.p95_ms, 4),
+            "p99_ms": num(self.p99_ms, 4),
+            "low_1pct_avg_fps": num(self.low_1pct_avg_fps, 2),
+            "qpc_hz": qpc_hz,
+            "capture_start_qpc_ticks": start_ticks,
+            "capture_end_qpc_ticks": end_ticks,
+            "capture_start_qpc_ns": start_ns,
+            "capture_end_qpc_ns": end_ns,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunReport {
     /// 1-based measured run number; 0 for the prewarm run.
@@ -367,6 +426,9 @@ pub struct RunReport {
     /// The title's story introduction when the run started; `None` if not
     /// checked (the run ended before its first script tick).
     pub story_intro: Option<StoryIntro>,
+    /// Optional per-pass breakdown for multi-pass scenarios (omitted from JSON
+    /// when empty).
+    pub passes: Vec<PassSummary>,
     pub notes: Vec<String>,
     pub integrity: Integrity,
 }
@@ -598,6 +660,7 @@ pub fn definitions_json() -> Value {
         "restore_error_m": "Player flights: the distance between the player's position before the run and right after the restore put it back, read in the same script tick as the placement (it shows that the title took the position, not later physics). Camera flights: how far the untouched player moved during the run.",
         "overlay": "The live status overlay: a window of its own above the game (click-through, never focused), not drawn into the game's frames. mode = the mode in effect (on: shown whenever the game is the foreground window; between_runs: hidden while a run measures and 2 s before; off: no window). shown_while_measuring = the overlay was on screen at one of its updates (4 a second) while this run measured. null = not recorded.",
         "story_intro": "Whether the title's story introduction (the start-up script story000 and the script beside it) was running when this run started, read from the title's script list on the run's first script tick, before anything was moved: not_running; running = the title renders a much lighter scene while it runs, so this run is not comparable with runs without it; unknown = the script list could not be read. null = not checked (the run ended before its first script tick).",
+        "passes": "Optional ordered per-pass summaries for multi-pass tracks (name, frames, duration_s, avg_fps, percentiles, and each pass's half-open [capture_start_qpc_ns, capture_end_qpc_ns) collector alignment interval). Omitted on single-pass runs.",
         "frame_generation": format!("Present_Start events (IDs 42/55) of the Microsoft-Windows-DXGI ETW provider for this process only, counted in the measured QPC window on the busiest swap chain, divided by the title frames of the window (CSV rows). ratio >= {} = generated pictures (fg_detected), multiplier_est = round(ratio). No hook, no DXGI object of the title is touched. Needs a member of 'Performance Log Users' or an administrator; otherwise status = unavailable.", framegen::FG_RATIO_THRESHOLD),
         "settings": "The title's settings, only read (never written), at the start and at the end of the measurement: the 117 members of the reflected graphics/advanced/video structures of the settings manager's current block, its base profile (Series S / Series X), the applied output size and scaling mode and the final render size. fingerprint = SHA-256 of 'benchflight.settings.v1\\n' + the canonical JSON of the base profile and every member except display calibration (HDR brightness, black level, gamma) and the adapter/monitor choice. seal: VALIDATED \u{b7} <PRESET> when the run meets config.preset (output size, base profile, motion blur off, frame generation measured off, a valid prewarm run with the same fingerprint, settings applied and unchanged during the run, a valid run); CUSTOM (NON-COMPLIANT: <reasons>) when it does not; CUSTOM / UNRANKED without a preset; NOT RATED (prewarm run) for the prewarm run.",
         "background": format!("Every process except the title's, numbers only (no names). Process count: K32EnumProcesses (average and peak). RAM in use by others = installed - available - the title's working set; it therefore includes the kernel, drivers and the file cache in use, and the title's own memory outside its working set (modified pages). CPU of others = system busy time - the title's (GetSystemTimes / GetProcessTimes), as a share of all processors. VRAM of others = PDH 'GPU Process Memory(*)\\Local Usage' of every other process on the title's adapter (MiB = 2^20 bytes). GPU, per engine of the title's adapter, from the summed 'GPU Engine(*)\\Utilization Percentage': gpu_game_pct = the title's busiest engine, gpu_contention_pct = the others' share of that engine, gpu_other_pct = the others' busiest engine; Windows attributes engine time per process and under contention those shares can overlap, so a sample whose gpu_game_pct + gpu_contention_pct exceeds {} % is counted in gpu_overlap_samples and decides nothing. One sample every {} s from the start of the measurement plus a 1 s baseline before the run. ELEVATED_BACKGROUND_LOAD when cpu_other_avg >= {} %, the average gpu_contention_pct of the consistent samples >= {} %, vram_other_avg >= max({} MiB, {} x vram_total) or ram_available_min < {} MiB.", background::GPU_OVERLAP_MAX_PCT, background::INTERVAL_S, background::CPU_OTHER_AVG_MAX_PCT, background::GPU_CONTENTION_AVG_MAX_PCT, background::VRAM_OTHER_AVG_MAX_MIB, background::VRAM_OTHER_AVG_MAX_SHARE, background::RAM_AVAILABLE_MIN_MIB),
@@ -780,6 +843,11 @@ impl RunReport {
             "settings": self.settings.to_json(&self.facts(config)),
             "overlay": self.overlay.map_or(Value::Null, OverlayRecord::to_json),
             "story_intro": self.story_intro.map_or(Value::Null, |s| Value::from(s.key())),
+            "passes": if self.passes.is_empty() {
+                Value::Null
+            } else {
+                Value::Array(self.passes.iter().map(PassSummary::to_json).collect())
+            },
             "definitions": definitions_json(),
             "notes": self.notes,
             "integrity": {
@@ -1393,6 +1461,70 @@ pub fn validate_run(doc: &Value) -> Result<(), Vec<String>> {
         None | Some(Value::Null) => {}
         Some(Value::String(s)) if StoryIntro::from_key(s).is_some() => {}
         Some(_) => errs.push("`story_intro` must be null, not_running, running or unknown".into()),
+    }
+    if let Some(passes) = doc.get("passes")
+        && !passes.is_null()
+    {
+        match passes.as_array() {
+            Some(list) => {
+                for (i, p) in list.iter().enumerate() {
+                    if !p.is_object() {
+                        errs.push(format!("`/passes/{i}` must be an object"));
+                        continue;
+                    }
+                    if !p.get("index").is_some_and(Value::is_u64) {
+                        errs.push(format!("`/passes/{i}/index` must be an unsigned integer"));
+                    }
+                    if !p.get("name").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
+                        errs.push(format!("`/passes/{i}/name` must be a non-empty string"));
+                    }
+                    if !p.get("frames").is_some_and(Value::is_u64) {
+                        errs.push(format!("`/passes/{i}/frames` must be an unsigned integer"));
+                    }
+                    if !p.get("duration_s").and_then(Value::as_f64).is_some_and(|d| d.is_finite() && d >= 0.0) {
+                        errs.push(format!("`/passes/{i}/duration_s` must be a non-negative number"));
+                    }
+                    for metric in ["avg_fps", "p50_ms", "p95_ms", "p99_ms", "low_1pct_avg_fps"] {
+                        if let Some(mv) = p.get(metric)
+                            && !mv.is_null()
+                            && !mv.as_f64().is_some_and(|v| v.is_finite() && v >= 0.0)
+                        {
+                            errs.push(format!("`/passes/{i}/{metric}` must be null or a non-negative number"));
+                        }
+                    }
+                    let pq = [
+                        p.get("qpc_hz"),
+                        p.get("capture_start_qpc_ticks"),
+                        p.get("capture_end_qpc_ticks"),
+                        p.get("capture_start_qpc_ns"),
+                        p.get("capture_end_qpc_ns"),
+                    ];
+                    let outer_hz = doc.pointer("/run/qpc_hz").and_then(Value::as_u64);
+                    let frames = p.get("frames").and_then(Value::as_u64).unwrap_or(0);
+                    if pq.iter().any(|f| f.is_some_and(|v| !v.is_null())) {
+                        match (
+                            pq[0].and_then(Value::as_u64),
+                            pq[1].and_then(Value::as_u64),
+                            pq[2].and_then(Value::as_u64),
+                            pq[3].and_then(Value::as_u64),
+                            pq[4].and_then(Value::as_u64),
+                        ) {
+                            (Some(hz), Some(st), Some(en), Some(sns), Some(ens))
+                                if hz > 0
+                                    && outer_hz.is_none_or(|ohz| hz == ohz)
+                                    && (st < en || (frames == 0 && st == en))
+                                    && (sns < ens || (frames == 0 && sns == ens))
+                                    && qpc_to_ns(st, hz) == Some(sns)
+                                    && qpc_to_ns(en, hz) == Some(ens) => {}
+                            _ => errs.push(format!(
+                                "`/passes/{i}` QPC window must provide consistent non-zero qpc_hz, start<=end ticks, and exact qpc_to_ns values"
+                            )),
+                        }
+                    }
+                }
+            }
+            None => errs.push("`passes` must be an array or null".into()),
+        }
     }
     if doc.pointer("/cold_cache/suspected") != doc.get("suspected_cold_cache") {
         errs.push("cold_cache.suspected must equal suspected_cold_cache".into());
