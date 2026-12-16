@@ -87,7 +87,9 @@ impl ResolvedPass {
         if let Some(w) = &self.flight_weather {
             let _ = writeln!(flight, "weather {w}");
         }
-        let _ = writeln!(flight, "disable_dof false");
+        // The title's depth of field blurs the screen as its focus moves; the
+        // shipped routes switch it off, so do track passes.
+        let _ = writeln!(flight, "disable_dof true");
         if let Some(path) = &self.flight_path {
             // Replayed as recorded (no eye offset), its time stretched to
             // the pass's seconds as VIrage does.
@@ -168,6 +170,7 @@ mod tests {
         assert_eq!(p.env_changes[0].time, Some((22, 0)));
         assert!(EnvSchedule::new(EnvState::default(), p.env_changes.clone(), r.duration_s).is_ok());
         assert_eq!(p.file_name, "abismo-key-road-day-night.flight");
+        assert!(r.disable_dof, "depth of field off, as on the shipped routes");
     }
 
     #[test]
