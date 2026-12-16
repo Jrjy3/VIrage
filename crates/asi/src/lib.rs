@@ -25,6 +25,7 @@ pub mod mem;
 pub mod title;
 
 pub mod engine;
+pub mod entry_gate;
 pub mod envlock;
 pub mod game;
 pub mod hook;
@@ -49,7 +50,7 @@ static PINNED: AtomicBool = AtomicBool::new(false);
 /// (`0` = none received).
 static PORT_BASE_HINT: AtomicUsize = AtomicUsize::new(0);
 /// Even a rejected callback ends the wait for the port's first attempt.
-static CALLBACK_FINISHED: AtomicBool = AtomicBool::new(false);
+pub(crate) static CALLBACK_FINISHED: AtomicBool = AtomicBool::new(false);
 
 /// Whether `DllMain` (or another entry point) pinned the module: hooks are
 /// only installed if so.

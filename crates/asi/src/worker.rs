@@ -1134,10 +1134,29 @@ fn setup(
         // Give the port first chance to patch. After a rejected callback
         // there may never be a thread whose start address is in the image.
         if boot::active().is_some() {
+            let size = title::PE_SIZE_OF_IMAGE as usize;
+            let title_running =
+                || boot::title_code_running(img.base, size) || crate::hook::any_thread_rip_in(img.base, size);
+            // Ports without a mapped-title callback (#68): gate the entry
+            // point while the title has not started, so the direct boot still
+            // runs before its first instruction.
+            if !crate::CALLBACK_FINISHED.load(Ordering::Acquire) && boot::prepared().is_none() {
+                if title_running() {
+                    info!("boot (entry_gate): not set: title code already running");
+                } else {
+                    match crate::entry_gate::install(img) {
+                        Ok(()) => info!("boot (entry_gate): gate set on the title's entry point"),
+                        Err(e) => warn!("boot (entry_gate): not set: {e}"),
+                    }
+                }
+            }
+            let mut polls = 0u32;
             while !crate::CALLBACK_FINISHED.load(Ordering::Acquire)
                 && boot::prepared().is_none()
-                && !boot::title_code_running(img.base, title::PE_SIZE_OF_IMAGE as usize)
+                && !crate::entry_gate::done()
+                && !(polls.is_multiple_of(10) && title_running())
             {
+                polls = polls.wrapping_add(1);
                 if STOP.load(Ordering::Relaxed) {
                     return Err("stopped while waiting for title code to start".to_owned());
                 }
@@ -1287,13 +1306,21 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
                 }
                 return;
             }
-            let live = rt.title.live().world_live();
+            let flags = rt.title.live();
+            let live = flags.world_live();
             let started = !skip || rt.startup_done();
             if waiting.elapsed().as_secs() >= next_note {
                 if live {
                     info!("harness mode: still waiting for the title's start-up scripts to end ({next_note} s)");
                 } else {
-                    info!("harness mode: still waiting for a live world ({next_note} s)");
+                    info!(
+                        "harness mode: still waiting for a live world ({next_note} s): sys_pause {:#x}, user {}, menu {}, front end {}, player {}",
+                        flags.sys_pause,
+                        flags.user_pause,
+                        flags.menu_pause,
+                        flags.frontend,
+                        if crate::mem::ptr_ok(flags.player) { "present" } else { "absent" }
+                    );
                 }
                 next_note += 60;
             }
