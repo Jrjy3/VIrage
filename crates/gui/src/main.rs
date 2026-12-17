@@ -25,6 +25,8 @@
 mod app_state;
 #[cfg(windows)]
 mod gui_app;
+#[cfg(windows)]
+mod gui_theme;
 mod installer;
 mod orchestrator;
 mod results;

@@ -56,6 +56,15 @@ impl RunMode {
         }
     }
 
+    #[cfg(any(windows, test))]
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::SameSession => "Same session",
+            Self::RestartAfterPrewarm => "Restart post-prewarm",
+            Self::FreshProcessPerRun => "Fresh/run",
+        }
+    }
+
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "same_session" => Some(Self::SameSession),
@@ -434,10 +443,16 @@ impl GuiConfig {
     /// otherwise `<mods_dir>\BenchFlight\results` when the active profile has
     /// a mods folder, otherwise `./BenchFlight/results`.
     pub fn effective_results_root(&self) -> PathBuf {
+        self.effective_results_root_for(self.active_profile())
+    }
+
+    /// Resolves the results root for a specific `profile` (used by queued jobs
+    /// so switching the active profile never redirects another queued profile's output).
+    pub fn effective_results_root_for(&self, profile: Option<&PortProfile>) -> PathBuf {
         if !self.results_root.trim().is_empty() {
             return PathBuf::from(self.results_root.trim());
         }
-        if let Some(p) = self.active_profile()
+        if let Some(p) = profile
             && !p.mods_dir.trim().is_empty()
         {
             return Path::new(p.mods_dir.trim()).join("BenchFlight").join("results");

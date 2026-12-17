@@ -38,6 +38,7 @@ pub struct InstallReport {
 pub struct UninstallReport {
     pub removed_asi: bool,
     pub removed_routes: usize,
+    pub preserved_modified_routes: usize,
     pub restored_backup: Option<PathBuf>,
     pub removed_ini: bool,
 }
@@ -419,8 +420,9 @@ pub fn restore_latest_ini_backup(mods_dir: &Path, game_dir: Option<&Path>) -> Re
     Ok(latest)
 }
 
-/// Removes `BenchFlight.asi` and the shipped route files from `mods_dir`,
-/// leaving user custom routes and all `BenchFlight\results\` folders untouched.
+/// Removes `BenchFlight.asi` and unmodified shipped route files from `mods_dir`,
+/// leaving user-edited shipped routes, custom routes, and all `BenchFlight\results\`
+/// folders untouched.
 pub fn uninstall_mod(
     mods_dir: &Path,
     game_dir: Option<&Path>,
@@ -438,12 +440,20 @@ pub fn uninstall_mod(
 
     let routes_dir = mods_dir.join("routes");
     let mut removed_routes = 0usize;
-    for (file, _) in SHIPPED_ROUTES {
+    let mut preserved_modified_routes = 0usize;
+    for (file, shipped) in SHIPPED_ROUTES {
         let p = routes_dir.join(file);
         if p.is_file() {
-            std::fs::remove_file(&p)
-                .map_err(|e| format!("cannot remove {}: {e}", p.display()))?;
-            removed_routes += 1;
+            let on_disk = std::fs::read(&p)
+                .map_err(|e| format!("cannot read {} before uninstall: {e}", p.display()))?;
+            if on_disk == shipped.as_bytes() {
+                std::fs::remove_file(&p)
+                    .map_err(|e| format!("cannot remove {}: {e}", p.display()))?;
+                removed_routes += 1;
+            } else {
+                // Keep user-modified shipped routes rather than deleting custom edits.
+                preserved_modified_routes += 1;
+            }
         }
     }
 
@@ -473,6 +483,7 @@ pub fn uninstall_mod(
     Ok(UninstallReport {
         removed_asi,
         removed_routes,
+        preserved_modified_routes,
         restored_backup,
         removed_ini,
     })
@@ -599,15 +610,21 @@ mod tests {
         assert!(mods_dir.join("BenchFlight").join("results").join("keep.txt").is_file());
 
         // Fresh port (no pre-existing BenchFlight.ini): even after double-install,
-        // uninstall removes BenchFlight.ini cleanly with zero leftover backups.
+        // uninstall removes BenchFlight.ini cleanly with zero leftover backups,
+        // and preserves any shipped route that the user edited.
         let fresh_mods = root.join("fresh_port").join("mods");
         std::fs::create_dir_all(&fresh_mods).unwrap();
         let f1 = install_mod(&fake_asi, &fresh_mods, Some(&game_dir), &cfg, "20261215-120000").unwrap();
         let f2 = install_mod(&fake_asi, &fresh_mods, Some(&game_dir), &cfg, "20261215-120001").unwrap();
         assert!(f1.backup_path.is_none() && f2.backup_path.is_none());
         assert!(list_ini_backups(&fresh_mods).is_empty());
+        let edited_route = fresh_mods.join("routes").join(SHIPPED_ROUTES[0].0);
+        std::fs::write(&edited_route, "# user customized route\nname custom\n").unwrap();
         let un_fresh = uninstall_mod(&fresh_mods, Some(&game_dir), true).unwrap();
         assert!(un_fresh.removed_ini && un_fresh.restored_backup.is_none());
+        assert_eq!(un_fresh.removed_routes, SHIPPED_ROUTES.len() - 1);
+        assert_eq!(un_fresh.preserved_modified_routes, 1);
+        assert!(edited_route.is_file(), "edited shipped route must be preserved on uninstall");
         assert!(!fresh_mods.join("BenchFlight.ini").exists());
 
         let _ = std::fs::remove_dir_all(&root);

@@ -414,6 +414,14 @@ impl SeriesRunner {
         self.cancel.store(true, Ordering::Relaxed);
     }
 
+    #[cfg(any(windows, test))]
+    pub fn is_running(&self) -> bool {
+        self.state
+            .lock()
+            .map(|s| s.running)
+            .unwrap_or_else(|e| e.into_inner().running)
+    }
+
     pub fn snapshot(&self) -> ExecutionSnapshot {
         self.state
             .lock()
