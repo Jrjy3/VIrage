@@ -78,17 +78,25 @@ impl Header {
     }
 }
 
-/// True once a thread of this process starts inside the title's image: the title's own
-/// code runs. A port that calls victory_on_title_mapped always does so before that.
+/// True once a thread of this process runs inside the title's image: the title's own code
+/// runs. A port that calls victory_on_title_mapped always does so before that. A thread
+/// counts when it started in the image, or, for ports that run the title on threads of
+/// their own (VODKA and other LARP-style loaders), when it executes there right now.
 pub fn code_running(base: usize, size: usize) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
     };
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentProcessId, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        CONTEXT, CONTEXT_CONTROL_AMD64, GetThreadContext,
     };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcessId, GetCurrentThreadId, OpenThread, ResumeThread, SuspendThread,
+        THREAD_GET_CONTEXT, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
+    };
+    #[repr(C, align(16))]
+    struct Aligned(CONTEXT);
     type Query = unsafe extern "system" fn(isize, u32, *mut usize, u32, *mut u32) -> i32;
     // SAFETY: plain Win32 calls on handles we own; the thread start address is read into a
     // usize through ThreadQuerySetWin32StartAddress (9).
@@ -123,6 +131,27 @@ pub fn code_running(base: usize, size: usize) -> bool {
                     );
                     found = status >= 0 && start >= base && start < base + size;
                     CloseHandle(thread);
+                }
+                // Where the thread is now: suspended only for the context read, nothing
+                // allocates in between (a suspended thread may hold the heap lock).
+                if !found && entry.th32ThreadID != GetCurrentThreadId() {
+                    let thread = OpenThread(
+                        THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT,
+                        0,
+                        entry.th32ThreadID,
+                    );
+                    if !thread.is_null() {
+                        let mut ctx = Aligned(core::mem::zeroed());
+                        ctx.0.ContextFlags = CONTEXT_CONTROL_AMD64;
+                        if SuspendThread(thread) != u32::MAX {
+                            if GetThreadContext(thread, &mut ctx.0) != 0 {
+                                let rip = ctx.0.Rip as usize;
+                                found = rip >= base && rip < base + size;
+                            }
+                            ResumeThread(thread);
+                        }
+                        CloseHandle(thread);
+                    }
                 }
             }
             more = Thread32Next(snapshot, &mut entry) != 0;
