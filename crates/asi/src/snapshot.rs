@@ -3,11 +3,12 @@
 //!
 //! Never hooks DXGI `Present` or D3D12 queues, and never runs during the
 //! measured window. Under `interactive` builds, captures the client area of
-//! this process's own foreground window via Win32 (`PrintWindow` with
-//! `PW_RENDERFULLCONTENT`, falling back to `BitBlt`), downsamples to at most
-//! [`MAX_WIDTH`] pixels wide, encodes a standard RGB PNG in pure Rust (zero
-//! external C codecs), writes it atomically next to `run_NN.json`, and returns
-//! its SHA-256 [`SnapshotEntry`].
+//! this process's own foreground window via Win32 `PrintWindow` with
+//! `PW_RENDERFULLCONTENT` (refusing `BitBlt` and any background/minimized
+//! window so desktop contents behind the title can never leak), downsamples to
+//! at most [`MAX_WIDTH`] pixels wide, encodes a standard RGB PNG in pure Rust
+//! (zero external C codecs), writes it atomically next to `run_NN.json`, and
+//! returns its SHA-256 [`SnapshotEntry`].
 //!
 //! Under `--no-default-features` (headless), all Win32 GDI/User32 code is
 //! compiled out so headless builds keep zero `user32.dll` / `gdi32.dll`

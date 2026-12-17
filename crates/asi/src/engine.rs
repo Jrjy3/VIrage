@@ -1708,6 +1708,56 @@ seconds,x,y,z,pitch_deg,yaw_deg
         let res2 = sim2.engine.take_result().unwrap();
         assert!(res2.valid(), "cancel in Snapshots must keep completed measurement valid");
         assert!(res2.notes.iter().any(|n| n.contains("verification snapshots aborted")));
+
+        // End-to-end reproduction of PR #65: city_30s_smoke at 100 km/h with a
+        // valid 4.12 s stutter frame (~114.5 m single-frame advance) AND
+        // post-run snapshot poses jumping back to t=0s and t=15s. Every
+        // measured frame must stay on-route with zero backward steps.
+        let smoke_text = SHIPPED_ROUTES[3].1;
+        let smoke_route = FlightRoute::parse(smoke_text).unwrap();
+        let smoke_spline = benchflight_model::route::ArcSpline::build(&smoke_route.waypoints).unwrap();
+        let mut sim3 = Sim::new();
+        let mut plan3 = plan(smoke_text);
+        plan3.snapshot_times_s = vec![0.0, smoke_route.duration_s * 0.5];
+        sim3.engine.start(plan3).unwrap();
+        let mut injected_stutter = false;
+        for _ in 0..10_000 {
+            let dt = if !injected_stutter
+                && sim3.engine.phase() == Phase::Measuring
+                && sim3.engine.status().measured_frames == 40
+            {
+                injected_stutter = true;
+                4120.0
+            } else {
+                160.0
+            };
+            sim3.frame(dt, 0, false, 1);
+            let st = sim3.engine.status();
+            if st.phase == Phase::Snapshots && st.snapshot_ready {
+                sim3.engine.advance_snapshot(st.snapshot_index.unwrap());
+            }
+            if sim3.engine.phase() == Phase::Done {
+                break;
+            }
+        }
+        assert!(injected_stutter);
+        let res3 = sim3.engine.take_result().unwrap();
+        assert!(res3.valid(), "{:?}", res3.invalid_reason);
+        let mut prev_s = 0.0_f64;
+        let mut max_off = 0.0_f32;
+        let mut backward = 0usize;
+        for (i, f) in res3.frames.iter().enumerate() {
+            let (s, d) = smoke_spline.nearest(f.pos, prev_s, 60.0);
+            max_off = max_off.max(d);
+            if i > 0 && s + 5.0 < prev_s {
+                backward += 1;
+            }
+            prev_s = s;
+        }
+        assert!(
+            max_off <= 3.0 && backward == 0,
+            "stutter + snapshots must pass route_path: max_off={max_off:.3}m backward={backward}"
+        );
     }
 
     #[test]
