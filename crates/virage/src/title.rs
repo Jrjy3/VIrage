@@ -118,7 +118,7 @@ pub fn code_running(base: usize, size: usize) -> bool {
     };
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcessId, GetCurrentThreadId, OpenThread, ResumeThread, SuspendThread,
-        THREAD_GET_CONTEXT, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
+        THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME,
     };
     #[repr(C, align(16))]
     struct Aligned(CONTEXT);
@@ -144,7 +144,10 @@ pub fn code_running(base: usize, size: usize) -> bool {
         let mut more = Thread32First(snapshot, &mut entry) != 0;
         while more && !found {
             if entry.th32OwnerProcessID == pid {
-                let thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, entry.th32ThreadID);
+                // ThreadQuerySetWin32StartAddress needs THREAD_QUERY_INFORMATION: with only
+                // the limited right it fails with STATUS_ACCESS_DENIED, and no thread is found
+                // by its start address (#89).
+                let thread = OpenThread(THREAD_QUERY_INFORMATION, 0, entry.th32ThreadID);
                 if !thread.is_null() {
                     let mut start = 0usize;
                     let status = query(

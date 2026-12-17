@@ -343,3 +343,58 @@ def test_minixs_play_command_and_its_log(launch, tmp_path, monkeypatch):
     assert report["launch"]["port_log"] == external_log.name
     run = Path(launch.environments[0]["BENCHMARK_RUN_DIR"])
     assert (run / external_log.name).is_file()
+
+
+def test_xel_is_recognised_and_runs_without_execute():
+    assert record.is_xel_port(Path("C:/XEL/xel.exe"))
+    assert record.is_xel_port(Path("xel-0.4.exe")) and record.is_xel_port(Path("XEL_nightly.exe"))
+    assert not record.is_xel_port(Path("victory.exe"))
+    assert not record.is_xel_port(Path("xeleration.exe"))
+    subcommand, command = record.build_port_command(
+        Path("xel.exe"), Path("game.exe"), ["--fullscreen"], ["-title-arg"]
+    )
+    assert subcommand == "run"
+    assert command == [Path("xel.exe"), "run", Path("game.exe"), "--fullscreen", "--", "-title-arg"]
+
+
+def test_xel_run_sets_its_folders_and_stops_through_the_stop_file(launch, tmp_path):
+    xel = tmp_path / "port/xel.exe"
+    xel.write_text("xel\n", encoding="utf-8")
+    code, report = launch("complete", "--cache", str(tmp_path / "dxil"), executable=xel)
+    assert (code, report["status"]) == (0, "complete"), report.get("reason")
+    [environment] = launch.environments
+    [command] = launch.commands
+    assert "--execute" not in command
+    run = Path(environment["BENCHMARK_RUN_DIR"])
+    assert environment["XEL_DATA_ROOT"] == str(run / "data")
+    assert environment["XEL_STOP_FILE"] == str(run / "xel-stop")
+    assert environment["XEL_DXIL_CACHE"] == str((tmp_path / "dxil").resolve())
+    assert report["launch"]["port"] == "xel"
+    # The game ended itself after reading the stop file: nothing had to be killed.
+    assert (run / "xel-stop").read_text(encoding="utf-8").strip()
+    assert "xel: stop file read" in (run / "victory.log").read_text(encoding="utf-8")
+    assert "xel_ended_pids" not in report["launch"]
+
+
+def test_xel_profile_copies_prepared_pipelines_never_saves(launch, tmp_path):
+    xel = tmp_path / "port/xel.exe"
+    xel.write_text("xel\n", encoding="utf-8")
+    title = tmp_path / "xel-data/7952987A"
+    for name in ("pipeline-libraries/lib.bin", "cache/shaders.bin", "saves/slot/save.dat"):
+        (title / name).parent.mkdir(parents=True, exist_ok=True)
+        (title / name).write_bytes(b"data")
+    code, report = launch("complete", "--xel-profile", str(title), executable=xel)
+    assert (code, report["status"]) == (0, "complete"), report.get("reason")
+    [environment] = launch.environments
+    copied = Path(environment["XEL_DATA_ROOT"]) / "7952987A"
+    assert (copied / "pipeline-libraries/lib.bin").is_file()
+    assert (copied / "cache/shaders.bin").is_file()
+    assert not (copied / "saves").exists()
+    assert len(report["xel_profile_sha256"]) == 64
+
+
+def test_xel_profile_is_refused_for_another_port(launch, tmp_path):
+    title = tmp_path / "xel-data/7952987A"
+    (title / "cache").mkdir(parents=True)
+    with pytest.raises(SystemExit):
+        launch("complete", "--xel-profile", str(title))

@@ -37,7 +37,13 @@ def frames(begin, end):
 
 
 def wait_to_be_stopped():
-    time.sleep(60)
+    # XEL ends the game itself once its stop file has content.
+    stop = os.environ.get("XEL_STOP_FILE")
+    for _ in range(600):
+        if stop and Path(stop).is_file() and Path(stop).read_text(encoding="utf-8").strip():
+            print("xel: stop file read, game ended", flush=True)
+            sys.exit(0)
+        time.sleep(0.1)
     sys.exit("the runner did not stop the game")
 
 
