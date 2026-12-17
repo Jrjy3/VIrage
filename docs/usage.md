@@ -126,6 +126,18 @@ Kelvaroq's own launcher stops a run after about 30 s without a new event. That c
 
 `MiniXS.exe` (larp) is recognised by its name: the runner sets its settings under `LARP_*` as well as `VICTORY_*`. It starts `MiniXS.exe run <game> --execute` by default, and `MiniXS.exe play <game>` when the first `--arg` is `play` or when a `play`-only flag such as `--res`, `--dlss` or `--fps` is passed. The separate log that `play` names on its console is copied into the run folder.
 
+## Record with XEL
+
+`xel.exe` (and versioned names such as `xel-*`) is recognised by its name. The runner:
+
+- starts `xel.exe run <game>`, without `--execute`; arguments for the game go after `--` (`--title-arg`);
+- sets `XEL_DATA_ROOT` to the run's data folder, `XEL_STOP_FILE` to `xel-stop` in the run folder, and `XEL_DXIL_CACHE` when `--cache` is given;
+- loads `virage.dll` into the child host process the title runs in, once its code runs. XEL may prepare shaders for a long time first: the runner waits up to 3 hours for that, on top of `--startup-timeout`;
+- counts XEL's whole process tree (launcher, host, shader workers) as the port in the background-load check, and takes hang dumps from the host;
+- stops the game by writing the stop file and gives XEL 60 s to end it, then ends whatever is left, host included.
+
+`--xel-profile <title folder>` copies the title's prepared pipelines (`pipeline-libraries`, `cache`) into each run, so every run starts from the same state. Saves are never copied.
+
 ## Without ScriptHook
 
 Since 0.6 `virage.dll` flies the route and captures the frames itself, and since 0.7 it is the only way: ScriptHook VI, the C++ plugins and `--scripthook` are gone. Every route is flown by the camera; tracks written for the former `actor`, `position` or `smooth` motions still load and are flown by the camera too.

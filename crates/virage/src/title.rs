@@ -87,7 +87,7 @@ pub fn code_running(base: usize, size: usize) -> bool {
     };
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcessId, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+        GetCurrentProcessId, OpenThread, THREAD_QUERY_INFORMATION,
     };
     type Query = unsafe extern "system" fn(isize, u32, *mut usize, u32, *mut u32) -> i32;
     // SAFETY: plain Win32 calls on handles we own; the thread start address is read into a
@@ -111,7 +111,10 @@ pub fn code_running(base: usize, size: usize) -> bool {
         let mut more = Thread32First(snapshot, &mut entry) != 0;
         while more && !found {
             if entry.th32OwnerProcessID == pid {
-                let thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, entry.th32ThreadID);
+                // ThreadQuerySetWin32StartAddress needs THREAD_QUERY_INFORMATION: with only
+                // the limited right it fails with STATUS_ACCESS_DENIED, and no thread is found
+                // by its start address (#89).
+                let thread = OpenThread(THREAD_QUERY_INFORMATION, 0, entry.th32ThreadID);
                 if !thread.is_null() {
                     let mut start = 0usize;
                     let status = query(
