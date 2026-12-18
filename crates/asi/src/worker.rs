@@ -494,6 +494,10 @@ pub struct Extras {
     /// The overlay's mode and whether it was on screen while the run
     /// measured (`None`: not recorded).
     pub overlay: Option<OverlayRecord>,
+    /// The series' resolved collector folder (a launcher's
+    /// `BENCHMARK_METRICS_DIR` or `<series>/metrics`); `None`: derived from
+    /// the series folder.
+    pub metrics_dir: Option<PathBuf>,
     /// Upscaler runtimes detected in the title's own process (`None`: not probed).
     pub upscalers: Option<UpscalerRecord>,
     /// Non-invasive post-run verification snapshots (`None`: not recorded).
@@ -622,7 +626,9 @@ impl Context {
         started_utc: &str,
     ) -> Result<(String, Value), String> {
         let stem = result.kind.stem();
+        let metrics = extras.metrics_dir.clone();
         let mut report = self.report(result, extras, series_id, started_utc);
+        report.collectors = run_collectors(dir, metrics.as_deref(), report.qpc_window);
         let (csv, mut doc) = finish_run(&mut report, &result.frames, &self.config)?;
         let io = |e: std::io::Error| format!("cannot write the {stem} files: {e}");
         write_atomic(&dir.join(format!("{stem}.csv")), csv.as_bytes()).map_err(io)?;
@@ -640,6 +646,24 @@ impl Context {
         write_atomic(&dir.join(format!("{stem}.txt")), report.to_txt(&self.config).as_bytes()).map_err(io)?;
         Ok((format!("{stem}.json"), doc))
     }
+}
+
+/// The collector metrics of one run, summarized over its sample window
+/// `[start, end)` from the collector folder of the series in `dir`: what a
+/// launcher reads in `run_NN.json` without parsing `report.html`.
+fn run_collectors(
+    dir: &Path,
+    metrics: Option<&Path>,
+    window: Option<QpcWindow>,
+) -> Vec<benchflight_model::collectors::CollectorMetricSummary> {
+    let Some((start, end)) = window.and_then(|w| w.start_ns().zip(w.end_ns())) else {
+        return Vec::new();
+    };
+    let metrics = metrics.map_or_else(
+        || metrics_dir_for(dir, INHERITED_METRICS_DIR.get().and_then(|d| d.as_deref())).0,
+        Path::to_path_buf,
+    );
+    benchflight_model::collectors::load_metrics_folder(&metrics, start, end).summaries
 }
 
 /// `series_summary.json/.txt` over the run documents of this series.
@@ -1665,6 +1689,7 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> b
         if kind != RunKind::Prewarm {
             extras.settings.prewarm = prewarm.clone();
         }
+        extras.metrics_dir.clone_from(&metrics_dir);
         match ctx.write_run(&dir, result, extras, &series_id, &run_started) {
             Ok((file, doc)) => {
                 if let Err(problems) = validate_run(&doc) {
@@ -2301,6 +2326,7 @@ fn fly(ctx: &Context, rt: &'static Runtime, dir: &Path, kind: RunKind, index: us
                 measurement_start_utc,
                 qpc_window,
                 overlay: ui::overlay_record(run_id),
+                metrics_dir: None,
                 upscalers: Some(upscalers),
                 snapshots: Some(snapshots),
             },
@@ -2315,6 +2341,51 @@ mod tests {
     use benchflight_model::config::OverlayMode;
     use benchflight_model::report::GpuInfo;
     use benchflight_model::verify;
+
+    #[test]
+    fn a_run_document_keeps_its_collector_totals_and_peaks() {
+        let dir = temp_dir("j1-run-collectors");
+        std::fs::create_dir_all(dir.join("metrics")).unwrap();
+        // QPC at 10 MHz: the window is [1000 ns, 5000 ns).
+        let window = QpcWindow { qpc_hz: 10_000_000, start_ticks: 10, end_ticks: 50 };
+        std::fs::write(
+            dir.join("metrics").join("vodka.jsonl"),
+            "{\"metric\":\"render.dropped_draws\",\"value\":40,\"qpc_ns\":500}\n\
+             {\"metric\":\"render.dropped_draws\",\"value\":42,\"qpc_ns\":1000}\n\
+             {\"metric\":\"render.dropped_draws\",\"value\":49,\"qpc_ns\":4999}\n\
+             {\"metric\":\"render.dropped_draws\",\"value\":60,\"qpc_ns\":5000}\n\
+             {\"metric\":\"render.pending_pipelines\",\"value\":3,\"qpc_ns\":2000}\n\
+             {\"metric\":\"render.pending_pipelines\",\"value\":11,\"qpc_ns\":3000}\n\
+             {\"metric\":\"render.skipped_indirect\",\"value\":10,\"qpc_ns\":500}\n\
+             {\"metric\":\"render.skipped_indirect\",\"value\":15,\"qpc_ns\":2000}\n\
+             {\"metric\":\"render.reset\",\"value\":9,\"qpc_ns\":900}\n\
+             {\"metric\":\"render.reset\",\"value\":2,\"qpc_ns\":2000}\n",
+        )
+        .unwrap();
+        let got = run_collectors(&dir, None, Some(window));
+        let find = |m: &str| got.iter().find(|s| s.metric == m).unwrap();
+        let drops = find("render.dropped_draws");
+        // Samples on `start` count, those on `end` belong to the next window.
+        assert_eq!((drops.samples, drops.first, drops.last, drops.delta), (2, 42.0, 49.0, Some(7.0)));
+        // The baseline is the last sample at or before the start: drops before
+        // the first in-window sample count.
+        assert_eq!(find("render.skipped_indirect").delta, Some(5.0));
+        // No baseline (a level sampled only inside), or a reset: no total.
+        assert_eq!(find("render.pending_pipelines").delta, None);
+        assert_eq!(find("render.reset").delta, None);
+        assert_eq!(drops.to_run_json()["delta"], 7.0);
+        assert!(find("render.reset").to_run_json()["delta"].is_null());
+        // The collector folder given by the series wins over the series' own.
+        let elsewhere = temp_dir("j1-run-collectors-launcher");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        assert!(run_collectors(&dir, Some(&elsewhere), Some(window)).is_empty());
+        let _ = std::fs::remove_dir_all(&elsewhere);
+        let pending = got.iter().find(|m| m.metric == "render.pending_pipelines").unwrap();
+        assert_eq!(pending.max, 11.0);
+        assert!(drops.to_run_json().get("series").is_none());
+        assert!(run_collectors(&dir, None, None).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn metrics_dir_is_the_launchers_or_the_series_own() {
@@ -2529,6 +2600,7 @@ mod tests {
                     }
                 }),
                 overlay: Some(OverlayRecord { mode: OverlayMode::BetweenRuns, shown_while_measuring: false }),
+                metrics_dir: None,
                 ..Extras::default()
             };
             if kind != RunKind::Prewarm {

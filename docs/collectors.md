@@ -22,4 +22,19 @@ with path.open("a", encoding="utf-8") as output:
 
 For per-frame data, keep the file open and append continuously or in small batches. Flush regularly to retain measurements when the game stops. Use one file per producer to avoid concurrent writes. Document units or include them in the metric name, such as `memory.latency_ns`.
 
-`qpc_ns` is monotonic time in nanoseconds on the same Windows machine as the runner. In C or C++, convert `QueryPerformanceCounter` ticks using `QueryPerformanceFrequency`. In Python, use `time.perf_counter_ns()` at measurement time. Filter samples to each pass's half-open interval `[capture_start_qpc_ns, capture_end_qpc_ns)` in `run.json` `passes`. The top-level pair spans from the first pass's start to the last pass's end, including the moves between passes. The report declares the directory and contract version. The runner preserves raw files. See [run outputs](results.md).
+`qpc_ns` is monotonic time in nanoseconds on the same Windows machine as the runner. In C or C++, convert `QueryPerformanceCounter` ticks using `QueryPerformanceFrequency`. Do not compute `ticks * 1000000000 / frequency` in 64 bits: at 10 MHz the product overflows `uint64_t` after about 30.7 minutes of uptime. Split it instead, `ticks / frequency * 1000000000 + ticks % frequency * 1000000000 / frequency`, or use 128-bit arithmetic. In Python, use `time.perf_counter_ns()` at measurement time. Filter samples to each pass's half-open interval `[capture_start_qpc_ns, capture_end_qpc_ns)` in `run.json` `passes`. The top-level pair spans from the first pass's start to the last pass's end, including the moves between passes. The report declares the directory and contract version. The runner preserves raw files. See [run outputs](results.md).
+
+The in-game DLL summarizes every metric over each run's window in that run's
+`run_NN.json` `collectors`: `samples`, `min`, `mean`, `p50`, `p95`, `max`, and
+`first` and `last` in time order, and `delta`. `delta` is `last` minus the
+metric's last sample at or before the run's start, so drops between the start
+and the first in-window sample count; it is `null` when no sample precedes the
+start, or when the value went down (a counter reset). For a counter that only
+grows (`render.dropped_draws`), read `delta`, its total over the run: write one
+sample at or before each run starts (or keep writing continuously). For a level
+(`render.pending_pipelines`), read `max`, its peak. A launcher reads them there
+without parsing `report.html`.
+
+`run_NN.json` reads `metrics/*.jsonl` right after the run's measurement ends,
+while `report.html` reads them when the series ends. A producer that buffers its
+writes should flush when a pass ends, so both see the same samples.
