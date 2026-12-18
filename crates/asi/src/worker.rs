@@ -20,12 +20,10 @@
 //! not writable the session is not logged at all: BenchFlight writes nothing
 //! outside its own folder (the runner's series folder aside).
 
-use benchflight_model::scenario::{
-    EnvKeyframe, EnvSchedule, FlightPass, ScenarioPass, StaticCameraPass,
-};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use benchflight_model::scenario::{EnvKeyframe, EnvSchedule, FlightPass, ScenarioPass, StaticCameraPass};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -40,9 +38,7 @@ use benchflight_model::report::{
     series_folder_name, series_id_of_folder, sha256_hex, utc_iso8601, utc_iso8601_ms, validate_run,
 };
 use benchflight_model::route::{ArcSpline, FlightRoute, MAX_ROUTE_BYTES, SHIPPED_ROUTES};
-use benchflight_model::settings::{
-    Preset, PrewarmRef, SettingsRecord, Snapshot, snapshot_problems,
-};
+use benchflight_model::settings::{PrewarmRef, Preset, SettingsRecord, Snapshot, snapshot_problems};
 use benchflight_model::{MOD_VERSION, html, series};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -87,9 +83,7 @@ const PRESENT_COUNT_WAIT: Duration = Duration::from_secs(3);
 /// Lowers the calling thread below the title's threads (samplers, ETW
 /// consumer): they must never compete with the frames being measured.
 pub fn below_normal_priority() {
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
-    };
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
     // SAFETY: the pseudo handle of the calling thread.
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
 }
@@ -125,16 +119,14 @@ impl Paths {
     /// process executable. Long and Unicode paths are handled natively.
     pub fn detect() -> Self {
         use windows_sys::Win32::System::LibraryLoader::{
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            GetModuleHandleExW,
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleExW,
         };
         static ANCHOR: u8 = 0;
         let mut h = std::ptr::null_mut();
         // SAFETY: address inside this module; no reference is added.
         unsafe {
             GetModuleHandleExW(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
-                    | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                 (&raw const ANCHOR).cast(),
                 &mut h,
             )
@@ -146,9 +138,7 @@ impl Paths {
 
     pub fn for_module(module: PathBuf, host_exe: PathBuf) -> Self {
         let root = module.parent().map(Path::to_path_buf).unwrap_or_default();
-        let stem = module
-            .file_stem()
-            .map_or_else(|| "BenchFlight".into(), |s| s.to_os_string());
+        let stem = module.file_stem().map_or_else(|| "BenchFlight".into(), |s| s.to_os_string());
         let mut ini_name = stem;
         ini_name.push(".ini");
         Self {
@@ -163,8 +153,7 @@ impl Paths {
 
 /// The file name of a path, for logs and messages (never the whole path).
 pub fn file_name_of(p: &Path) -> String {
-    p.file_name()
-        .map_or_else(|| "?".to_owned(), |n| n.to_string_lossy().into_owned())
+    p.file_name().map_or_else(|| "?".to_owned(), |n| n.to_string_lossy().into_owned())
 }
 
 /// A folder as the log names it: its path below the mod folder, or only
@@ -185,10 +174,7 @@ pub fn load_config(ini: &Path, warnings: &mut Vec<String>) -> Config {
         }
         Err(_) => {
             // The file name only: no absolute path in a log or a report.
-            warnings.push(format!(
-                "{} not found next to the .asi: using the built-in defaults",
-                file_name_of(ini)
-            ));
+            warnings.push(format!("{} not found next to the .asi: using the built-in defaults", file_name_of(ini)));
             Config::parse(SHIPPED_INI, warnings)
         }
     }
@@ -219,37 +205,28 @@ pub fn load_route(root: &Path, config: &Config) -> Result<LoadedRoute, String> {
         .ok_or_else(|| format!("route path has no file name: {shown}"))?;
     let (bytes, note) = match std::fs::metadata(&path) {
         Ok(m) if m.len() > MAX_ROUTE_BYTES => {
-            return Err(format!(
-                "route file {shown} is larger than {MAX_ROUTE_BYTES} bytes"
-            ));
+            return Err(format!("route file {shown} is larger than {MAX_ROUTE_BYTES} bytes"));
         }
         Ok(_) => (
             std::fs::read(&path).map_err(|e| format!("cannot read route {shown}: {e}"))?,
             None,
         ),
-        Err(_) => match SHIPPED_ROUTES
-            .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(&file_name))
-        {
+        Err(_) => match SHIPPED_ROUTES.iter().find(|(n, _)| n.eq_ignore_ascii_case(&file_name)) {
             // A shipped route missing on disk: the identical built-in copy.
             // The note goes into every report: the file name, not the path.
             Some((_, text)) => (
                 text.as_bytes().to_vec(),
-                Some(format!(
-                    "route file {file_name} not found on disk: flew the identical built-in copy"
-                )),
+                Some(format!("route file {file_name} not found on disk: flew the identical built-in copy")),
             ),
             None => return Err(format!("route file not found: {shown}")),
         },
     };
-    let text =
-        std::str::from_utf8(&bytes).map_err(|_| format!("route {file_name} is not UTF-8"))?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| format!("route {file_name} is not UTF-8"))?;
     let route = FlightRoute::parse(text).map_err(|e| format!("route {file_name}: {e}"))?;
     let (spline, length_m) = if route.static_camera {
         (None, 0.0)
     } else {
-        let sp =
-            ArcSpline::build(&route.waypoints).map_err(|e| format!("route {file_name}: {e}"))?;
+        let sp = ArcSpline::build(&route.waypoints).map_err(|e| format!("route {file_name}: {e}"))?;
         let len = sp.total_len();
         (Some(sp), len)
     };
@@ -267,10 +244,7 @@ pub fn load_route(root: &Path, config: &Config) -> Result<LoadedRoute, String> {
 
 /// Whether `route =` names a VIrage TOML track instead of a `.flight` route.
 pub fn is_track(config: &Config) -> bool {
-    config
-        .route
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
+    config.route.extension().is_some_and(|e| e.eq_ignore_ascii_case("toml"))
 }
 
 /// The passes to fly: one `.flight` route, or every pass of a VIrage TOML
@@ -284,12 +258,8 @@ pub fn load_routes(root: &Path, config: &Config) -> Result<Vec<LoadedRoute>, Str
     let path = config.resolve(root, &config.route);
     // The resolver's errors carry canonical absolute paths: redact them, they
     // reach the overlay and the logs.
-    let track = benchflight_model::track::resolve_track(&path).map_err(|e| {
-        format!(
-            "track {shown}: {}",
-            benchflight_model::privacy::redact_paths(&e)
-        )
-    })?;
+    let track = benchflight_model::track::resolve_track(&path)
+        .map_err(|e| format!("track {shown}: {}", benchflight_model::privacy::redact_paths(&e)))?;
     let count = track.passes.len();
     let mut out = Vec::with_capacity(count);
     let mut refused = Vec::new();
@@ -301,16 +271,10 @@ pub fn load_routes(root: &Path, config: &Config) -> Result<Vec<LoadedRoute>, Str
                 continue;
             }
         };
-        let route =
-            FlightRoute::parse(&engine.flight).map_err(|e| format!("track {shown}: {e}"))?;
-        let spline = ArcSpline::build(&route.waypoints)
+        let route = FlightRoute::parse(&engine.flight).map_err(|e| format!("track {shown}: {e}"))?;
+        let spline = ArcSpline::build(&route.waypoints).map_err(|e| format!("track {shown}, pass {}: {e}", i + 1))?;
+        EnvSchedule::new(Default::default(), engine.env_changes.clone(), route.duration_s)
             .map_err(|e| format!("track {shown}, pass {}: {e}", i + 1))?;
-        EnvSchedule::new(
-            Default::default(),
-            engine.env_changes.clone(),
-            route.duration_s,
-        )
-        .map_err(|e| format!("track {shown}, pass {}: {e}", i + 1))?;
         let mut note = format!(
             "pass {}/{count} of track {} (track_sha256 {}): {}/{} (part_sha256 {})",
             i + 1,
@@ -350,10 +314,7 @@ pub fn effective_env(config: &Config, route: &FlightRoute) -> EnvTarget {
     EnvTarget {
         time: config.time_of_day.resolve(route.time_of_day),
         weather: config.weather.resolve(route.weather.clone()),
-        disable_dof: config
-            .disable_dof
-            .resolve(Some(route.disable_dof))
-            .unwrap_or(false),
+        disable_dof: config.disable_dof.resolve(Some(route.disable_dof)).unwrap_or(false),
         ..EnvTarget::default()
     }
 }
@@ -392,18 +353,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 pub fn now_utc() -> String {
-    utc_iso8601(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs()),
-    )
+    utc_iso8601(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()))
 }
 
 /// Milliseconds since the Unix epoch (0 if the clock is before it).
 pub fn unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// The current UTC time with milliseconds.
@@ -429,11 +384,7 @@ pub fn utc_of_qpc(start: u64, now_qpc: u64, freq: u64, now_ms: u64) -> Option<St
 pub fn new_series_folder(out: &Path, id: &str) -> std::io::Result<(String, PathBuf)> {
     std::fs::create_dir_all(out)?;
     for n in 1..=99u32 {
-        let name = if n == 1 {
-            id.to_owned()
-        } else {
-            format!("{id}-{n}")
-        };
+        let name = if n == 1 { id.to_owned() } else { format!("{id}-{n}") };
         let dir = out.join(&name);
         match std::fs::create_dir(&dir) {
             Ok(()) => return Ok((name, dir)),
@@ -478,14 +429,7 @@ fn prepare_metrics_dir(series: &Path) -> std::io::Result<PathBuf> {
         set_process_env("BENCHMARK_METRICS_DIR", &dir);
     }
     // Never log the path itself (privacy).
-    info!(
-        "collector folder ready ({})",
-        if own {
-            "series/metrics"
-        } else {
-            "from the launcher"
-        }
-    );
+    info!("collector folder ready ({})", if own { "series/metrics" } else { "from the launcher" });
     Ok(dir)
 }
 
@@ -494,19 +438,10 @@ fn prepare_metrics_dir(series: &Path) -> std::io::Result<PathBuf> {
 #[cfg(windows)]
 fn set_process_env(name: &str, value: &Path) {
     use std::os::windows::ffi::OsStrExt as _;
-    let wide = |s: &std::ffi::OsStr| {
-        s.encode_wide()
-            .chain(std::iter::once(0))
-            .collect::<Vec<u16>>()
-    };
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
     let (name, value) = (wide(name.as_ref()), wide(value.as_os_str()));
     // SAFETY: both buffers are NUL-terminated UTF-16 that outlive the call.
-    unsafe {
-        windows_sys::Win32::System::Environment::SetEnvironmentVariableW(
-            name.as_ptr(),
-            value.as_ptr(),
-        )
-    };
+    unsafe { windows_sys::Win32::System::Environment::SetEnvironmentVariableW(name.as_ptr(), value.as_ptr()) };
 }
 
 #[cfg(not(windows))]
@@ -572,19 +507,14 @@ pub struct Extras {
 impl Context {
     pub fn plan(&self, kind: RunKind) -> Plan {
         let route = self.route.route.clone();
-        let env = EnvSchedule::new(
-            self.env.to_env_state(),
-            self.route.env_changes.clone(),
-            route.duration_s,
-        )
-        .unwrap_or_else(|_| EnvSchedule::constant(self.env.to_env_state()));
+        let env = EnvSchedule::new(self.env.to_env_state(), self.route.env_changes.clone(), route.duration_s)
+            .unwrap_or_else(|_| EnvSchedule::constant(self.env.to_env_state()));
         let max_frames = Plan::frame_capacity(&route, self.config.max_streaming_pause_ms);
         let pass: Arc<dyn ScenarioPass> = if !route.camera_path.is_empty() {
             // A recorded camera path (#70): replayed as it is, at its own
             // varying speed.
-            let path =
-                benchflight_model::scenario::RecordedCameraPath::from_samples(&route.camera_path)
-                    .expect("validated cam samples build a RecordedCameraPath");
+            let path = benchflight_model::scenario::RecordedCameraPath::from_samples(&route.camera_path)
+                .expect("validated cam samples build a RecordedCameraPath");
             Arc::new(benchflight_model::scenario::TrackPass {
                 path: Box::new(path),
                 name: route.name.clone(),
@@ -639,13 +569,7 @@ impl Context {
 
     /// The run document of one finished run, before its frames are added
     /// (see [`finish_run`]).
-    pub fn report(
-        &self,
-        result: &RunResult,
-        extras: Extras,
-        series_id: &str,
-        started_utc: &str,
-    ) -> RunReport {
+    pub fn report(&self, result: &RunResult, extras: Extras, series_id: &str, started_utc: &str) -> RunReport {
         let restore = result.restore.unwrap_or_default();
         let mut notes = self.notes.clone();
         notes.extend(result.notes.iter().cloned());
@@ -720,11 +644,7 @@ impl Context {
         }
         let json = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
         write_atomic(&dir.join(format!("{stem}.json")), json.as_bytes()).map_err(io)?;
-        write_atomic(
-            &dir.join(format!("{stem}.txt")),
-            report.to_txt(&self.config).as_bytes(),
-        )
-        .map_err(io)?;
+        write_atomic(&dir.join(format!("{stem}.txt")), report.to_txt(&self.config).as_bytes()).map_err(io)?;
         Ok((format!("{stem}.json"), doc))
     }
 }
@@ -768,12 +688,7 @@ fn port_settings(dir: &Path) -> benchflight_model::port_settings::PortSettings {
         .and_then(|n| port_of_executable(&n));
     PortSettings::from_environment(
         port,
-        std::env::vars_os().map(|(k, v)| {
-            (
-                k.to_string_lossy().into_owned(),
-                v.to_string_lossy().into_owned(),
-            )
-        }),
+        std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())),
     )
 }
 
@@ -796,21 +711,12 @@ fn run_collectors(
 }
 
 /// `series_summary.json/.txt` over the run documents of this series.
-pub fn write_series(
-    dir: &Path,
-    docs: &[(String, Value)],
-    planned: u32,
-    notes: Vec<String>,
-) -> Result<Value, String> {
+pub fn write_series(dir: &Path, docs: &[(String, Value)], planned: u32, notes: Vec<String>) -> Result<Value, String> {
     let sum = series::series_summary(docs, planned, notes);
     let json = serde_json::to_string_pretty(&sum).map_err(|e| e.to_string())?;
     let io = |e: std::io::Error| format!("cannot write the series summary: {e}");
     write_atomic(&dir.join("series_summary.json"), json.as_bytes()).map_err(io)?;
-    write_atomic(
-        &dir.join("series_summary.txt"),
-        series::series_txt(&sum).as_bytes(),
-    )
-    .map_err(io)?;
+    write_atomic(&dir.join("series_summary.txt"), series::series_txt(&sum).as_bytes()).map_err(io)?;
     Ok(sum)
 }
 
@@ -832,12 +738,7 @@ impl ReportCheck {
 /// disk (JSON, CSV, the route file of the folder, and optional
 /// `metrics/*.jsonl` collectors) and checked by the verifier, so the report
 /// shows exactly the files a reader receives.
-pub fn write_report(
-    dir: &Path,
-    docs: &[(String, Value)],
-    group: &str,
-    route_file: &str,
-) -> Result<ReportCheck, String> {
+pub fn write_report(dir: &Path, docs: &[(String, Value)], group: &str, route_file: &str) -> Result<ReportCheck, String> {
     write_report_with_metrics(dir, None, docs, group, route_file)
 }
 
@@ -854,8 +755,7 @@ pub fn write_report_with_metrics(
     let route = std::fs::read(dir.join(route_file)).ok();
     let mut runs = Vec::with_capacity(docs.len());
     for (file, _) in docs {
-        let json = std::fs::read_to_string(dir.join(file))
-            .map_err(|e| format!("cannot read {file}: {e}"))?;
+        let json = std::fs::read_to_string(dir.join(file)).map_err(|e| format!("cannot read {file}: {e}"))?;
         let csv = std::fs::read(dir.join(file).with_extension("csv")).ok();
         let files = html::RunFiles {
             file,
@@ -879,13 +779,9 @@ pub fn write_report_with_metrics(
         warn!("report.html: {p}");
     }
     let series_problems = problems.len();
-    let side = html::SideCheck {
-        group: group.to_owned(),
-        problems,
-    };
+    let side = html::SideCheck { group: group.to_owned(), problems };
     let page = html::render_checked(&runs, &[side], &now_utc())?;
-    write_atomic(&dir.join("report.html"), page.as_bytes())
-        .map_err(|e| format!("cannot write report.html: {e}"))?;
+    write_atomic(&dir.join("report.html"), page.as_bytes()).map_err(|e| format!("cannot write report.html: {e}"))?;
     Ok(ReportCheck {
         verified: runs.iter().filter(|r| r.verified == Some(true)).count(),
         total: runs.len(),
@@ -953,16 +849,13 @@ mod ui {
         pub(super) fn pressed(&mut self) -> bool {
             use windows_sys::Win32::System::Threading::GetCurrentProcessId;
             use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-            use windows_sys::Win32::UI::WindowsAndMessaging::{
-                GetForegroundWindow, GetWindowThreadProcessId,
-            };
+            use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
             // SAFETY: plain user32 queries.
             let now = unsafe {
                 let mut pid = 0u32;
                 let fg = GetForegroundWindow();
                 GetWindowThreadProcessId(fg, &mut pid);
-                pid == GetCurrentProcessId()
-                    && (GetAsyncKeyState(i32::from(self.vk)) as u16 & 0x8000) != 0
+                pid == GetCurrentProcessId() && (GetAsyncKeyState(i32::from(self.vk)) as u16 & 0x8000) != 0
             };
             let edge = now && !self.down;
             self.down = now;
@@ -1013,9 +906,7 @@ mod ui {
     }
 
     pub(super) fn set_ready() {
-        overlay::set_stage(Stage::Ready {
-            since: Instant::now(),
-        });
+        overlay::set_stage(Stage::Ready { since: Instant::now() });
     }
 
     pub(super) fn notice(msg: String) {
@@ -1097,11 +988,7 @@ mod ui {
         let end = Instant::now() + d;
         loop {
             if hotkey.pressed() {
-                let limit = if wait_s > 0.0 {
-                    format!(" (gives up after {wait_s:.0} s)")
-                } else {
-                    String::new()
-                };
+                let limit = if wait_s > 0.0 { format!(" (gives up after {wait_s:.0} s)") } else { String::new() };
                 warn!(
                     "{key_name} ignored: still looking for title build {} after {waited_s:.0} s{limit}",
                     title::BUILD_NAME
@@ -1138,15 +1025,10 @@ mod ui {
                 .map(|(_, d)| d)
                 .filter(|d| d["is_warmup_run"] != Value::Bool(true))
                 .collect();
-            let valid: Vec<&Value> = measured
-                .iter()
-                .copied()
-                .filter(|d| d["valid"] == Value::Bool(true))
-                .collect();
+            let valid: Vec<&Value> = measured.iter().copied().filter(|d| d["valid"] == Value::Bool(true)).collect();
             let mean = |key: &str| {
                 let v: Vec<f64> = valid.iter().filter_map(|d| d[key].as_f64()).collect();
-                (!v.is_empty() && v.len() == valid.len())
-                    .then(|| v.iter().sum::<f64>() / v.len() as f64)
+                (!v.is_empty() && v.len() == valid.len()).then(|| v.iter().sum::<f64>() / v.len() as f64)
             };
             Self {
                 measured: measured.len(),
@@ -1157,19 +1039,9 @@ mod ui {
         }
 
         /// What the overlay says at the end of the series.
-        pub(super) fn outcome(
-            &self,
-            ok: bool,
-            cancelled: bool,
-            files_ok: bool,
-            folder: &str,
-        ) -> Outcome {
+        pub(super) fn outcome(&self, ok: bool, cancelled: bool, files_ok: bool, folder: &str) -> Outcome {
             let (tone, headline, detail) = if !files_ok {
-                (
-                    Tone::Bad,
-                    "A file of the series was not written".to_owned(),
-                    "Details: BenchFlight.log".to_owned(),
-                )
+                (Tone::Bad, "A file of the series was not written".to_owned(), "Details: BenchFlight.log".to_owned())
             } else if cancelled {
                 (
                     Tone::Warn,
@@ -1181,34 +1053,19 @@ mod ui {
                     (Some(a), Some(l)) => format!("Done! Avg {a:.1} FPS · 1% Low {l:.1}"),
                     _ => "Done! Prewarm run written".to_owned(),
                 };
-                (
-                    Tone::Good,
-                    headline,
-                    format!("{} valid run(s) · saved to {folder}", self.valid),
-                )
+                (Tone::Good, headline, format!("{} valid run(s) · saved to {folder}", self.valid))
             } else {
                 (
                     Tone::Bad,
-                    format!(
-                        "Finished: {} of {} measured runs valid",
-                        self.valid, self.measured
-                    ),
-                    "Invalid runs are left out of the summary · details: BenchFlight.log"
-                        .to_owned(),
+                    format!("Finished: {} of {} measured runs valid", self.valid, self.measured),
+                    "Invalid runs are left out of the summary · details: BenchFlight.log".to_owned(),
                 )
             };
-            Outcome {
-                tone,
-                headline,
-                detail,
-                since: Instant::now(),
-            }
+            Outcome { tone, headline, detail, since: Instant::now() }
         }
 
         pub(super) fn finish(self, ok: bool, cancelled: bool, files_ok: bool, folder: &str) {
-            overlay::set_stage(Stage::Finished(
-                self.outcome(ok, cancelled, files_ok, folder),
-            ));
+            overlay::set_stage(Stage::Finished(self.outcome(ok, cancelled, files_ok, folder)));
         }
     }
 }
@@ -1264,8 +1121,7 @@ mod ui {
 
     pub(super) fn ensure_overlay_hidden() {}
 
-    pub(super) fn inactive_loop(_hotkey: &mut Hotkey, _key_name: &str, _beep_on: bool, _why: &str) {
-    }
+    pub(super) fn inactive_loop(_hotkey: &mut Hotkey, _key_name: &str, _beep_on: bool, _why: &str) {}
 
     pub(super) fn sleep_answering(
         d: Duration,
@@ -1343,14 +1199,8 @@ pub fn run() {
     // No fallback elsewhere: with its folder not writable the session is
     // not logged (BenchFlight writes nothing outside its own folder).
     let _ = log::open(&paths.log);
-    info!(
-        "==================== session {} ====================",
-        now_utc_ms()
-    );
-    info!(
-        "BenchFlight {MOD_VERSION} (GPL-3.0-or-later) loaded as {}",
-        file_name_of(&paths.module)
-    );
+    info!("==================== session {} ====================", now_utc_ms());
+    info!("BenchFlight {MOD_VERSION} (GPL-3.0-or-later) loaded as {}", file_name_of(&paths.module));
     let (config, warnings) = session_config().clone();
     for w in &warnings {
         warn!("{w}");
@@ -1394,11 +1244,7 @@ fn setup(
     let passes = load_routes(&paths.root, &config)?;
     let route = passes[0].clone();
     if passes.len() > 1 || is_track(&config) {
-        info!(
-            "track {}: {} pass(es)",
-            config.route.display(),
-            passes.len()
-        );
+        info!("track {}: {} pass(es)", config.route.display(), passes.len());
     } else if let Some(n) = &route.note {
         warn!("{n}");
         notes.push(n.clone());
@@ -1415,16 +1261,9 @@ fn setup(
         route.route.speed_mps(route.length_m) * 3.6,
         route.route.duration_s,
         route.route.warmup_s,
-        env.time.map_or_else(
-            || "as the title has it".to_owned(),
-            |(h, m)| format!("{h:02}:{m:02}")
-        ),
+        env.time.map_or_else(|| "as the title has it".to_owned(), |(h, m)| format!("{h:02}:{m:02}")),
         env.weather.as_deref().unwrap_or("as the title has it"),
-        if env.disable_dof {
-            "off"
-        } else {
-            "as the title has it"
-        }
+        if env.disable_dof { "off" } else { "as the title has it" }
     );
     let dxgi = Dxgi::open();
     let host_name = paths
@@ -1459,9 +1298,7 @@ fn setup(
     } else {
         let module_handle = || {
             // SAFETY: plain query; may legitimately return NULL.
-            let h = unsafe {
-                windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null())
-            };
+            let h = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) };
             (!h.is_null()).then_some(h as usize)
         };
         let started = Instant::now();
@@ -1475,14 +1312,7 @@ fn setup(
             |d| {
                 log::flush();
                 let waited = started.elapsed().as_secs_f64();
-                ui::sleep_answering(
-                    d,
-                    hotkey,
-                    &config.hotkey_name,
-                    config.beep,
-                    waited,
-                    config.image_wait_s,
-                );
+                ui::sleep_answering(d, hotkey, &config.hotkey_name, config.beep, waited, config.image_wait_s);
             },
             |s| info!("{s}"),
         )?;
@@ -1490,20 +1320,14 @@ fn setup(
         // there may never be a thread whose start address is in the image.
         if boot::active().is_some() {
             let size = title::PE_SIZE_OF_IMAGE as usize;
-            let title_running = || {
-                boot::title_code_running(img.base, size)
-                    || crate::hook::any_thread_rip_in(img.base, size)
-            };
+            let title_running =
+                || boot::title_code_running(img.base, size) || crate::hook::any_thread_rip_in(img.base, size);
             // Ports without a mapped-title callback (#68): gate the entry
             // point while the title has not started, so the direct boot still
             // runs before its first instruction.
             if crate::PORT_WILL_CALL.load(Ordering::Acquire) {
-                info!(
-                    "boot (entry_gate): not set: callback-only mode, waiting for the port's call"
-                );
-            } else if !crate::CALLBACK_FINISHED.load(Ordering::Acquire)
-                && boot::prepared().is_none()
-            {
+                info!("boot (entry_gate): not set: callback-only mode, waiting for the port's call");
+            } else if !crate::CALLBACK_FINISHED.load(Ordering::Acquire) && boot::prepared().is_none() {
                 if title_running() {
                     info!("boot (entry_gate): not set: title code already running");
                 } else {
@@ -1548,10 +1372,7 @@ fn setup(
         if check.verified() { "passed" } else { "FAILED" }
     );
     if !check.verified() {
-        return Err(format!(
-            "build check failed: {}",
-            check.problems().join("; ")
-        ));
+        return Err(format!("build check failed: {}", check.problems().join("; ")));
     }
     for n in &prep.notes {
         info!("{n}");
@@ -1562,10 +1383,7 @@ fn setup(
     info!("host {host_name}, sha256 {port_sha256}");
     let settings = Reader::new(check);
     match &settings {
-        Ok(_) => info!(
-            "settings reader on: all {} settings sites match",
-            title::settings::SITES.len()
-        ),
+        Ok(_) => info!("settings reader on: all {} settings sites match", title::settings::SITES.len()),
         Err(e) => warn!("{e}: every run records its settings as unavailable"),
     }
     if check.startup_ready() {
@@ -1587,38 +1405,24 @@ fn setup(
     let title_access = unsafe { crate::game::Title::new(img.base, check.startup_ready()) };
     let rt = runtime::init(title_access)?;
     for (site, cb) in [
-        (
-            title::SCR_THREAD_UPDATE_ALL,
-            runtime::on_script_tick as crate::hook::Callback,
-        ),
-        (
-            title::COMMIT_RENDERED_FRAME,
-            runtime::on_commit_frame as crate::hook::Callback,
-        ),
+        (title::SCR_THREAD_UPDATE_ALL, runtime::on_script_tick as crate::hook::Callback),
+        (title::COMMIT_RENDERED_FRAME, runtime::on_commit_frame as crate::hook::Callback),
     ] {
         // SAFETY: verified entry of the verified image; callbacks are static
         // functions of this pinned module.
-        let h =
-            unsafe { crate::hook::install(img.base + site.rva, site.bytes, cb) }.map_err(|e| {
-                // A hook installed before stays in place (the detour cannot be
-                // removed safely) but its callback returns at once from now on.
-                rt.disabled.store(true, Ordering::SeqCst);
-                format!(
-                    "cannot hook {}: {e} (any hook installed before is inert)",
-                    site.name
-                )
-            })?;
+        let h = unsafe { crate::hook::install(img.base + site.rva, site.bytes, cb) }.map_err(|e| {
+            // A hook installed before stays in place (the detour cannot be
+            // removed safely) but its callback returns at once from now on.
+            rt.disabled.store(true, Ordering::SeqCst);
+            format!("cannot hook {}: {e} (any hook installed before is inert)", site.name)
+        })?;
         info!(
             "hooked {} at {:#x} (thunk {:#x}, {} bytes, unwind data {})",
             site.name,
             h.target,
             h.thunk,
             h.stolen,
-            if h.unwind_registered {
-                "registered"
-            } else {
-                "NOT registered"
-            }
+            if h.unwind_registered { "registered" } else { "NOT registered" }
         );
     }
     let mut sites = check.site_list();
@@ -1669,11 +1473,7 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
         }
         info!(
             "harness mode: waiting for a live world{}, then {} s settle time",
-            if skip {
-                " and the end of the title's start-up scripts"
-            } else {
-                ""
-            },
+            if skip { " and the end of the title's start-up scripts" } else { "" },
             c.auto_start_delay_s
         );
         ui::set_waiting(skip);
@@ -1699,9 +1499,7 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
             let started = !skip || rt.startup_done();
             if waiting.elapsed().as_secs() >= next_note {
                 if live {
-                    info!(
-                        "harness mode: still waiting for the title's start-up scripts to end ({next_note} s)"
-                    );
+                    info!("harness mode: still waiting for the title's start-up scripts to end ({next_note} s)");
                 } else {
                     info!(
                         "harness mode: still waiting for a live world ({next_note} s): sys_pause {:#x}, user {}, menu {}, front end {}, player {}",
@@ -1709,11 +1507,7 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
                         flags.user_pause,
                         flags.menu_pause,
                         flags.frontend,
-                        if crate::mem::ptr_ok(flags.player) {
-                            "present"
-                        } else {
-                            "absent"
-                        }
+                        if crate::mem::ptr_ok(flags.player) { "present" } else { "absent" }
                     );
                 }
                 next_note += 60;
@@ -1748,10 +1542,7 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
     #[cfg(feature = "interactive")]
     {
         if !c.auto_start {
-            info!(
-                "ready: press {} in game to start a series, again to cancel",
-                c.hotkey_name
-            );
+            info!("ready: press {} in game to start a series, again to cancel", c.hotkey_name);
             ui::set_ready();
         }
         loop {
@@ -1761,10 +1552,7 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
             log::flush();
             if hotkey.pressed() {
                 if let Some(why) = runtime_fault(rt) {
-                    warn!(
-                        "{} ignored: {why}; restart the game to benchmark again",
-                        c.hotkey_name
-                    );
+                    warn!("{} ignored: {why}; restart the game to benchmark again", c.hotkey_name);
                     ui::notice(format!(
                         "{} ignored: BenchFlight stopped after an internal error · restart the game",
                         c.hotkey_name
@@ -1773,14 +1561,8 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
                 } else if rt.title.live().world_live() {
                     run_passes(ctx, rt, hotkey);
                 } else {
-                    warn!(
-                        "{} ignored: the world is not live (menu, pause or loading)",
-                        c.hotkey_name
-                    );
-                    ui::notice(format!(
-                        "{} ignored: not in the game world (menu, pause or loading)",
-                        c.hotkey_name
-                    ));
+                    warn!("{} ignored: the world is not live (menu, pause or loading)", c.hotkey_name);
+                    ui::notice(format!("{} ignored: not in the game world (menu, pause or loading)", c.hotkey_name));
                     ui::beep_fail(c.beep);
                 }
             }
@@ -1814,8 +1596,7 @@ fn run_passes(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) 
             ctx.notes.push(n.clone());
         }
         if let Some(base) = &base_dir {
-            ctx.config.series_dir =
-                Some(base.join(format!("pass_{:02}_{}", i + 1, pass.route.name)));
+            ctx.config.series_dir = Some(base.join(format!("pass_{:02}_{}", i + 1, pass.route.name)));
         }
         ctx.route = pass;
         ui::set_session_view(ctx, &ctx.config);
@@ -1823,10 +1604,7 @@ fn run_passes(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) 
         ctx.notes.truncate(kept);
         // A failed or cancelled pass ends the track, interactive mode included.
         if !ok {
-            warn!(
-                "track: pass {}/{count} failed or was cancelled; the remaining passes are not flown",
-                i + 1
-            );
+            warn!("track: pass {}/{count} failed or was cancelled; the remaining passes are not flown", i + 1);
             break;
         }
     }
@@ -1912,11 +1690,7 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> b
     );
     // The prewarm run the measured runs follow: this session's, or in the
     // runner's fresh-process mode the prewarm.json already in the folder.
-    let mut prewarm = if plan.contains(&RunKind::Prewarm) {
-        None
-    } else {
-        folder_prewarm(ctx, &dir)
-    };
+    let mut prewarm = if plan.contains(&RunKind::Prewarm) { None } else { folder_prewarm(ctx, &dir) };
     let mut docs: Vec<(String, Value)> = Vec::new();
     let mut all_valid = true;
     let mut cancelled = false;
@@ -1965,11 +1739,7 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> b
         match ctx.write_run(&dir, result, extras, &series_id, &run_started) {
             Ok((file, doc)) => {
                 if let Err(problems) = validate_run(&doc) {
-                    error!(
-                        "{}: schema self-check failed ({}); series cannot exit clean",
-                        kind.stem(),
-                        problems.join("; ")
-                    );
+                    error!("{}: schema self-check failed ({}); series cannot exit clean", kind.stem(), problems.join("; "));
                     files_ok = false;
                 }
                 if kind == RunKind::Prewarm {
@@ -1978,22 +1748,13 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> b
                 info!(
                     "{}: {} | frames {} | avg {} fps | {} | background {} | settings {} | written {file}",
                     kind.stem(),
-                    if result.valid() {
-                        "VALID".to_owned()
-                    } else {
-                        format!("INVALID ({})", reason.as_deref().unwrap_or("?"))
-                    },
+                    if result.valid() { "VALID".to_owned() } else { format!("INVALID ({})", reason.as_deref().unwrap_or("?")) },
                     result.frames.len(),
-                    doc["avg_fps"]
-                        .as_f64()
-                        .map_or("-".into(), |v| format!("{v:.1}")),
-                    doc.get("frame_generation")
-                        .and_then(FrameGenCheck::from_json)
-                        .map_or("FG:?".into(), |f| f.describe()),
-                    doc.get("background").filter(|b| !b.is_null()).map_or(
-                        "n/a".into(),
-                        benchflight_model::background::verdict_from_json
-                    ),
+                    doc["avg_fps"].as_f64().map_or("-".into(), |v| format!("{v:.1}")),
+                    doc.get("frame_generation").and_then(FrameGenCheck::from_json).map_or("FG:?".into(), |f| f.describe()),
+                    doc.get("background")
+                        .filter(|b| !b.is_null())
+                        .map_or("n/a".into(), benchflight_model::background::verdict_from_json),
                     benchflight_model::settings::seal_of(&doc).unwrap_or("n/a"),
                 );
                 docs.push((file, doc));
@@ -2017,24 +1778,13 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> b
             break;
         }
         if fatal {
-            error!(
-                "series aborted: {} cannot succeed after {}",
-                kind.stem(),
-                reason.as_deref().unwrap_or("?")
-            );
+            error!("series aborted: {} cannot succeed after {}", kind.stem(), reason.as_deref().unwrap_or("?"));
             cancelled = true;
             break;
         }
     }
     let tally = ui::Tally::of(&docs);
-    files_ok &= write_series_files(
-        ctx,
-        &dir,
-        metrics_dir.as_deref(),
-        &series_id,
-        docs,
-        cancelled,
-    );
+    files_ok &= write_series_files(ctx, &dir, metrics_dir.as_deref(), &series_id, docs, cancelled);
     let ok = all_valid && files_ok && !cancelled;
     if !files_ok {
         error!("a file of the series was not written: the series does not pass");
@@ -2102,20 +1852,13 @@ fn write_series_files(
     }
     let mut ok = true;
     match write_series(dir, &docs, c.series_runs.unwrap_or(c.measured_runs), notes) {
-        Ok(sum) => info!(
-            "series summary written: {}",
-            series::series_txt(&sum).lines().next().unwrap_or("")
-        ),
+        Ok(sum) => info!("series summary written: {}", series::series_txt(&sum).lines().next().unwrap_or("")),
         Err(e) => {
             error!("{e}");
             ok = false;
         }
     }
-    let group = if c.label.is_empty() {
-        series_id
-    } else {
-        c.label.as_str()
-    };
+    let group = if c.label.is_empty() { series_id } else { c.label.as_str() };
     match write_report_with_metrics(dir, metrics_dir, &docs, group, &ctx.route.file_name) {
         Ok(chk) => {
             info!(
@@ -2152,9 +1895,7 @@ fn folder_prewarm(ctx: &Context, dir: &Path) -> Option<PrewarmRef> {
     let file = format!("{}.json", RunKind::Prewarm.stem());
     let text = std::fs::read_to_string(dir.join(&file)).ok()?;
     let doc: Value = serde_json::from_str(&text)
-        .map_err(|e| {
-            warn!("{file} in the series folder is not JSON ({e}): runs are not rated against it")
-        })
+        .map_err(|e| warn!("{file} in the series folder is not JSON ({e}): runs are not rated against it"))
         .ok()?;
     let found = prewarm_ref(ctx, &file, &doc, PrewarmRef::SERIES_FOLDER);
     if found.is_some() {
@@ -2164,14 +1905,9 @@ fn folder_prewarm(ctx: &Context, dir: &Path) -> Option<PrewarmRef> {
 }
 
 /// The settings in effect now, decoded; the status text on failure.
-fn read_settings(
-    reader: &Result<Reader, String>,
-    m: &impl image::Memory,
-) -> Result<Snapshot, String> {
+fn read_settings(reader: &Result<Reader, String>, m: &impl image::Memory) -> Result<Snapshot, String> {
     let reader = reader.as_ref().map_err(|e| format!("unavailable: {e}"))?;
-    let raw = reader
-        .read(m, sleep)
-        .map_err(|e| format!("read failed: {e}"))?;
+    let raw = reader.read(m, sleep).map_err(|e| format!("read failed: {e}"))?;
     Snapshot::decode(&raw).map_err(|e| format!("read failed: {e}"))
 }
 
@@ -2199,12 +1935,8 @@ impl SettingsReads {
     fn record(self) -> SettingsRecord {
         let missing = |what: &str| Err(format!("unavailable: {what}"));
         SettingsRecord {
-            start: self
-                .start
-                .unwrap_or_else(|| missing("the run never reached its measurement")),
-            end: self
-                .end
-                .unwrap_or_else(|| missing("the end of the measurement was not seen")),
+            start: self.start.unwrap_or_else(|| missing("the run never reached its measurement")),
+            end: self.end.unwrap_or_else(|| missing("the end of the measurement was not seen")),
             prewarm: None,
         }
     }
@@ -2260,31 +1992,29 @@ impl Samplers {
     ) -> std::io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
-        let thread = std::thread::Builder::new()
-            .name("benchflight-sampler".into())
-            .spawn(move || {
-                below_normal_priority();
-                let mut measuring = false;
-                while !flag.load(Ordering::Relaxed) {
-                    let st = rt.status();
-                    if st.run_id == run_id
-                        && st.phase == Phase::Measuring
-                        && let Some(q0) = st.measure_start_qpc
-                    {
-                        let t = runtime::qpc_now().saturating_sub(q0) as f64 / rt.qpc_freq as f64;
-                        telemetry.poll(t);
-                        if let Some(b) = background.as_mut() {
-                            if !measuring {
-                                b.start_measurement();
-                            }
-                            b.poll(t);
+        let thread = std::thread::Builder::new().name("benchflight-sampler".into()).spawn(move || {
+            below_normal_priority();
+            let mut measuring = false;
+            while !flag.load(Ordering::Relaxed) {
+                let st = rt.status();
+                if st.run_id == run_id
+                    && st.phase == Phase::Measuring
+                    && let Some(q0) = st.measure_start_qpc
+                {
+                    let t = runtime::qpc_now().saturating_sub(q0) as f64 / rt.qpc_freq as f64;
+                    telemetry.poll(t);
+                    if let Some(b) = background.as_mut() {
+                        if !measuring {
+                            b.start_measurement();
                         }
-                        measuring = true;
+                        b.poll(t);
                     }
-                    std::thread::sleep(POLL);
+                    measuring = true;
                 }
-                (telemetry.finish(), background.map(bg::Sampler::finish))
-            })?;
+                std::thread::sleep(POLL);
+            }
+            (telemetry.finish(), background.map(bg::Sampler::finish))
+        })?;
         Ok(Self { stop, thread })
     }
 
@@ -2299,10 +2029,7 @@ impl Samplers {
 
 /// The frame-generation check of a finished run: presents of the process in
 /// the measured QPC window against the title frames recorded in it.
-fn frame_generation_check(
-    trace: &Result<PresentTrace, TraceError>,
-    result: &RunResult,
-) -> FrameGenCheck {
+fn frame_generation_check(trace: &Result<PresentTrace, TraceError>, result: &RunResult) -> FrameGenCheck {
     let trace = match trace {
         Ok(t) => t,
         Err(e) => return FrameGenCheck::unavailable(e.status()),
@@ -2313,9 +2040,7 @@ fn frame_generation_check(
     let c = trace.count(start as i64, end as i64, PRESENT_COUNT_WAIT);
     let foreign = trace.foreign_events();
     if foreign > 0 {
-        warn!(
-            "frame-generation check: {foreign} events of other processes passed the process filter (dropped unread)"
-        );
+        warn!("frame-generation check: {foreign} events of other processes passed the process filter (dropped unread)");
     }
     if c.lost == u64::MAX {
         return FrameGenCheck::unavailable("the ETW session could not be queried for lost events");
@@ -2333,15 +2058,7 @@ fn frame_generation_check(
 /// happens before the engine starts; during the run the worker only reads
 /// the status copy and takes the engine lock for cancel, watchdog and the
 /// result.
-fn fly(
-    ctx: &Context,
-    rt: &'static Runtime,
-    dir: &Path,
-    kind: RunKind,
-    index: usize,
-    hotkey: &mut ui::Hotkey,
-    cancel: &mut bool,
-) -> Flown {
+fn fly(ctx: &Context, rt: &'static Runtime, dir: &Path, kind: RunKind, index: usize, hotkey: &mut ui::Hotkey, cancel: &mut bool) -> Flown {
     let c = &ctx.config;
     if let Some(why) = runtime_fault(rt) {
         error!("{}: not flown: {why}", kind.stem());
@@ -2352,20 +2069,14 @@ fn fly(
     let t0 = Instant::now();
     let late = rt.status().restore_pending;
     if late {
-        info!(
-            "{}: waiting for the restore of the previous run",
-            kind.stem()
-        );
+        info!("{}: waiting for the restore of the previous run", kind.stem());
     }
     while rt.status().restore_pending {
         if STOP.load(Ordering::Relaxed) {
             return Flown::Skipped(reasons::UNLOADED.into());
         }
         if let Some(why) = runtime_fault(rt) {
-            error!(
-                "{}: not flown while waiting for restore: {why}",
-                kind.stem()
-            );
+            error!("{}: not flown while waiting for restore: {why}", kind.stem());
             return Flown::Skipped(reasons::INTERNAL_ERROR.into());
         }
         if t0.elapsed().as_secs_f64() > WORLD_WAIT_S {
@@ -2380,10 +2091,7 @@ fn fly(
     }
     if late {
         match rt.with_engine(|e| e.late_restore()) {
-            Some(r) => info!(
-                "restore of the previous run, done late: {}",
-                restore_text(&r)
-            ),
+            Some(r) => info!("restore of the previous run, done late: {}", restore_text(&r)),
             None => warn!("the late restore of the previous run gave no result"),
         }
     }
@@ -2442,10 +2150,7 @@ fn fly(
                     [] => info!("preset {}: the settings in effect match it", c.preset.key()),
                     problems => {
                         warn!("preset {}: {}", c.preset.key(), problems.join("; "));
-                        ui::warn_panel(format!(
-                            "The settings differ from preset {}",
-                            c.preset.key()
-                        ));
+                        ui::warn_panel(format!("The settings differ from preset {}", c.preset.key()));
                     }
                 }
             }
@@ -2481,11 +2186,7 @@ fn fly(
     info!(
         "{} started{} (hook calls so far: {} camera commits, {} script ticks)",
         kind.stem(),
-        if kind == RunKind::Prewarm {
-            " (prewarm, not measured)"
-        } else {
-            ""
-        },
+        if kind == RunKind::Prewarm { " (prewarm, not measured)" } else { "" },
         rt.frame_calls.load(Ordering::Relaxed),
         rt.script_calls.load(Ordering::Relaxed)
     );
@@ -2520,9 +2221,7 @@ fn fly(
         if st.run_id != run_id {
             return Flown::Skipped(reasons::RUN_REPLACED.into());
         }
-        settings.poll(st.phase == Phase::Measuring, || {
-            read_settings(&ctx.settings, &Process)
-        });
+        settings.poll(st.phase == Phase::Measuring, || read_settings(&ctx.settings, &Process));
         if st.phase == Phase::Snapshots
             && st.snapshot_ready
             && let Some(idx) = st.snapshot_index
@@ -2534,9 +2233,7 @@ fn fly(
             // hiding the overlay (no timeout/cancel raced ahead).
             let still_holding = {
                 let cur = rt.status();
-                cur.run_id == run_id
-                    && cur.phase == Phase::Snapshots
-                    && cur.snapshot_index == Some(idx)
+                cur.run_id == run_id && cur.phase == Phase::Snapshots && cur.snapshot_index == Some(idx)
             };
             if still_holding {
                 match crate::snapshot::capture_and_write(dir, &kind.stem(), idx, st.snapshot_t_s) {
@@ -2561,10 +2258,7 @@ fn fly(
                             snapshot_items.push(entry);
                         } else {
                             let _ = std::fs::remove_file(dir.join(&entry.file));
-                            warn!(
-                                "{}: snapshot pose {idx} timed out mid-capture; discarding",
-                                kind.stem()
-                            );
+                            warn!("{}: snapshot pose {idx} timed out mid-capture; discarding", kind.stem());
                             if snapshot_failed.is_none() {
                                 snapshot_failed = Some("pose timed out mid-capture".to_owned());
                             }
@@ -2589,12 +2283,7 @@ fn fly(
             last_progress = Instant::now();
         }
         if st.phase == Phase::Measuring && st.route_t_s >= next_report {
-            info!(
-                "{}: {:.0} / {:.0} s",
-                kind.stem(),
-                st.route_t_s,
-                st.duration_s
-            );
+            info!("{}: {:.0} / {:.0} s", kind.stem(), st.route_t_s, st.duration_s);
             next_report += 10.0;
         }
         if !st.result_ready {
@@ -2621,14 +2310,8 @@ fn fly(
                     ui::warn_panel("A run started during the story introduction: not comparable");
                 }
             }
-            Some(StoryIntro::Unknown) => warn!(
-                "{}: whether the story introduction ran could not be read",
-                kind.stem()
-            ),
-            Some(StoryIntro::NotRunning) => info!(
-                "{}: the story introduction was not running at the start",
-                kind.stem()
-            ),
+            Some(StoryIntro::Unknown) => warn!("{}: whether the story introduction ran could not be read", kind.stem()),
+            Some(StoryIntro::NotRunning) => info!("{}: the story introduction was not running at the start", kind.stem()),
             None => {}
         }
         let qpc_window = result
@@ -2640,35 +2323,26 @@ fn fly(
                 start_ticks,
                 end_ticks,
             });
-        let (telemetry, background) =
-            samplers.map_or_else(|| (Telemetry::default(), None), Samplers::finish);
+        let (telemetry, background) = samplers.map_or_else(|| (Telemetry::default(), None), Samplers::finish);
         let frame_generation = frame_generation_check(&trace, &result);
         drop(trace);
         let settings = settings.record();
         for (edge, read) in [("start", &settings.start), ("end", &settings.end)] {
             if let Err(e) = read {
-                warn!(
-                    "{}: settings at the {edge} of the measurement: {e}",
-                    kind.stem()
-                );
+                warn!("{}: settings at the {edge} of the measurement: {e}", kind.stem());
             }
         }
         let upscalers = crate::upscaler::detect_loaded();
         info!("{}: upscalers {}", kind.stem(), upscalers.short());
         let snapshots = if !c.proof_screenshots || kind == RunKind::Prewarm {
             SnapshotsRecord::disabled()
-        } else if cfg!(not(feature = "interactive"))
-            || snapshot_failed.as_deref() == Some("headless_disabled")
-        {
+        } else if cfg!(not(feature = "interactive")) || snapshot_failed.as_deref() == Some("headless_disabled") {
             SnapshotsRecord {
                 enabled: true,
                 status: "headless_disabled".to_owned(),
                 items: Vec::new(),
             }
-        } else if expected_snapshots > 0
-            && snapshot_items.len() == expected_snapshots
-            && snapshot_failed.is_none()
-        {
+        } else if expected_snapshots > 0 && snapshot_items.len() == expected_snapshots && snapshot_failed.is_none() {
             SnapshotsRecord {
                 enabled: true,
                 status: "ok".to_owned(),
@@ -2719,11 +2393,7 @@ mod tests {
         let dir = temp_dir("j1-run-collectors");
         std::fs::create_dir_all(dir.join("metrics")).unwrap();
         // QPC at 10 MHz: the window is [1000 ns, 5000 ns).
-        let window = QpcWindow {
-            qpc_hz: 10_000_000,
-            start_ticks: 10,
-            end_ticks: 50,
-        };
+        let window = QpcWindow { qpc_hz: 10_000_000, start_ticks: 10, end_ticks: 50 };
         std::fs::write(
             dir.join("metrics").join("vodka.jsonl"),
             "{\"metric\":\"render.dropped_draws\",\"value\":40,\"qpc_ns\":500}\n\
@@ -2742,10 +2412,7 @@ mod tests {
         let find = |m: &str| got.iter().find(|s| s.metric == m).unwrap();
         let drops = find("render.dropped_draws");
         // Samples on `start` count, those on `end` belong to the next window.
-        assert_eq!(
-            (drops.samples, drops.first, drops.last, drops.delta),
-            (2, 42.0, 49.0, Some(7.0))
-        );
+        assert_eq!((drops.samples, drops.first, drops.last, drops.delta), (2, 42.0, 49.0, Some(7.0)));
         // The baseline is the last sample at or before the start: drops before
         // the first in-window sample count.
         assert_eq!(find("render.skipped_indirect").delta, Some(5.0));
@@ -2759,10 +2426,7 @@ mod tests {
         std::fs::create_dir_all(&elsewhere).unwrap();
         assert!(run_collectors(&dir, Some(&elsewhere), Some(window)).is_empty());
         let _ = std::fs::remove_dir_all(&elsewhere);
-        let pending = got
-            .iter()
-            .find(|m| m.metric == "render.pending_pipelines")
-            .unwrap();
+        let pending = got.iter().find(|m| m.metric == "render.pending_pipelines").unwrap();
         assert_eq!(pending.max, 11.0);
         assert!(drops.to_run_json().get("series").is_none());
         assert!(run_collectors(&dir, None, None).is_empty());
@@ -2772,18 +2436,9 @@ mod tests {
     #[test]
     fn metrics_dir_is_the_launchers_or_the_series_own() {
         let series = Path::new("out").join("s1");
-        assert_eq!(
-            metrics_dir_for(&series, None),
-            (series.join("metrics"), true)
-        );
-        assert_eq!(
-            metrics_dir_for(&series, Some("  ")),
-            (series.join("metrics"), true)
-        );
-        assert_eq!(
-            metrics_dir_for(&series, Some(r"D:\run\metrics")),
-            (PathBuf::from(r"D:\run\metrics"), false)
-        );
+        assert_eq!(metrics_dir_for(&series, None), (series.join("metrics"), true));
+        assert_eq!(metrics_dir_for(&series, Some("  ")), (series.join("metrics"), true));
+        assert_eq!(metrics_dir_for(&series, Some(r"D:\run\metrics")), (PathBuf::from(r"D:\run\metrics"), false));
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -2810,10 +2465,7 @@ mod tests {
         }
         c.route = PathBuf::from(r"tracks\virage-reference.toml");
         let reference = load_routes(&repo, &c).unwrap();
-        assert!(
-            reference.iter().any(|p| !p.route.camera_path.is_empty()),
-            "recorded paths load"
-        );
+        assert!(reference.iter().any(|p| !p.route.camera_path.is_empty()), "recorded paths load");
     }
 
     fn context(root: &Path, config: Config) -> Context {
@@ -2865,14 +2517,8 @@ mod tests {
             PathBuf::from(r"D:\Spiele\Größe 端末\mods\BenchFlight.asi"),
             PathBuf::from(r"D:\Spiele\Port.exe"),
         );
-        assert_eq!(
-            p.ini,
-            PathBuf::from(r"D:\Spiele\Größe 端末\mods\BenchFlight.ini")
-        );
-        assert_eq!(
-            p.log,
-            PathBuf::from(r"D:\Spiele\Größe 端末\mods\BenchFlight\BenchFlight.log")
-        );
+        assert_eq!(p.ini, PathBuf::from(r"D:\Spiele\Größe 端末\mods\BenchFlight.ini"));
+        assert_eq!(p.log, PathBuf::from(r"D:\Spiele\Größe 端末\mods\BenchFlight\BenchFlight.log"));
         let renamed = Paths::for_module(PathBuf::from(r"C:\m\bench.asi"), PathBuf::new());
         assert_eq!(renamed.ini, PathBuf::from(r"C:\m\bench.ini"));
         // The live detection finds this test binary and its folder.
@@ -2886,10 +2532,7 @@ mod tests {
         let mut w = Vec::new();
         let c = load_config(&dir.join("BenchFlight.ini"), &mut w);
         assert_eq!(c, Config::default());
-        assert_eq!(
-            w[0],
-            "BenchFlight.ini not found next to the .asi: using the built-in defaults"
-        );
+        assert_eq!(w[0], "BenchFlight.ini not found next to the .asi: using the built-in defaults");
         // routes\city_60s.flight is not on disk: the built-in copy is flown.
         let r = load_route(&dir, &c).unwrap();
         assert_eq!(r.route.name, "city_60s");
@@ -2899,28 +2542,14 @@ mod tests {
         let mut custom = c.clone();
         custom.route = PathBuf::from(r"routes\my_route.flight");
         // Named as configured, never by the absolute path.
-        assert_eq!(
-            load_route(&dir, &custom).unwrap_err(),
-            r"route file not found: routes\my_route.flight"
-        );
+        assert_eq!(load_route(&dir, &custom).unwrap_err(), r"route file not found: routes\my_route.flight");
         // Broken and oversized files are refused with the reason.
         std::fs::create_dir_all(dir.join("routes")).unwrap();
         std::fs::write(dir.join(r"routes\my_route.flight"), "name x\nwp 0 0 0\n").unwrap();
-        assert!(
-            load_route(&dir, &custom)
-                .unwrap_err()
-                .contains("my_route.flight")
-        );
-        std::fs::write(
-            dir.join(r"routes\my_route.flight"),
-            vec![b'#'; (MAX_ROUTE_BYTES + 1) as usize],
-        )
-        .unwrap();
+        assert!(load_route(&dir, &custom).unwrap_err().contains("my_route.flight"));
+        std::fs::write(dir.join(r"routes\my_route.flight"), vec![b'#'; (MAX_ROUTE_BYTES + 1) as usize]).unwrap();
         let big = load_route(&dir, &custom).unwrap_err();
-        assert!(
-            big.contains("larger than") && !big.contains(&dir.display().to_string()),
-            "{big}"
-        );
+        assert!(big.contains("larger than") && !big.contains(&dir.display().to_string()), "{big}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2929,20 +2558,11 @@ mod tests {
         let route = FlightRoute::parse(SHIPPED_ROUTES[0].1).unwrap();
         let c = Config::default();
         let e = effective_env(&c, &route);
-        assert_eq!(
-            (e.time, e.weather.as_deref(), e.disable_dof),
-            (Some((15, 0)), Some("am_clear"), true)
-        );
+        assert_eq!((e.time, e.weather.as_deref(), e.disable_dof), (Some((15, 0)), Some("am_clear"), true));
         let mut w = Vec::new();
-        let c = Config::parse(
-            "time_of_day = 21:30\nweather = keep\ndisable_dof = false\n",
-            &mut w,
-        );
+        let c = Config::parse("time_of_day = 21:30\nweather = keep\ndisable_dof = false\n", &mut w);
         let e = effective_env(&c, &route);
-        assert_eq!(
-            (e.time, e.weather, e.disable_dof),
-            (Some((21, 30)), None, false)
-        );
+        assert_eq!((e.time, e.weather, e.disable_dof), (Some((21, 30)), None, false));
     }
 
     /// The whole offline chain: simulated title -> engine -> CSV/JSON/TXT
@@ -2954,11 +2574,7 @@ mod tests {
     fn simulated_series_writes_files_that_pass_the_verifier() {
         use crate::settings::tests::{fake_title, reader, sample_block};
         let dir = temp_dir("series");
-        let config = Config {
-            measured_runs: 2,
-            preset: Preset::High1440,
-            ..Config::default()
-        };
+        let config = Config { measured_runs: 2, preset: Preset::High1440, ..Config::default() };
         let mut ctx = context(&dir, config);
         let base = title::PREFERRED_BASE;
         let memory = fake_title(base, &sample_block(base));
@@ -2977,20 +2593,10 @@ mod tests {
             // has frame times of its own, as real runs do: identical ones
             // would be the same CSV, which the series check refuses as a copy.
             for n in 0..20_000 {
-                let dt = if kind == RunKind::Prewarm && n == 900 {
-                    300.0
-                } else {
-                    16.0 + (n % 7) as f64 * 0.3 + i as f64 * 0.1
-                };
-                let streaming = if (2000..2006).contains(&n) {
-                    crate::title::SYS_PAUSE_STREAMING
-                } else {
-                    0
-                };
+                let dt = if kind == RunKind::Prewarm && n == 900 { 300.0 } else { 16.0 + (n % 7) as f64 * 0.3 + i as f64 * 0.1 };
+                let streaming = if (2000..2006).contains(&n) { crate::title::SYS_PAUSE_STREAMING } else { 0 };
                 sim.frame(dt, streaming, false, 1);
-                reads.poll(sim.engine.phase() == Phase::Measuring, || {
-                    read_settings(&ctx.settings, &memory)
-                });
+                reads.poll(sim.engine.phase() == Phase::Measuring, || read_settings(&ctx.settings, &memory));
                 if sim.engine.phase() == Phase::Done {
                     break;
                 }
@@ -3002,15 +2608,13 @@ mod tests {
                 ..Telemetry::default()
             };
             for k in 0..120 {
-                sampler_tel
-                    .samples
-                    .push(benchflight_model::report::TelemetrySample {
-                        t_s: f64::from(k) * 0.5,
-                        vram_mb: None,
-                        shared_vram_mb: None,
-                        process_ram_mb: 9000.0 + f64::from(k),
-                        commit_mb: 14_000.0,
-                    });
+                sampler_tel.samples.push(benchflight_model::report::TelemetrySample {
+                    t_s: f64::from(k) * 0.5,
+                    vram_mb: None,
+                    shared_vram_mb: None,
+                    process_ram_mb: 9000.0 + f64::from(k),
+                    commit_mb: 14_000.0,
+                });
             }
             // The real background sampler of this machine: a baseline and
             // three one-second slots (short real intervals, see the poll test).
@@ -3033,23 +2637,15 @@ mod tests {
                 settings: reads.record(),
                 first_flight_in_process: kind == RunKind::Prewarm,
                 // Every run starts its measurement at its own time (100 s apart).
-                measurement_start_utc: utc_of_qpc(
-                    1_000,
-                    61_000,
-                    1_000,
-                    1_797_154_860_000 + 100_000 * i as u64,
-                ),
-                qpc_window: result.measure_start_qpc.zip(result.measure_end_qpc).map(
-                    |(start_ticks, end_ticks)| QpcWindow {
+                measurement_start_utc: utc_of_qpc(1_000, 61_000, 1_000, 1_797_154_860_000 + 100_000 * i as u64),
+                qpc_window: result.measure_start_qpc.zip(result.measure_end_qpc).map(|(start_ticks, end_ticks)| {
+                    QpcWindow {
                         qpc_hz: FREQ,
                         start_ticks,
                         end_ticks,
-                    },
-                ),
-                overlay: Some(OverlayRecord {
-                    mode: OverlayMode::BetweenRuns,
-                    shown_while_measuring: false,
+                    }
                 }),
+                overlay: Some(OverlayRecord { mode: OverlayMode::BetweenRuns, shown_while_measuring: false }),
                 metrics_dir: None,
                 ..Extras::default()
             };
@@ -3057,78 +2653,32 @@ mod tests {
                 extras.settings.prewarm = prewarm.clone();
             }
             let (file, doc) = ctx
-                .write_run(
-                    &dir,
-                    &result,
-                    extras,
-                    "20261213-101500Z_city_60s",
-                    &now_utc(),
-                )
+                .write_run(&dir, &result, extras, "20261213-101500Z_city_60s", &now_utc())
                 .unwrap();
             if kind == RunKind::Prewarm {
                 prewarm = prewarm_ref(&ctx, &file, &doc, PrewarmRef::THIS_SESSION);
-                assert!(
-                    prewarm
-                        .as_ref()
-                        .is_some_and(|p| p.valid && p.fingerprint.is_some()),
-                    "{prewarm:?}"
-                );
-                assert_eq!(
-                    doc["settings"]["seal"],
-                    Value::String("NOT RATED (prewarm run)".into())
-                );
+                assert!(prewarm.as_ref().is_some_and(|p| p.valid && p.fingerprint.is_some()), "{prewarm:?}");
+                assert_eq!(doc["settings"]["seal"], Value::String("NOT RATED (prewarm run)".into()));
             } else {
                 let seal = "VALIDATED \u{b7} 1440P-HIGH";
-                assert_eq!(
-                    doc["settings"]["seal"],
-                    Value::String(seal.into()),
-                    "{:#}",
-                    doc["settings"]
-                );
-                assert_eq!(
-                    doc["settings"]["prewarm"]["source"],
-                    Value::String("this_session".into())
-                );
-                assert_eq!(
-                    doc["settings"]["prewarm"]["report_sha256"],
-                    docs[0].1["integrity"]["report_sha256"]
-                );
-                let txt =
-                    std::fs::read_to_string(dir.join(format!("{}.txt", kind.stem()))).unwrap();
-                assert!(
-                    txt.contains(&format!(
-                        "\nSettings: {seal} | 1440p | Render 1706x960 | Base:X | "
-                    )),
-                    "{txt}"
-                );
+                assert_eq!(doc["settings"]["seal"], Value::String(seal.into()), "{:#}", doc["settings"]);
+                assert_eq!(doc["settings"]["prewarm"]["source"], Value::String("this_session".into()));
+                assert_eq!(doc["settings"]["prewarm"]["report_sha256"], docs[0].1["integrity"]["report_sha256"]);
+                let txt = std::fs::read_to_string(dir.join(format!("{}.txt", kind.stem()))).unwrap();
+                assert!(txt.contains(&format!("\nSettings: {seal} | 1440p | Render 1706x960 | Base:X | ")), "{txt}");
             }
             assert_eq!(doc["settings"]["status"], Value::String("ok".into()));
             assert_eq!(doc["settings"]["changed_during_run"], serde_json::json!([]));
             assert_eq!(file, format!("{}.json", kind.stem()));
-            assert_eq!(
-                doc["is_warmup_run"],
-                Value::Bool(kind == RunKind::Prewarm),
-                "run {i}"
-            );
-            assert_eq!(
-                doc["first_flight_in_process"],
-                Value::Bool(kind == RunKind::Prewarm),
-                "run {i}"
-            );
+            assert_eq!(doc["is_warmup_run"], Value::Bool(kind == RunKind::Prewarm), "run {i}");
+            assert_eq!(doc["first_flight_in_process"], Value::Bool(kind == RunKind::Prewarm), "run {i}");
             assert_eq!(
                 doc["overlay"],
                 serde_json::json!({ "mode": "between_runs", "shown_while_measuring": false }),
                 "run {i}"
             );
-            let start = [
-                "2026-12-13T09:40:00.000Z",
-                "2026-12-13T09:41:40.000Z",
-                "2026-12-13T09:43:20.000Z",
-            ][i];
-            assert_eq!(
-                doc["run"]["measurement_start_utc"],
-                Value::String(start.into())
-            );
+            let start = ["2026-12-13T09:40:00.000Z", "2026-12-13T09:41:40.000Z", "2026-12-13T09:43:20.000Z"][i];
+            assert_eq!(doc["run"]["measurement_start_utc"], Value::String(start.into()));
             assert_eq!(doc["run"]["qpc_hz"], Value::from(FREQ));
             assert!(matches!(
                 (doc["run"]["capture_start_qpc_ns"].as_u64(), doc["run"]["capture_end_qpc_ns"].as_u64()),
@@ -3150,82 +2700,43 @@ mod tests {
             // The simulated title runs no start-up script: checked, not running,
             // in the JSON, the CSV header and the TXT.
             assert_eq!(doc["story_intro"], Value::from("not_running"), "run {i}");
-            assert!(
-                String::from_utf8_lossy(&csv).contains("\n# story_intro: not_running\n"),
-                "run {i}"
-            );
+            assert!(String::from_utf8_lossy(&csv).contains("\n# story_intro: not_running\n"), "run {i}");
             let txt = std::fs::read_to_string(dir.join(format!("{}.txt", kind.stem()))).unwrap();
-            assert!(
-                txt.contains("\nStory introduction at the start: not running\n"),
-                "{txt}"
-            );
+            assert!(txt.contains("\nStory introduction at the start: not running\n"), "{txt}");
             assert!(txt.contains("city_60s"));
-            assert!(
-                txt.contains("Frame generation: FG:Off (presented "),
-                "{txt}"
-            );
+            assert!(txt.contains("Frame generation: FG:Off (presented "), "{txt}");
             assert!(txt.contains("Background: "), "{txt}");
             assert!(String::from_utf8_lossy(&csv).starts_with("# benchflight_csv: 1\n"));
-            assert!(
-                doc["background"]["system_cleanliness"].is_string(),
-                "{:#}",
-                doc["background"]
-            );
-            assert_eq!(
-                doc["frame_generation"]["status"],
-                Value::String("ok".into())
-            );
+            assert!(doc["background"]["system_cleanliness"].is_string(), "{:#}", doc["background"]);
+            assert_eq!(doc["frame_generation"]["status"], Value::String("ok".into()));
             docs.push((file, doc));
         }
         assert_eq!(docs.len(), 3);
-        assert_eq!(
-            docs[0].1["suspected_cold_cache"],
-            Value::Bool(true),
-            "the prewarm run saw the hitch"
-        );
+        assert_eq!(docs[0].1["suspected_cold_cache"], Value::Bool(true), "the prewarm run saw the hitch");
         let sum = write_series(&dir, &docs, 2, Vec::new()).unwrap();
         assert_eq!(sum["runs_valid"].as_u64(), Some(2), "{sum:#}");
-        assert_eq!(
-            sum["comparability"]["settings"],
-            Value::String(benchflight_model::settings::FAIR_MATCH.into())
-        );
+        assert_eq!(sum["comparability"]["settings"], Value::String(benchflight_model::settings::FAIR_MATCH.into()));
         let text = std::fs::read_to_string(dir.join("series_summary.json")).unwrap();
         let v = verify::verify_series(&text, &docs);
         assert!(v.passed(), "{}", v.to_text());
         let m = verify::verify_membership(&docs, true);
         assert!(m.passed(), "{}", m.to_text());
-        assert_eq!(
-            m.checks
-                .iter()
-                .filter(|c| c.name == "prewarm_reference" && c.ok == Some(true))
-                .count(),
-            2
-        );
+        assert_eq!(m.checks.iter().filter(|c| c.name == "prewarm_reference" && c.ok == Some(true)).count(), 2);
         // The runner's fresh-process mode: a later process in the same
         // folder, without a prewarm run of its own, follows this prewarm run.
         let mut fresh = ctx.config.clone();
-        (
-            fresh.series_dir,
-            fresh.warmup_runs,
-            fresh.measured_runs,
-            fresh.first_run_index,
-        ) = (Some(dir.clone()), Some(0), 1, 3);
+        (fresh.series_dir, fresh.warmup_runs, fresh.measured_runs, fresh.first_run_index) = (Some(dir.clone()), Some(0), 1, 3);
         assert_eq!(fresh.run_plan(), vec![RunKind::Measured(3)]);
         let later = context(&dir, fresh);
         let p = folder_prewarm(&later, &dir).unwrap();
-        assert_eq!(
-            (p.source.as_str(), p.file.as_str()),
-            (PrewarmRef::SERIES_FOLDER, "prewarm.json")
-        );
+        assert_eq!((p.source.as_str(), p.file.as_str()), (PrewarmRef::SERIES_FOLDER, "prewarm.json"));
         assert_eq!((p.report_sha256.clone(), p.fingerprint.clone()), {
             let own = prewarm.clone().unwrap();
             (own.report_sha256, own.fingerprint)
         });
         // An edited prewarm.json (hash no longer matches) rates nothing.
         let elsewhere = temp_dir("series-edited-prewarm");
-        let edited = std::fs::read_to_string(dir.join("prewarm.json"))
-            .unwrap()
-            .replacen("\"avg_fps\": ", "\"avg_fps\": 1", 1);
+        let edited = std::fs::read_to_string(dir.join("prewarm.json")).unwrap().replacen("\"avg_fps\": ", "\"avg_fps\": 1", 1);
         std::fs::write(elsewhere.join("prewarm.json"), edited).unwrap();
         assert_eq!(folder_prewarm(&later, &elsewhere), None);
         let empty = temp_dir("series-empty");
@@ -3242,44 +2753,20 @@ mod tests {
         assert!(page.starts_with("<!DOCTYPE html>"));
         let open = r#"<script type="application/json" id="bf-data">"#;
         let start = page.find(open).unwrap() + open.len();
-        let data: Value =
-            serde_json::from_str(&page[start..start + page[start..].find("</script>").unwrap()])
-                .unwrap();
-        assert_eq!(
-            data["groups"][0]["name"],
-            Value::String("legend-1.2".into())
-        );
+        let data: Value = serde_json::from_str(&page[start..start + page[start..].find("</script>").unwrap()]).unwrap();
+        assert_eq!(data["groups"][0]["name"], Value::String("legend-1.2".into()));
         let runs = data["runs"].as_array().unwrap();
         assert_eq!(runs.len(), 3);
         for (r, (file, doc)) in runs.iter().zip(&docs) {
             assert_eq!(r["file"].as_str(), Some(file.as_str()));
             assert_eq!(r["verified"], Value::Bool(true), "{file}");
-            assert_eq!(
-                r["seal_class"],
-                Value::String(
-                    if file == "prewarm.json" {
-                        "muted"
-                    } else {
-                        "good"
-                    }
-                    .into()
-                ),
-                "{file}"
-            );
-            assert_eq!(
-                r["dt"].as_array().unwrap().len() as u64,
-                doc["frames"].as_u64().unwrap(),
-                "{file}"
-            );
+            assert_eq!(r["seal_class"], Value::String(if file == "prewarm.json" { "muted" } else { "good" }.into()), "{file}");
+            assert_eq!(r["dt"].as_array().unwrap().len() as u64, doc["frames"].as_u64().unwrap(), "{file}");
             assert_eq!(r["fg"], Value::String("FG:Off".into()));
         }
         // A CSV edited after the series is reported as not verified.
         let csv = std::fs::read_to_string(dir.join("run_02.csv")).unwrap();
-        let line = csv
-            .lines()
-            .find(|l| l.starts_with("100,"))
-            .unwrap()
-            .to_owned();
+        let line = csv.lines().find(|l| l.starts_with("100,")).unwrap().to_owned();
         let mut cols: Vec<&str> = line.split(',').collect();
         cols[2] = "1.0000";
         std::fs::write(dir.join("run_02.csv"), csv.replace(&line, &cols.join(","))).unwrap();
@@ -3288,27 +2775,13 @@ mod tests {
             Ok(2)
         );
         // Missing run files are an error, not an empty report.
-        assert!(
-            write_report(
-                &dir,
-                &[("run_09.json".into(), Value::Null)],
-                "x",
-                &ctx.route.file_name
-            )
-            .unwrap_err()
-            .contains("run_09.json")
-        );
+        assert!(write_report(&dir, &[("run_09.json".into(), Value::Null)], "x", &ctx.route.file_name).unwrap_err().contains("run_09.json"));
         // Privacy: the folder lies under the user's profile (the temp
         // folder), yet no written file names that path or the account in it
         // (taken from the path: the source scan forbids the environment
         // variables that hold it).
         let tmp = std::env::temp_dir().display().to_string().to_lowercase();
-        let account = tmp
-            .split(['\\', '/'])
-            .skip_while(|c| *c != "users")
-            .nth(1)
-            .unwrap_or("")
-            .to_owned();
+        let account = tmp.split(['\\', '/']).skip_while(|c| *c != "users").nth(1).unwrap_or("").to_owned();
         let tmp = tmp.trim_end_matches(['\\', '/']).to_owned();
         for e in std::fs::read_dir(&dir).unwrap() {
             let p = e.unwrap().path();
@@ -3321,27 +2794,15 @@ mod tests {
                 let start = text.find("id=\"bf-data\">").unwrap();
                 text = text[start..start + text[start..].find("</script>").unwrap()].to_owned();
             }
-            for needle in [
-                tmp.clone(),
-                tmp.replace('\\', "\\\\"),
-                tmp.replace('\\', "/"),
-            ] {
+            for needle in [tmp.clone(), tmp.replace('\\', "\\\\"), tmp.replace('\\', "/")] {
                 assert!(!text.contains(&needle), "{} names {needle}", p.display());
             }
-            assert!(
-                !text.contains("\\users\\") && !text.contains("/users/"),
-                "{}",
-                p.display()
-            );
+            assert!(!text.contains("\\users\\") && !text.contains("/users/"), "{}", p.display());
             // As a whole word: a short account name may be part of others
             // ("dev" in "device_id").
             let word = |c: char| c.is_alphanumeric() || "._-".contains(c);
             if !account.is_empty() {
-                assert!(
-                    !text.split(|c: char| !word(c)).any(|w| w == account),
-                    "{} names the account",
-                    p.display()
-                );
+                assert!(!text.split(|c: char| !word(c)).any(|w| w == account), "{} names the account", p.display());
             }
         }
         let _ = std::fs::remove_dir_all(dir);
@@ -3386,14 +2847,8 @@ mod tests {
         assert!(at[1].0 == last + 1 && at[1].1 != Phase::Measuring, "{at:?}");
         let rec = reads.record();
         let hair = |s: &Snapshot| s.value("graphics.hairQuality").cloned();
-        assert_eq!(
-            hair(rec.start.as_ref().unwrap()),
-            Some(Value::String("High".into()))
-        );
-        assert_eq!(
-            hair(rec.end.as_ref().unwrap()),
-            Some(Value::String("Ultra".into()))
-        );
+        assert_eq!(hair(rec.start.as_ref().unwrap()), Some(Value::String("High".into())));
+        assert_eq!(hair(rec.end.as_ref().unwrap()), Some(Value::String("Ultra".into())));
         let facts = RunFacts {
             preset: Preset::High1440,
             is_warmup_run: false,
@@ -3402,10 +2857,7 @@ mod tests {
             frame_generation: FrameGenCheck::measured(3600, 1, 3600),
         };
         let doc = rec.to_json(&facts);
-        assert_eq!(
-            doc["changed_during_run"],
-            serde_json::json!(["graphics.hairQuality"])
-        );
+        assert_eq!(doc["changed_during_run"], serde_json::json!(["graphics.hairQuality"]));
         assert_eq!(
             doc["seal"],
             Value::String(
@@ -3415,16 +2867,9 @@ mod tests {
         );
         // A run that never reached its measurement, and a reader left off.
         let none = SettingsReads::default().record();
-        assert_eq!(
-            none.start,
-            Err("unavailable: the run never reached its measurement".to_owned())
-        );
-        assert_eq!(
-            none.end,
-            Err("unavailable: the end of the measurement was not seen".to_owned())
-        );
-        let off: Result<Reader, String> =
-            Err("settings reader off: settings:update (rva 0xcab44d): bytes differ".into());
+        assert_eq!(none.start, Err("unavailable: the run never reached its measurement".to_owned()));
+        assert_eq!(none.end, Err("unavailable: the end of the measurement was not seen".to_owned()));
+        let off: Result<Reader, String> = Err("settings reader off: settings:update (rva 0xcab44d): bytes differ".into());
         assert_eq!(
             read_settings(&off, &memory).unwrap_err(),
             "unavailable: settings reader off: settings:update (rva 0xcab44d): bytes differ"
@@ -3436,16 +2881,10 @@ mod tests {
         let ini = SHIPPED_INI.replace("\r\n", "\n").replace("\n; ", " ");
         for (code, meaning) in [
             (EXIT_OK, "every measured run valid"),
-            (
-                EXIT_INVALID_RUN,
-                "a measured run invalid (a failed player restore included)",
-            ),
+            (EXIT_INVALID_RUN, "a measured run invalid (a failed player restore included)"),
             (EXIT_SETUP_FAILED, "BenchFlight could not start"),
         ] {
-            assert!(
-                ini.contains(&format!("{code} = {meaning}")),
-                "exit code {code} undocumented"
-            );
+            assert!(ini.contains(&format!("{code} = {meaning}")), "exit code {code} undocumented");
         }
     }
 
@@ -3459,10 +2898,7 @@ mod tests {
             .unwrap();
         validate_run(&doc).unwrap();
         assert_eq!(doc["valid"], Value::Bool(false));
-        assert_eq!(
-            doc["invalid_reason"],
-            Value::String("world_not_live".into())
-        );
+        assert_eq!(doc["invalid_reason"], Value::String("world_not_live".into()));
         assert!(dir.join("run_01.csv").is_file() && dir.join("run_01.txt").is_file());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -3474,10 +2910,7 @@ mod tests {
         let (a, da) = new_series_folder(&out, id).unwrap();
         let (b, db) = new_series_folder(&out, id).unwrap();
         let (c, _) = new_series_folder(&out, id).unwrap();
-        assert_eq!(
-            (a.as_str(), b.as_str(), c.as_str()),
-            (id, &*format!("{id}-2"), &*format!("{id}-3"))
-        );
+        assert_eq!((a.as_str(), b.as_str(), c.as_str()), (id, &*format!("{id}-2"), &*format!("{id}-3")));
         assert!(da.is_dir() && db.is_dir() && da != db);
         // The series ID read back from the folder is the folder's name.
         assert_eq!(series_id_of_folder(&db), b);
@@ -3506,14 +2939,8 @@ mod tests {
         }
         let (docs, notes) = folder_docs(&dir);
         let names: Vec<&str> = docs.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(
-            names,
-            ["prewarm.json", "run_02.json", "run_10.json", "run_100.json"]
-        );
-        assert_eq!(
-            notes,
-            ["run_03.json in the series folder is not readable JSON: left out"]
-        );
+        assert_eq!(names, ["prewarm.json", "run_02.json", "run_10.json", "run_100.json"]);
+        assert_eq!(notes, ["run_03.json in the series folder is not readable JSON: left out"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3527,46 +2954,19 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         for index in [1u32, 2] {
             let mut c = Config::default();
-            (
-                c.series_dir,
-                c.warmup_runs,
-                c.measured_runs,
-                c.first_run_index,
-                c.series_runs,
-            ) = (Some(folder.clone()), Some(0), 1, index, Some(3));
+            (c.series_dir, c.warmup_runs, c.measured_runs, c.first_run_index, c.series_runs) =
+                (Some(folder.clone()), Some(0), 1, index, Some(3));
             let ctx = context(&root, c);
             let id = series_id_of_folder(&folder);
             let r = skipped_result(RunKind::Measured(index), reasons::WORLD_NOT_LIVE);
-            let (file, doc) = ctx
-                .write_run(&folder, &r, Extras::default(), &id, "2026-12-13T10:15:00Z")
-                .unwrap();
-            assert_eq!(
-                doc["run"]["of"],
-                Value::from(3),
-                "run.of is the whole series'"
-            );
-            assert_eq!(
-                doc["run"]["series_id"],
-                Value::from("20261213-101500Z_city_60s_legend")
-            );
-            assert!(write_series_files(
-                &ctx,
-                &folder,
-                None,
-                &id,
-                vec![(file, doc)],
-                false
-            ));
-            let sum: Value = serde_json::from_str(
-                &std::fs::read_to_string(folder.join("series_summary.json")).unwrap(),
-            )
-            .unwrap();
+            let (file, doc) = ctx.write_run(&folder, &r, Extras::default(), &id, "2026-12-13T10:15:00Z").unwrap();
+            assert_eq!(doc["run"]["of"], Value::from(3), "run.of is the whole series'");
+            assert_eq!(doc["run"]["series_id"], Value::from("20261213-101500Z_city_60s_legend"));
+            assert!(write_series_files(&ctx, &folder, None, &id, vec![(file, doc)], false));
+            let sum: Value =
+                serde_json::from_str(&std::fs::read_to_string(folder.join("series_summary.json")).unwrap()).unwrap();
             assert_eq!(sum["runs_planned"], Value::from(3));
-            assert_eq!(
-                sum["runs_completed"],
-                Value::from(index),
-                "every run of the folder"
-            );
+            assert_eq!(sum["runs_completed"], Value::from(index), "every run of the folder");
             assert!(folder.join("report.html").is_file());
         }
         let _ = std::fs::remove_dir_all(root);
@@ -3575,15 +2975,9 @@ mod tests {
     #[test]
     fn the_measurement_start_is_dated_from_a_qpc_and_clock_pair() {
         // Started 60 s (QPC at 1 kHz) before the pair 2026-12-13T09:41:00.250Z.
-        assert_eq!(
-            utc_of_qpc(1_000, 61_000, 1_000, 1_797_154_860_250).as_deref(),
-            Some("2026-12-13T09:40:00.250Z")
-        );
+        assert_eq!(utc_of_qpc(1_000, 61_000, 1_000, 1_797_154_860_250).as_deref(), Some("2026-12-13T09:40:00.250Z"));
         // 10 MHz QPC, 1.5 ms ago: whole milliseconds, the difference rounded down.
-        assert_eq!(
-            utc_of_qpc(0, 15_000, 10_000_000, 1_797_154_860_250).as_deref(),
-            Some("2026-12-13T09:41:00.249Z")
-        );
+        assert_eq!(utc_of_qpc(0, 15_000, 10_000_000, 1_797_154_860_250).as_deref(), Some("2026-12-13T09:41:00.249Z"));
         assert_eq!(utc_of_qpc(5, 4, 1_000, 1_000), None, "start after now");
         assert_eq!(utc_of_qpc(0, 4, 0, 1_000), None, "no frequency");
         assert_eq!(utc_of_qpc(0, 10_000, 1_000, 5), None, "before the epoch");
@@ -3593,14 +2987,8 @@ mod tests {
     #[test]
     fn the_outcome_counts_measured_runs_and_a_lone_prewarm_run() {
         assert!(decides_outcome(RunKind::Measured(1), true));
-        assert!(
-            !decides_outcome(RunKind::Prewarm, true),
-            "a prewarm run before measured runs"
-        );
-        assert!(
-            decides_outcome(RunKind::Prewarm, false),
-            "the prewarm-only process of the runner"
-        );
+        assert!(!decides_outcome(RunKind::Prewarm, true), "a prewarm run before measured runs");
+        assert!(decides_outcome(RunKind::Prewarm, false), "the prewarm-only process of the runner");
     }
 
     #[cfg(feature = "interactive")]
@@ -3608,7 +2996,9 @@ mod tests {
     fn the_overlay_sums_up_the_series_at_its_end() {
         use super::ui::Tally;
         use crate::overlay::Tone;
-        let doc = |prewarm: bool, valid: bool, avg: f64, low: f64| serde_json::json!({ "is_warmup_run": prewarm, "valid": valid, "avg_fps": avg, "low_1pct_avg_fps": low });
+        let doc = |prewarm: bool, valid: bool, avg: f64, low: f64| {
+            serde_json::json!({ "is_warmup_run": prewarm, "valid": valid, "avg_fps": avg, "low_1pct_avg_fps": low })
+        };
         let docs = vec![
             ("prewarm.json".to_owned(), doc(true, true, 99.0, 99.0)),
             ("run_01.json".to_owned(), doc(false, true, 30.0, 20.0)),
@@ -3616,77 +3006,34 @@ mod tests {
             ("run_03.json".to_owned(), doc(false, false, 50.0, 40.0)),
         ];
         let t = Tally::of(&docs);
-        assert_eq!(
-            (t.measured, t.valid),
-            (3, 2),
-            "the prewarm run is not counted"
-        );
-        assert_eq!(
-            (t.avg_fps, t.low_1pct_fps),
-            (Some(31.0), Some(21.0)),
-            "means over the valid measured runs"
-        );
+        assert_eq!((t.measured, t.valid), (3, 2), "the prewarm run is not counted");
+        assert_eq!((t.avg_fps, t.low_1pct_fps), (Some(31.0), Some(21.0)), "means over the valid measured runs");
         let folder = "BenchFlight\\results\\x";
         let o = t.outcome(true, false, true, folder);
-        assert_eq!(
-            (o.tone, o.headline.as_str()),
-            (Tone::Good, "Done! Avg 31.0 FPS · 1% Low 21.0")
-        );
-        assert_eq!(
-            o.detail,
-            "2 valid run(s) · saved to BenchFlight\\results\\x"
-        );
+        assert_eq!((o.tone, o.headline.as_str()), (Tone::Good, "Done! Avg 31.0 FPS · 1% Low 21.0"));
+        assert_eq!(o.detail, "2 valid run(s) · saved to BenchFlight\\results\\x");
         let o = t.outcome(false, false, true, folder);
-        assert_eq!(
-            (o.tone, o.headline.as_str()),
-            (Tone::Bad, "Finished: 2 of 3 measured runs valid")
-        );
+        assert_eq!((o.tone, o.headline.as_str()), (Tone::Bad, "Finished: 2 of 3 measured runs valid"));
         let o = t.outcome(false, true, true, folder);
-        assert_eq!(
-            (o.tone, o.headline.as_str()),
-            (Tone::Warn, "Series cancelled")
-        );
+        assert_eq!((o.tone, o.headline.as_str()), (Tone::Warn, "Series cancelled"));
         let o = t.outcome(false, false, false, folder);
-        assert_eq!(
-            (o.tone, o.headline.as_str()),
-            (Tone::Bad, "A file of the series was not written")
-        );
+        assert_eq!((o.tone, o.headline.as_str()), (Tone::Bad, "A file of the series was not written"));
         // A process that flies only the prewarm run (the runner's fresh-process mode).
         let only = Tally::of(&docs[..1]);
-        assert_eq!(
-            only.outcome(true, false, true, folder).headline,
-            "Done! Prewarm run written"
-        );
+        assert_eq!(only.outcome(true, false, true, folder).headline, "Done! Prewarm run written");
     }
 
     #[test]
     fn a_series_file_that_cannot_be_written_fails_the_series() {
         let root = temp_dir("unwritable");
         let ctx = context(&root, Config::default());
-        let docs = vec![(
-            "run_01.json".to_owned(),
-            serde_json::json!({ "run": { "index": 1 } }),
-        )];
+        let docs = vec![("run_01.json".to_owned(), serde_json::json!({ "run": { "index": 1 } }))];
         // The folder vanished (a removed drive, a cleaned-up temp folder):
         // neither the summary nor report.html can be written, and the
         // series (so the exit code) does not pass.
-        assert!(!write_series_files(
-            &ctx,
-            &root.join("gone"),
-            None,
-            "s1",
-            docs.clone(),
-            false
-        ));
+        assert!(!write_series_files(&ctx, &root.join("gone"), None, "s1", docs.clone(), false));
         // Nothing to summarize is not a failure.
-        assert!(write_series_files(
-            &ctx,
-            &root.join("gone"),
-            None,
-            "s1",
-            Vec::new(),
-            false
-        ));
+        assert!(write_series_files(&ctx, &root.join("gone"), None, "s1", Vec::new(), false));
         // A run document whose files are not in the folder: the summary is
         // written, report.html (which reads every run back) is not, and
         // that alone fails the series. (A complete series folder passes:
@@ -3751,23 +3098,21 @@ mod tests {
             assert!(result.weather_applied, "{route_file}: weather must apply");
             let extras = Extras {
                 first_flight_in_process: true,
-                qpc_window: result.measure_start_qpc.zip(result.measure_end_qpc).map(
-                    |(start_ticks, end_ticks)| QpcWindow {
+                qpc_window: result
+                    .measure_start_qpc
+                    .zip(result.measure_end_qpc)
+                    .map(|(start_ticks, end_ticks)| QpcWindow {
                         qpc_hz: FREQ,
                         start_ticks,
                         end_ticks,
-                    },
-                ),
+                    }),
                 ..Extras::default()
             };
             let (file, doc) = ctx
                 .write_run(&dir, &result, extras, "20261215-120000Z_f2", &now_utc())
                 .unwrap();
             assert_eq!(doc["route"]["mode"], Value::String(expected_mode.into()));
-            assert_eq!(
-                doc["route"]["weather"],
-                Value::String(expected_weather.into())
-            );
+            assert_eq!(doc["route"]["weather"], Value::String(expected_weather.into()));
             validate_run(&doc).unwrap();
             let json = std::fs::read_to_string(dir.join(&file)).unwrap();
             let csv = std::fs::read(dir.join("run_01.csv")).unwrap();
@@ -3804,13 +3149,7 @@ mod tests {
         let result = sim.engine.take_result().unwrap();
         assert!(result.valid());
         let (file, doc) = ctx
-            .write_run(
-                &dir,
-                &result,
-                Extras::default(),
-                "20261215-130000Z_b09",
-                &now_utc(),
-            )
+            .write_run(&dir, &result, Extras::default(), "20261215-130000Z_b09", &now_utc())
             .unwrap();
 
         // Tamper with the CSV on disk so self-verification must reject the run.
@@ -3819,14 +3158,7 @@ mod tests {
         csv.push_str("# tampered\n");
         std::fs::write(&csv_path, csv).unwrap();
 
-        let ok = write_series_files(
-            &ctx,
-            &dir,
-            None,
-            "20261215-130000Z_b09",
-            vec![(file, doc)],
-            false,
-        );
+        let ok = write_series_files(&ctx, &dir, None, "20261215-130000Z_b09", vec![(file, doc)], false);
         assert!(
             !ok,
             "a run rejected by the verifier must fail write_series_files (blocking EXIT_OK)"
@@ -3861,11 +3193,7 @@ mod tests {
         let result = sim.engine.take_result().unwrap();
         let start_ticks = result.measure_start_qpc.unwrap();
         let end_ticks = result.measure_end_qpc.unwrap();
-        let win = QpcWindow {
-            qpc_hz: FREQ,
-            start_ticks,
-            end_ticks,
-        };
+        let win = QpcWindow { qpc_hz: FREQ, start_ticks, end_ticks };
         let start_ns = win.start_ns().unwrap();
         let mid_ns = start_ns + 500_000_000;
         std::fs::write(
@@ -3873,30 +3201,17 @@ mod tests {
             format!("{{\"qpc_ns\":{mid_ns},\"metric\":\"shader_stalls\",\"value\":3.0}}\n"),
         )
         .unwrap();
-        let extras = Extras {
-            qpc_window: Some(win),
-            ..Extras::default()
-        };
+        let extras = Extras { qpc_window: Some(win), ..Extras::default() };
         let (file, doc) = ctx
             .write_run(&dir, &result, extras, "20261215-131000Z_e4", &now_utc())
             .unwrap();
 
         // Series has NO `<dir>/metrics`; report.html must ingest from launcher-owned `ext_metrics`.
         assert!(!dir.join("metrics").exists());
-        let ok = write_series_files(
-            &ctx,
-            &dir,
-            Some(&ext_metrics),
-            "20261215-131000Z_e4",
-            vec![(file, doc)],
-            false,
-        );
+        let ok = write_series_files(&ctx, &dir, Some(&ext_metrics), "20261215-131000Z_e4", vec![(file, doc)], false);
         assert!(ok);
         let html = std::fs::read_to_string(dir.join("report.html")).unwrap();
-        assert!(
-            html.contains("shader_stalls"),
-            "launcher-owned BENCHMARK_METRICS_DIR must reach report.html"
-        );
+        assert!(html.contains("shader_stalls"), "launcher-owned BENCHMARK_METRICS_DIR must reach report.html");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&ext_metrics);
     }
@@ -3920,10 +3235,7 @@ mod tests {
         assert_eq!(p.snapshot_times_s, vec![0.0]);
         #[cfg(not(feature = "interactive"))]
         {
-            assert!(
-                p.snapshot_times_s.is_empty(),
-                "headless plan must not schedule snapshot poses"
-            );
+            assert!(p.snapshot_times_s.is_empty(), "headless plan must not schedule snapshot poses");
             p.snapshot_times_s = vec![0.0];
         }
         sim.engine.start(p).unwrap();
@@ -3956,9 +3268,7 @@ mod tests {
         assert!(result.valid());
         assert_eq!(captured.len(), 1);
         let extras = Extras {
-            upscalers: Some(crate::upscaler::detect_with_probe(|d| {
-                d == "nvngx_dlss.dll"
-            })),
+            upscalers: Some(crate::upscaler::detect_with_probe(|d| d == "nvngx_dlss.dll")),
             snapshots: Some(SnapshotsRecord {
                 enabled: true,
                 status: "ok".into(),
@@ -3970,31 +3280,14 @@ mod tests {
             .write_run(&dir, &result, extras, "20261215-140000Z_f4", &now_utc())
             .unwrap();
         assert_eq!(doc["upscalers"]["detected"], serde_json::json!(["DLSS"]));
-        assert_eq!(
-            doc["snapshots"]["items"][0]["file"],
-            serde_json::json!("run_01_snap_01.png")
-        );
+        assert_eq!(doc["snapshots"]["items"][0]["file"], serde_json::json!("run_01_snap_01.png"));
         validate_run(&doc).unwrap();
-        assert!(write_series_files(
-            &ctx,
-            &dir,
-            None,
-            "20261215-140000Z_f4",
-            vec![(file.clone(), doc.clone())],
-            false
-        ));
+        assert!(write_series_files(&ctx, &dir, None, "20261215-140000Z_f4", vec![(file.clone(), doc.clone())], false));
 
         // Tamper with the PNG bytes on disk -> verifier must reject the series.
         std::fs::write(dir.join("run_01_snap_01.png"), b"corrupted").unwrap();
         assert!(
-            !write_series_files(
-                &ctx,
-                &dir,
-                None,
-                "20261215-140000Z_f4",
-                vec![(file, doc)],
-                false
-            ),
+            !write_series_files(&ctx, &dir, None, "20261215-140000Z_f4", vec![(file, doc)], false),
             "tampered snapshot PNG must fail verification"
         );
         let _ = std::fs::remove_dir_all(&dir);

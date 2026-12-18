@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::{BOOL, CloseHandle, HINSTANCE, TRUE};
 use windows_sys::Win32::System::LibraryLoader::{
-    DisableThreadLibraryCalls, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-    GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW,
+    DisableThreadLibraryCalls, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN,
+    GetModuleHandleExW,
 };
 use windows_sys::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
 use windows_sys::Win32::System::Threading::CreateThread;
@@ -32,7 +32,6 @@ pub mod hook;
 pub mod image;
 #[cfg(feature = "interactive")]
 pub mod overlay;
-pub mod patched;
 pub mod player;
 pub mod presents;
 mod privacy;
@@ -166,11 +165,7 @@ fn spawn_worker_thread() -> bool {
 
 /// Starts the worker thread once per process, only if the module is pinned
 /// (an unpinned unload would strand the worker thread in freed code).
-fn start_worker_if_pinned(
-    pinned: &AtomicBool,
-    started: &AtomicBool,
-    spawn: impl FnOnce() -> bool,
-) -> bool {
+fn start_worker_if_pinned(pinned: &AtomicBool, started: &AtomicBool, spawn: impl FnOnce() -> bool) -> bool {
     if !pinned.load(Ordering::SeqCst) {
         return false;
     }
@@ -202,11 +197,7 @@ fn pin_module() -> bool {
 /// # Safety
 /// Called by the Windows loader only.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn DllMain(
-    module: HINSTANCE,
-    reason: u32,
-    _reserved: *mut c_void,
-) -> BOOL {
+pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _reserved: *mut c_void) -> BOOL {
     match reason {
         DLL_PROCESS_ATTACH => {
             // SAFETY: our own module handle.
@@ -281,9 +272,7 @@ unsafe fn dispatch_title_mapped(
     let Some(base) = validate_title_info(&info) else {
         warn!(
             "boot (port_callback): invalid base {:p} or image size {:#x} (need {:#x})",
-            info.image_base,
-            info.image_size,
-            title::PE_SIZE_OF_IMAGE
+            info.image_base, info.image_size, title::PE_SIZE_OF_IMAGE
         );
         return 1;
     };
@@ -318,9 +307,7 @@ unsafe fn on_title_mapped(title: *const TitleInfo) -> i32 {
                         boot::PrepareOutcome::Ready(_) => {
                             // The worker logs the cached patch summary from prep.notes.
                             if !boot::unattended(config) {
-                                info!(
-                                    "boot (port_callback): direct boot disabled by session settings"
-                                );
+                                info!("boot (port_callback): direct boot disabled by session settings");
                             }
                             boot::CallbackStatus::Ready
                         }
@@ -338,10 +325,7 @@ unsafe fn on_title_mapped(title: *const TitleInfo) -> i32 {
         }
     }))
     .unwrap_or_else(|_| {
-        log::push_nonblocking(
-            "ERROR",
-            "boot (port_callback): panic during mapped callback",
-        );
+        log::push_nonblocking("ERROR", "boot (port_callback): panic during mapped callback");
         2
     });
     CALLBACK_FINISHED.store(true, Ordering::Release);
@@ -437,9 +421,7 @@ mod tests {
     #[test]
     fn the_header_matches_the_dll() {
         let header = include_str!("../../../sdk/virage.h");
-        assert!(header.contains(&format!(
-            "#define VIRAGE_PORT_HEADER_VERSION {PORT_HEADER_VERSION}u"
-        )));
+        assert!(header.contains(&format!("#define VIRAGE_PORT_HEADER_VERSION {PORT_HEADER_VERSION}u")));
         for export in ["virage_on_title_mapped", "virage_expect_title_mapped"] {
             assert!(header.contains(export), "{export}");
         }
@@ -506,28 +488,16 @@ mod tests {
         };
         assert_eq!(validate_title_info(&good), Some(title::PREFERRED_BASE));
 
-        let small_struct = TitleInfo {
-            struct_size: 16,
-            ..good
-        };
+        let small_struct = TitleInfo { struct_size: 16, ..good };
         assert_eq!(validate_title_info(&small_struct), None);
 
-        let null_base = TitleInfo {
-            image_base: std::ptr::null_mut(),
-            ..good
-        };
+        let null_base = TitleInfo { image_base: std::ptr::null_mut(), ..good };
         assert_eq!(validate_title_info(&null_base), None);
 
-        let tiny_image = TitleInfo {
-            image_size: u64::from(title::PE_SIZE_OF_IMAGE) - 1,
-            ..good
-        };
+        let tiny_image = TitleInfo { image_size: u64::from(title::PE_SIZE_OF_IMAGE) - 1, ..good };
         assert_eq!(validate_title_info(&tiny_image), None);
 
-        let overflow_base = TitleInfo {
-            image_base: (usize::MAX - 0x1000) as *mut c_void,
-            ..good
-        };
+        let overflow_base = TitleInfo { image_base: (usize::MAX - 0x1000) as *mut c_void, ..good };
         assert_eq!(validate_title_info(&overflow_base), None);
     }
 
