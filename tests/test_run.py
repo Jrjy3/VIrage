@@ -308,6 +308,9 @@ def test_port_that_never_loads_the_hook(launch, monkeypatch):
     speed_up_timeouts(monkeypatch, 100)
     code, report = launch("no_hook")
     assert (code, report["failure"]["code"]) == (20, "hook_not_loaded"), report["reason"]
+    # No pass had started: no failure.pass, and no pass is marked failed.
+    assert "pass" not in report["failure"]
+    assert {entry["status"] for entry in report["passes"]} == {"not_run"}
 
 
 def test_unknown_track_is_a_usage_error():

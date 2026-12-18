@@ -1,127 +1,155 @@
 <h1 align="center">VIrage v1.0 (dev-v1) — VIrage × BenchFlight</h1>
 <p align="center"><img src="assets/brand/virage-wordmark.png" alt="VIrage" width="520"></p>
-<p align="center"><strong>Unified, reproducible in-game benchmark merging <a href="docs/VIRAGE.md">VIrage</a> and <a href="#benchflight">BenchFlight</a>.</strong></p>
+<p align="center">
+  <img src="assets/bench/fast-road.gif" alt="The camera flies a coastal road at 180 km/h" width="49%">
+  <img src="assets/bench/jason-house.gif" alt="The camera walks through Jason's house" width="49%">
+</p>
+<p align="center"><sub>Two zones of the <a href="tracks/virage-reference.toml">reference track</a>: a coastal road at 180 km/h and a walk through Jason's house, both replayed the same way on every run.</sub></p>
+<p align="center"><strong>One fair, reproducible in-game benchmark across every compatibility layer — no terminal, no Python, and no save files needed.</strong></p>
 
-> **Branch status (`dev-v1`):** This branch consolidates the Git histories and codebases of **VIrage** (`v0.7.0`, Python orchestrator, direct boot, multi-zone 6-DOF tracks, CI/CD) and **BenchFlight** (pure-Rust per-frame engine, W^X/SEH hooks, ETW frame-generation check, 117-field RAGE-9 settings reader, native privacy-preserving PDH monitor, offline verifier, Win32 overlay, and `report.html`).
->
-> - **VIrage CLI & Track Documentation:** [docs/VIRAGE.md](docs/VIRAGE.md) · [docs/usage.md](docs/usage.md) · [docs/scenarios.md](docs/scenarios.md) · [docs/collectors.md](docs/collectors.md)
-> - **v1.0 Architecture & Integration Plan:** [docs/V1_ARCHITECTURE_AND_TODO.md](docs/V1_ARCHITECTURE_AND_TODO.md) · [GitHub Discussion #33](https://github.com/VIrage-bench/VIrage/discussions/33)
-> - **Credits & License:** [CREDITS.md](CREDITS.md) · [LICENSE](LICENSE) (GPL-3.0-or-later)
+> **Branch note (`dev-v1`):** This is the unified **VIrage v1.0** branch consolidating [VIrage](docs/VIRAGE.md) and BenchFlight. Binary and config names (`BenchFlight.asi`, `BenchFlightRunner.exe`, `BENCHFLIGHT_*`) stay as shown here until the late-stage v1.0 rename ([#49](https://github.com/VIrage-bench/VIrage/issues/49)).
 
 ---
-# BenchFlight
 
-A deterministic city-flight benchmark for title build 1.0.2.1
-(`game_scarlett_master.exe`), as one mod file that works the same on every
-Xbox-Series-to-PC compatibility layer (Legend, LarpCity and others).
+## Quick Start for Players (Install & Run — No Terminal Needed)
 
-`BenchFlight.asi` does three things:
+You do **not** need Cargo, Rust, Python, Git, or PowerShell. Everything works through a normal Windows app.
 
-1. It flies the camera along a fixed route through the city for 60 seconds
-   at a constant speed, with the time of day, weather and depth of field
-   pinned.
-2. It carries the player along, so streaming follows the camera.
-3. It records every engine frame.
+### 1. Download
+1. Open the [Releases page](https://github.com/VIrage-bench/VIrage/releases) *(or download the latest `package` artifact from GitHub Actions while `dev-v1` is in pre-release)*.
+2. Download the bundle that includes **`BenchFlightRunner.exe` and `mods\BenchFlight.asi`** so one-click install works in Step 4:
+   - **`virage-v<version>-headless-win-x64.zip`** — ready-to-use automated bundle (`BenchFlightRunner.exe`, `mods\BenchFlight.asi`, `mods\BenchFlight.ini`, and `mods\routes\`; starts automatically and exits after the run, without F6 or the live overlay).
+   - *(Want the interactive **F6 + live overlay** `BenchFlight.asi` build? Until unified v1.0 release packaging lands in [#45](https://github.com/VIrage-bench/VIrage/issues/45) / [#49](https://github.com/VIrage-bench/VIrage/issues/49), build `dist\BenchFlight-<version>\` with `tools\package.ps1` below. If you instead want the command-line multi-zone track runner `virage.exe`, grab `virage-v<version>-win-x64.zip` — see [docs/usage.md](docs/usage.md).)*
 
-Afterwards it puts the player, the camera and the environment back exactly
-as they were, and writes CSV, JSON and TXT results with public integrity
-hashes. Because every port flies the same route under the same conditions,
-results from different ports and machines can be compared.
+### 2. Unpack (and where to put it)
+1. Right-click the ZIP file → **Extract All…**
+2. Extract it into **any normal folder on your PC** — for example `C:\VIrage`, `D:\VIrage`, or a folder on your Desktop.
+   - **Do NOT extract it into your game folder** (keep your game files untouched).
+   - Keep all extracted files together in that folder (`BenchFlightRunner.exe`, `mods\`, etc.).
 
-> **Status: pre-release.** The mod is covered by offline unit tests and
-> has completed its first live runs in one port (Legend v0.3.0). Other
-> ports have not been tried yet. Please report what you see, including the
-> log file.
+### 3. Open the App
+1. Open the extracted folder and double-click **`BenchFlightRunner.exe`**.
+   - *Windows SmartScreen notice:* Because this is an unsigned open-source tool, Windows may show *"Windows protected your PC"*. Click **More info** → **Run anyway**.
+2. The native Windows Companion App opens with four tabs (**Profiles**, **Benchmark**, **Results**, **About**), Dark mode by default (Light toggle in the header), and **`?`** help icons next to settings and metrics explaining what everything means.
 
-## Install
+### 4. Install the Mod (one click)
+1. In the **Profiles** tab, select:
+   - your port's **`.exe`** (for example `kelvaroq.exe`, `vodka.exe`, `victory.exe`, or `Legend.exe`), and
+   - your port's **`mods\`** folder.
+2. Click **`Install / Update Mod + Routes + INI`**.
 
-1. Build the files (see [Building](#building)), or take them from a
-   release.
-2. Copy the contents of the release's `mods` folder into the port's `mods`
-   folder:
-   - `BenchFlight.asi`
-   - `BenchFlight.ini`
-   - the `routes\` folder
-3. Start the game and load into the world.
+*Safe by design:* the app refuses to write into your game folder, backs up any existing `BenchFlight.ini`, and preserves custom/edited routes and hand-edited `BenchFlight.ini` files when you uninstall later.
 
-BenchFlight writes only into its own folder next to the `.asi` (and, when
-a runner flies a series in several processes, into the series folder the
-runner names with `BENCHFLIGHT_SERIES_DIR`). It changes no game file, no
-port file and no settings file, and it does not use the network.
+### 5. Start a Benchmark
+Pick whichever way you prefer — don't touch mouse or keyboard while the flight is running:
 
-To remove it, delete `BenchFlight.asi`, `BenchFlight.ini`, `routes\` and
-`BenchFlight\` from the `mods` folder.
+- **Option A — Launch straight from the app (easiest):**
+  1. Open the **Benchmark** tab, choose a route (default: 60-second city flight) and preset, and click **`Start Benchmark Series`** — or queue several runs in the **Benchmark Queue** panel using **`Add to Queue`** and **`Run Queue`**.
+  2. *(Optional: the app waits until your PC is idle so background programs don't ruin your FPS.)*
+- **Option B — Start inside the game with F6** *(interactive `BenchFlight.asi` build)*:
+  1. Start your port normally and load into the game world (standing on foot, not in a car, no menu open).
+  2. Press **F6** (change the key anytime in the app or `BenchFlight.ini`).
+  3. Wait ~10 s for warm-up, then let the 60 s flight finish (short beeps mark start and end).
+  4. Press **F6** again anytime to cancel — your character, camera, time of day, and weather are put back automatically.
 
-## Run a benchmark
+### 6. View Your Results (or Uninstall)
+- **Results:** Open the **Results** tab, select one or more run folders, and click **`Build & Open report.html (N)`** (or double-click `mods\BenchFlight\results\<date>_<route>\report.html`) to view FPS graphs, 1% and 0.1% lows, your Settings Seal, A/B comparisons, and the side-by-side Excel/CSV comparison table.
+- **Uninstall cleanly:** Open the **Profiles** tab in **`BenchFlightRunner.exe`** and click **`Uninstall Mod`** — it removes only the benchmark files, restores your original `BenchFlight.ini` backup (or preserves an edited `BenchFlight.ini` if no backup exists), and leaves your custom/edited routes untouched.
 
-1. Stand on foot somewhere in the world. Do not sit in a vehicle or have a
-   menu open.
-2. Press **F6**. To change the key, set `hotkey` in `BenchFlight.ini` (pick a key the port does not use: Legend binds F5 and F7 to F10).
-3. Do not touch anything until the series is done. A short beep marks the
-   start and the end.
-   - **Warm-up (about 10 s, not measured):** the camera cuts to the start of
-     the route and waits until the world has settled (at most the route's
-     warm-up time plus 60 s, see `world_not_settled` below).
-   - **Measured flight (60 s).**
-   - **Restore:** the player returns to where they stood.
-4. To cancel, press F6 again. The player is restored either way.
+<details>
+<summary><strong>Manual install / uninstall (without opening the Companion App)</strong></summary>
 
-### The overlay
+1. Open the extracted ZIP's `mods\` folder and copy `BenchFlight.asi`, `BenchFlight.ini`, and the `routes\` folder into your port's `mods\` folder.
+2. Start the game, load into the world on foot, and press **F6**.
+3. Results are saved in `mods\BenchFlight\results\<timestamp>_<route>\` — double-click `report.html` inside that folder.
+4. To uninstall manually, delete `BenchFlight.asi`, `BenchFlight.ini`, `routes\`, and `BenchFlight\` from your port's `mods\` folder.
 
-A small panel at the top right of the game window says what BenchFlight is
-doing: ready, warm-up, which run is recording and how far it is, what comes
-next, the time the series still needs, warnings (background load, settings
-that differ from the preset, a first flight with cold caches), the cancel
-key and, at the end, the result and where it was saved. When F6 is refused
-(menu, pause, loading, or BenchFlight is off for this session), the panel
-says why.
+</details>
 
-The panel is a window of its own above the game, not drawn into the game's
-frames: it takes no click and never the focus, and it is only on screen
-while the game window is in front. `overlay` in `BenchFlight.ini` (or
-`BENCHFLIGHT_OVERLAY`) chooses:
+---
 
-| Value | The panel |
-|---|---|
-| `on` (default) | always shown, also while a run measures |
-| `between_runs` | hidden while a run measures and in the last 2 s of the warm-up before it |
-| `off` | never shown |
+## Which ports work
 
-A window above the game can change how Windows composes the screen (for
-example, the game may leave independent flip). For results you publish,
-`between_runs` keeps the panel away from every measured frame. Every run
-records the mode in effect and whether the panel was on screen while it
-measured (`overlay` in `run_NN.json`, `Overlay:` in `run_NN.txt`).
+VIrage works on Windows 10/11 x64 with title build **1.0.2.1** (`game_scarlett_master.exe`) across compatibility layers — without modifying game files:
 
-After a fresh start of the game, finish the story introduction before the
-first benchmark. While it runs, the game renders a much lighter scene, so a
-run is not comparable with runs without it, and it can take the player over
-during a player flight. BenchFlight names it in the notes of every run that
-starts during it.
+| Port | Status on `dev-v1` | Direct boot (no save needed) |
+|---|---|---|
+| **Kelvaroq** | Actively live-validated | Yes (`kelvaroq_on_title_mapped`) |
+| **VODKA** | Actively live-validated | Yes (automatic one-shot entry gate, no save files written) |
+| **Victory** | Supported (no longer actively tested) | Yes (`victory_on_title_mapped`) |
+| **Legend** | Interactive F6 (no longer actively tested) | Save-based interactive mode |
+| **Other 1.0.2.1 ports** | Supported via `mods\` or `*_LOAD_DLLS` | Automatic entry gate or save-based fallback |
 
-With `measured_runs = 2` or more, one prewarm run flies first so that
-shaders and assets are cached. It is saved as `prewarm.*` and is never
-part of the averages.
+> **Tip for first-time interactive runs (F6):** If you launch into a brand-new save interactively (without unattended Direct Boot), finish the opening story intro before benchmarking — the intro renders a much lighter scene and can interrupt the flight. Every run records whether the intro was active so results can't be mixed up accidentally.
 
-Results are written to `mods\BenchFlight\results\<YYYYMMDD-hhmmssZ>_<route>[_<label>]\`:
+---
+
+## What you see in your results
+
+### Included routes
+- **`city_60s.flight`** (default): 60-second city flight carrying the player along for realistic world streaming.
+- **`city_30s_smoke.flight`**: quick 30-second check.
+- **`city_60s_camera.flight`** / **`city_60s_reverse.flight`** / **`city_brickell_50kmh_60s.flight`**: camera-only, reverse, and street-speed city routes.
+- **`night_fog_60s.flight`** / **`static_gpu_30s.flight`**: night/fog lighting load and fixed-camera GPU stress test.
+- Multi-zone **VIrage TOML tracks** (`tracks/`): see [docs/scenarios.md](docs/scenarios.md).
+
+### Live status overlay
+A small, click-through panel at the top right of the game window shows progress, warm-up, warnings, and where results were saved. It is a separate Win32 window (never drawn into the game's frames or hooked into D3D12/DXGI).
+
+Set **`overlay`** in the Companion App (or `BenchFlight.ini` / `BENCHFLIGHT_OVERLAY`):
+- `on` (default): shown whenever the game window is in front.
+- `between_runs`: hidden during measurement and 2 s before it (**recommended for published results**, since any overlay window can change Windows DWM composition).
+- `off`: never shown.
+
+### Standard presets and the Settings Seal
+VIrage reads the game's real in-memory settings at the start and end of every run (never changes or saves them) and stamps every result with a short **`cfg#`** fingerprint and seal:
+
+| Preset | Output | Base profile | Requirements |
+|---|---|---|---|
+| `custom` (default) | any | any | `CUSTOM / UNRANKED` |
+| `1080p-standard` | 1920×1080 | Series S | Motion Blur off, Frame Generation off, valid prewarm run, no mid-run changes |
+| `1440p-high` | 2560×1440 | Series X | Motion Blur off, Frame Generation off, valid prewarm run, no mid-run changes |
+
+When comparing two runs in `report.html` or the Companion App, identical settings show **`FAIR MATCH (Identical Settings)`**, while any difference lists **`SETTINGS MISMATCH`** with the exact changed options.
+
+### Frame Generation & Upscalers
+- **Native FPS vs. Frame Generation:** `native_engine_fps` counts only the game's real engine frames. Frame Generation (`FG:Off`, `FG:x2`, `FG:x3`) is detected passively via Windows DXGI ETW without hooking graphics APIs.
+  - *If you see `FG:?` (`unavailable`):* add your Windows user to the **"Performance Log Users"** group (then sign out and back in) so Windows allows reading DXGI ETW events without running as administrator.
+- **Upscaler modules:** Automatically detects loaded DLSS / DLSS-G / DLSS-RR / FSR / XeSS DLLs from a fixed whitelist (without scanning unrelated processes).
+
+### Privacy
+Results never contain your Windows username, names of other running apps, window titles, or personal file paths. Background load is recorded as **numbers only**, and the verifier fails any document that still contains an absolute path.
+
+---
+
+## Technical Reference, CLI & Developers
+
+Everything below is for power users, automated benchmark labs, port developers, and contributors building from source.
+
+### Output files & what is measured
+
+Results are written to `mods\BenchFlight\results\<YYYYMMDD-hhmmssZ>_<route>[_<label>]\` (or the folder passed in `BENCHFLIGHT_SERIES_DIR`). With `measured_runs >= 2`, one prewarm run (`prewarm.*`) runs first to warm caches and is excluded from averages. The session log is `mods\BenchFlight\BenchFlight.log` (rotated to `.log.1` above 4 MiB).
 
 | File | Content |
 |---|---|
-| `run_01.csv` | one row per measured frame: `frame_idx, elapsed_ms, dt_ms, inst_fps, pos_x, pos_y, pos_z, sys_pause, live`, after a few `# key: value` header lines |
-| `run_01.json` | everything: frame statistics, memory telemetry, frame-generation check, background load, game settings and seal, system and driver, route, validity, integrity hashes (schema: `docs/schema/run.v1.schema.json`) |
-| `run_01.txt` | a short summary for copy and paste |
-| `series_summary.json/.txt` | mean, median, min/max and run-to-run spread of the measured runs. A comparability line covers the valid runs: the same frame-generation state, background load clean, and the same game settings in every run. Each run's seal is listed. |
-| `report.html` | one offline page: frame-time graph, percentile curve, memory, run table with the seal and the verifier's verdict per run (every run is read back from disk and checked first), game settings of each side compared with side A, and the comparison graphic to download as PNG or SVG (see [Checking and comparing results](#checking-and-comparing-results)) |
-| the route file | a copy of the route that was flown |
+| `run_01.csv` | One row per measured frame (`frame_idx, elapsed_ms, dt_ms, inst_fps, pos_x, pos_y, pos_z, sys_pause, live`) after `# key: value` headers |
+| `run_01.json` | Full machine-readable run document: frame stats, memory telemetry, external `collectors` summaries, upscalers, frame generation, background load, 117-field game settings & seal, optional verification snapshots, system/driver info, route, validity, and SHA-256 integrity hashes ([schema](docs/schema/run.v1.schema.json)) |
+| `run_01.txt` | Compact plain-text summary for copy-and-paste |
+| `series_summary.json/.txt` | Mean, median, min/max, run-to-run spread, and comparability checks across all measured runs |
+| `report.html` | Self-contained offline HTML report with frame-time graphs, percentile curves, settings diff, verifier badge, and downloadable PNG/SVG comparison card |
+| `<route>.flight` | Exact copy of the route flown |
 
-The log is `mods\BenchFlight\BenchFlight.log`. When it is larger than
-4 MiB at the start of a session, it is moved to `BenchFlight.log.1`
-(replacing the older one).
+**Measured signals:**
+- **Frame times:** average FPS, P50/P95/P99/P99.9 ms, percentile lows (`p99_fps`) and worst-frame averages (`low_1pct_avg_fps`) at 1% and 0.1%, adaptive stutter (time in frames > 2× local median), hitches > 50/100/250 ms, three worst spikes with timestamp and coordinates, and `suspected_cold_cache` flag.
+- **Memory (every 0.5 s):** process VRAM, VRAM budget, shared GPU memory, working set, and commit size.
+- **Background load (numbers only):** CPU, RAM, VRAM, and per-engine GPU contention of all other processes, process count (`K32EnumProcesses`), and `CLEAN` vs. `ELEVATED_BACKGROUND_LOAD`.
+- **Game settings (117 reflected fields):** graphics, advanced, and video blocks, base profile (`Series S` when `HKLM\...\OEM\ConsoleMode == 0x60`, otherwise `Series X`), applied output/render size, and scaling mode.
+- **Optional verification snapshots (`proof_screenshots = true` / `BENCHFLIGHT_SNAPSHOTS=1`):** captures up to two downscaled 640×360 post-measurement PNGs via `PrintWindow` only when the game window is in the foreground (never records desktop/other windows; unavailable snapshots stay `[INFO]` and never invalidate a run).
+- **System info:** Windows build, CPU, RAM, and every GPU with exact driver version.
 
 ### When a run is INVALID
 
-A run that cannot be compared is marked `INVALID` with its reason. Its
-numbers are still written, so you can see what happened.
+A run that cannot be compared is marked `INVALID` with its exact reason (its numbers are still written for diagnosis). Short streaming stalls below `max_streaming_pause_ms` are normal: the route freezes while streaming, counts them in `streaming_pauses`, and keeps them in the CSV.
 
 | Reason | Meaning |
 |---|---|
@@ -145,358 +173,132 @@ numbers are still written, so you can see what happened.
 | `run_already_active` | a run was still active when this one should have started |
 | `run_replaced` | another run replaced this one while it was flown |
 
-Short streaming stalls are normal. They are counted (`streaming_pauses`),
-the route waits for them, and they stay in the CSV as frames.
+### CLI, Automated Runs & Headless Mode
 
-### Standard profiles and the settings seal
+#### `BenchFlightRunner.exe` CLI commands
+Launching `BenchFlightRunner.exe` with no arguments opens the Companion App GUI. Passing a subcommand runs it headlessly in the terminal (without the game):
 
-BenchFlight reads the game's settings from memory at the start and at the
-end of every measurement. It never changes them, and it never writes the
-game's settings file. Set them yourself in the game's menu. If the game
-asks for a restart, restart it before the benchmark.
-
-`preset` in `BenchFlight.ini` (or `BENCHFLIGHT_PRESET`) names the profile
-the runs are checked against:
-
-| `preset` | Output | Base profile | Also required |
-|---|---|---|---|
-| `custom` (default) | any | any | nothing: every run is `CUSTOM / UNRANKED` |
-| `1080p-standard` | 1920x1080 | Series S | see below |
-| `1440p-high` | 2560x1440 | Series X | see below |
-
-With `1080p-standard` or `1440p-high`, a run also needs all of these:
-
-- motion blur off;
-- frame generation measured off (this needs the ETW rights described under
-  [What is measured](#what-is-measured));
-- a valid prewarm run with the same settings before it (`warmup_runs = 1`,
-  or a series);
-- the settings applied, with no change waiting for a restart;
-- no change during the run;
-- a valid run.
-
-Every run gets a seal in its JSON, CSV header, TXT, the series summary and
-`report.html`:
-
-| Seal | Meaning |
-|---|---|
-| `VALIDATED · 1080P-STANDARD` or `VALIDATED · 1440P-HIGH` | the run meets the profile |
-| `CUSTOM (NON-COMPLIANT: <reasons>)` | it does not, and every reason is named |
-| `CUSTOM / UNRANKED` | `preset = custom` |
-| `NOT RATED (prewarm run)` | the prewarm run itself |
-
-Next to the seal stands the settings label, for example
-`1440p | Render 1706x960 | Base:X | RT:Low | Hair:High | MB:Off | FG:Off | cfg#3f9a1c0e52d4`.
-The `cfg#` code is a short hash of the settings. Two runs with the same
-code have the same settings, except display calibration (HDR brightness,
-black level, gamma) and the choice of adapter and monitor. Runs are
-compared as follows:
-
-- `FAIR MATCH (Identical Settings)`: the same settings, render size and
-  frame-generation state in every run.
-- `SETTINGS MISMATCH`: lists every setting that differs, with its values.
-
-**What a seal pins, and what it does not.** `VALIDATED` pins the output
-size, the base profile, motion blur, frame generation, the prewarm run,
-that the settings were applied and did not change, and the run's validity.
-It does not pin single quality values or the render scale: two
-`VALIDATED · 1440P-HIGH` runs can still differ, for example in ray-tracing
-quality. Compare results only with the same `cfg#` code, or read the
-`SETTINGS MISMATCH` list.
-
-**Only the title's own settings.** The record holds the settings as the
-game itself keeps them in memory. What a port adds on top of the title (an
-upscaler such as DLSS or FSR chosen in the port's launcher, a frame
-limiter, a resolution override) is not part of it and does not change the
-`cfg#` code. Name it in `label`, for example `legend-v0.3.0-dlss`.
-
-**Base profile and ports.** The game loads the Series S base profile only
-when the port reports a Series S: the registry value
-`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\OEM` `ConsoleMode` = `0x60`.
-Every other port runs with the Series X base profile. `1080p-standard` can
-therefore only validate on a port that reports a Series S.
-
-## Automated runs (harness mode)
-
-For test labs and CI, the mod can start by itself and quit the game
-afterwards. These INI keys can be overridden with environment variables:
-
-| Variable | INI key |
-|---|---|
-| `BENCHFLIGHT_AUTO=1` | `auto_start = true`: start once the world has been live for `auto_start_delay_s` |
-| `BENCHFLIGHT_EXIT=1` | `exit_after_run = true`: quit the game when the series is written |
-| `BENCHFLIGHT_RUNS` | `measured_runs` (1 to 100; 0 only with `BENCHFLIGHT_WARMUP_RUNS=1`, for a prewarm-only process) |
-| `BENCHFLIGHT_WARMUP_RUNS` | `warmup_runs` (`auto`, 0 or 1) |
-| `BENCHFLIGHT_ROUTE` | `route` |
-| `BENCHFLIGHT_OUTPUT` | `output_dir` |
-| `BENCHFLIGHT_LABEL` | `label`, for example the port and its version |
-| `BENCHFLIGHT_PRESET` | `preset` (`custom`, `1080p-standard`, `1440p-high`) |
-| `BENCHFLIGHT_OVERLAY` | `overlay` (`on`, `between_runs`, `off`); automated runs usually want `between_runs` or `off` |
-
-A series can also be flown with one game process per run, so that every
-run starts in a fresh process. The process that flies run N then gets
-three more variables, which exist only in the environment:
-
-| Variable | Meaning |
-|---|---|
-| `BENCHFLIGHT_SERIES_DIR` | the series folder, an absolute folder on a local drive; every process writes its runs into it, and the last one writes the series summary over all of them |
-| `BENCHFLIGHT_RUN_INDEX` | the number of this process's first measured run (1 to 9999) |
-| `BENCHFLIGHT_SERIES_RUNS` | the measured runs of the whole series (1 to 100) |
-
-A value that is out of range is ignored with a warning in the log and in
-the run's notes. A process that flies only the prewarm run gets
-`BENCHFLIGHT_SERIES_DIR` and `BENCHFLIGHT_SERIES_RUNS` as well: every
-document of a series names the same planned run count.
-
-**The story introduction.** After a fresh start the game runs its story
-introduction: the script `story000` and a second script beside it (name
-hash `0x72E73A29`). Left running, it changes the measurement. In Legend
-v0.3.0 the route `city_60s` drew 850 to 1,760 draw calls a frame during
-the introduction and a median of about 7,500 after it, with the same
-settings. About 100 seconds after the world appeared, the introduction
-also took the player over and ended the series. With `BENCHFLIGHT_AUTO=1` and `BENCHFLIGHT_EXIT=1`,
-BenchFlight therefore ends both scripts once the world is visible, the way
-the port's own benchmark does: through the game's own end-script entry,
-then it hands the camera back to the game. The series starts after neither
-script has run for 25 script ticks. The log names each step, and every run
-document of the series carries the outcome in its notes. Without
-`exit_after_run` the scripts are left alone, because the session goes on
-after the series. If the game's code at any of the seven places this
-depends on does not match, nothing is ended, and the log says so.
-
-Exit codes with `exit_after_run`:
-
-| Code | Meaning |
-|---|---|
-| 0 | every measured run is valid |
-| 21 | `run_invalid`: a measured run is invalid (a failed player restore included), the series was cancelled, or a result was not written |
-| 22 | `setup_failed`: BenchFlight could not start: route missing, build not verified, module not pinned, or hooks refused |
-
-The full table, with the runner's codes, is in [failures](docs/failures.md).
-
-## What is measured
-
-- **Frame times.** From the engine's own per-frame clock, one sample per
-  engine frame:
-  - average FPS;
-  - P50, P95, P99 and P99.9 frame times;
-  - both common "low" definitions: the percentile (`p99_fps`) and the
-    average of the slowest frames (`low_1pct_avg_fps`), each at 1 % and
-    0.1 %;
-  - adaptive stutter (the share of time in frames that took more than
-    twice the local median);
-  - hitches over 50, 100 and 250 ms;
-  - the three worst spikes, with the flight second and position.
-
-  `native_engine_fps` counts the game's own frames. Frames made by frame
-  generation are not counted there.
-- **Memory.** Every 0.5 s:
-  - process VRAM and the VRAM budget;
-  - shared GPU memory;
-  - working set;
-  - commit.
-- **Cold cache.** Early shader-compile spikes set `suspected_cold_cache`.
-  Repeat the run, or use a prewarm run.
-- **Frame generation.** `FG:Off`, or `FG:x2`, `FG:x3` and so on (`FG:?`
-  when it could not be measured).
-  BenchFlight counts the frames the game presents through DXGI's own event
-  log (ETW). It does not hook DXGI or D3D12. This needs the Windows right
-  to start an ETW session. Add the account to the group "Performance Log
-  Users" (then sign out and in again); running the game as administrator
-  also works but gives the game more rights than it needs. Without the
-  right the check says `unavailable`.
-- **Background load.** Before and during the run, as numbers only:
-  - CPU, RAM, VRAM and GPU load of all other processes;
-  - the number of processes;
-  - the verdict `CLEAN` or `ELEVATED_BACKGROUND_LOAD`, with numeric
-    reasons.
-
-  No process name, window title or user name is ever read or stored.
-- **Game settings.** The game's own settings at the start and at the end
-  of the measurement: graphics, advanced and video settings, the base
-  profile, the applied output and render size and the scaling mode. See
-  [Standard profiles and the settings seal](#standard-profiles-and-the-settings-seal).
-- **System.** Windows build, CPU, RAM, every GPU with its exact driver
-  version.
-
-## Integrity: what the hashes do and do not do
-
-Every run document contains these SHA-256 hashes:
-
-- of the mod (`mod_sha256`);
-- of the port executable (`port_binary_sha256`);
-- of the route (`route_sha256`);
-- of the CSV (`csv_sha256`);
-- of the document itself (`report_sha256`: everything except the free-text
-  notes).
-
-The series summary lists the hash of every run. The verifier
-(`BenchFlightRunner verify`, see [Checking and comparing
-results](#checking-and-comparing-results); the code is
-`crates/model/src/verify.rs`) checks the following:
-
-- every hash, and that the CSV the document names is there;
-- the statistics, recomputed from the CSV, and every row's `inst_fps`;
-- the route: the document's route against the route file, the flown path,
-  the route time summed from the frames, and that a valid run flew the
-  whole route;
-- the frame-generation, background and settings records;
-- the fixed definitions, and the INI rules the run was flown under (a
-  strict run, for example, has no streaming stall);
-- the series summary, recomputed from its run documents;
-- that no document contains an absolute path.
-
-What this protects: accidental edits, edits that forget to update every
-dependent number, mixed-up files, and the question of which mod build and
-which port produced a result.
-
-What it cannot do: there are no secret keys (BenchFlight is open source).
-Someone who fabricates a CSV and recomputes every number and hash produces
-a consistent forgery. Every hash is computed by the mod itself, so a
-modified build can also write the hash of an official build into
-`mod_sha256`: a matching hash shows which build a result claims, not that
-this build produced it. Trust in a result still comes from who ran it.
-
-## Privacy
-
-BenchFlight writes no personal data. The results contain no names of other
-processes, no window titles, no user names and no absolute paths: the
-port's own executable and the route are stored as file names only, and
-the background load is counted, never named. Any text that quotes an
-absolute path (an error message that names a file, for example) keeps only
-the path's last part, as in `<path>\BenchFlight.ini`, in the log and in
-every result file. The verifier fails a document that still contains an
-absolute path. A unit test fails if any source file uses a Windows API that
-returns process, window or user names.
-
-## Checking and comparing results
-
-`BenchFlightRunner.exe` comes with the release, next to the `mods` folder.
-It runs without the game:
-
-```
+```powershell
 BenchFlightRunner verify <run_NN.json | result folder>... [--official <sha256>]... [--restore-tolerance <m>]
 BenchFlightRunner report <result folder>... [--out <file>]
 BenchFlightRunner check-ini <BenchFlight.ini>
+BenchFlightRunner check-idle [--max-cpu <pct>] [--max-gpu <pct>] [--min-ram-mib <mib>] [--timeout <s>] [--exclude-pid <pid>] [--stream]
+BenchFlightRunner resolve-track <track.toml> [--json]
 ```
 
-- `verify` runs every check of the previous section on run documents, or
-  on a whole result folder including its series summary. `--official`
-  names the `mod_sha256` of an official release build (repeatable);
-  without it, the mod's hash is shown for a manual comparison.
-  A folder is also checked as one series, before and without its summary:
-  every file holds the run its name says (`prewarm.json` the prewarm run,
-  `run_NN.json` run NN); no two runs share a report, a CSV, a measurement
-  start or a run number; all runs come from one `series_id`; no run number
-  is missing before the last one or lies beyond the planned count; a
-  complete series has its `series_summary.json`. A copied, renamed,
-  foreign or deleted run file fails the folder. Runs missing at the end
-  of a series are reported as a cancelled or unfinished series (`INFO`),
-  because a cancelled series looks exactly like that.
-- `report` writes one offline `report.html` that compares result folders.
-  Each folder is one side, named after the folder, and every run is
-  verified first. Every series writes the same page as its own
-  `report.html`.
+- **`verify`**: checks every SHA-256 hash, recomputes all statistics and `inst_fps` from raw CSV, verifies route coverage (`route_path` / `route_complete`), checks FG/background/settings/INI rules/collectors/snapshots, validates whole series folder membership, and fails if any absolute path appears.
+- **`report`**: verifies every run first and generates an offline comparison `report.html` with downloadable PNG/SVG cards.
+- **`check-ini`**: validates a `BenchFlight.ini` and reports any unknown/invalid keys.
+- **`check-idle`**: native PDH/Win32 host-idle gate (numbers only, zero process names; replaces legacy PowerShell load sampling).
+- **`resolve-track`**: parses a VIrage `.toml` track, resolves its passes/checkpoints/environment schedule, and prints its canonical SHA-256 fingerprint (or structured `--json`).
+- **Runner CLI exit codes:** `0` = pass / report written, `1` = verification or check failed, `2` = CLI usage error, `3` = runtime/I/O/counter error.
 
-The page holds a comparison graphic: the frame times of the runs shown
-(with the page's zoom and scale), the main metrics (average, 1 % and 0.1 %
-low, P99, stutter, hitches over 50 and 100 ms, VRAM peak), seals and
-settings of every side, and the machine each side ran on: CPU and its
-threads, RAM, the GPU the game rendered with, its VRAM, the GPU driver and
-Windows. Sizes are whole GiB, rounded as in the TXT summary. Two buttons
-download it as PNG or SVG; both files show the same picture, in the
-page's theme. The graphic ends with one line at the
-bottom right, and the page footer shows the same line:
+#### Automated harness mode & environment variables
+For CI, benchmark labs, and launchers (especially with the **Headless package** `virage-v<version>-headless-win-x64.zip`, which drops all UI/GDI/User32 imports and ships `BenchFlight.headless.ini` with `auto_start = true` and `exit_after_run = true`), INI keys can be overridden via environment variables:
 
-```
-BenchFlight v0.1.0 · verified against raw CSV & SHA-256    github.com/fixafail/BenchFlight
-```
+| Variable | INI key / meaning |
+|---|---|
+| `BENCHFLIGHT_AUTO=1` | `auto_start = true`: start automatically after `auto_start_delay_s` in a live world |
+| `BENCHFLIGHT_EXIT=1` | `exit_after_run = true`: quit the game once the series is written |
+| `BENCHFLIGHT_RUNS` | `measured_runs` (1–100; 0 allowed only with `BENCHFLIGHT_WARMUP_RUNS=1`) |
+| `BENCHFLIGHT_WARMUP_RUNS` | `warmup_runs` (`auto`, 0, or 1) |
+| `BENCHFLIGHT_BETWEEN_RUNS_PAUSE_S` | `between_runs_pause_s` (seconds between runs in one process) |
+| `BENCHFLIGHT_ROUTE` | `route` (relative `.flight` or VIrage `.toml` track) |
+| `BENCHFLIGHT_OUTPUT` | `output_dir` |
+| `BENCHFLIGHT_LABEL` | `label` (e.g. `kelvaroq-0.3.1-fsr`) |
+| `BENCHFLIGHT_PRESET` | `preset` (`custom`, `1080p-standard`, `1440p-high`) |
+| `BENCHFLIGHT_OVERLAY` | `overlay` (`on`, `between_runs`, `off`) |
+| `BENCHFLIGHT_SNAPSHOTS=1` | `proof_screenshots = true`: enable optional post-run foreground verification PNGs |
+| `BENCHFLIGHT_STRICT_SYS_PAUSE=1` | `strict_sys_pause = true`: invalidate any run with a streaming pause |
+| `BENCHFLIGHT_MAX_STREAMING_PAUSE_MS` | `max_streaming_pause_ms` (maximum tolerated single streaming pause in ms) |
+| `BENCHFLIGHT_SERIES_DIR` | Shared absolute folder for multi-process series (one game process per run) |
+| `BENCHFLIGHT_RUN_INDEX` | First measured run index for this process (1–9999) |
+| `BENCHFLIGHT_SERIES_RUNS` | Total planned measured runs across the multi-process series (1–100) |
+| `BENCHMARK_METRICS_DIR` | External collector JSONL directory (see [docs/collectors.md](docs/collectors.md)) |
 
-The words "verified against raw CSV & SHA-256" appear only when every run
-file of the page passed the verifier and every folder passed the series
-check. Otherwise the line says what did not, for example `NOT verified: 1
-of 4 run files failed the check against raw CSV & SHA-256` or `NOT
-verified: the series check failed for 1 of 2 sides`, and the page's
-warnings name every problem (`SERIES CHECK FAILED: ...`).
-- `check-ini` reads a `BenchFlight.ini` as BenchFlight would and names
-  every line it would not accept.
+**Story-introduction skip:** With `BENCHFLIGHT_AUTO=1` and `BENCHFLIGHT_EXIT=1` (and when Direct Boot did not already prevent it), the DLL ends `story000` and its companion script (`0x72E73A29`) through the title's own end-script entry once the world is visible, waits 25 clean script ticks, and records the outcome in every run document. Without `exit_after_run`, start-up scripts are left untouched.
 
-Exit codes: 0 when everything passes or the report was written, 1 when a
-check fails, 2 when the command line or a file cannot be read.
+**In-game harness exit codes (`exit_after_run = true`):**
 
-## For port developers
+| Code | Meaning |
+|---|---|
+| `0` | Every measured run is valid and all files passed self-verification |
+| `21` | `run_invalid`: a measured run is invalid (including failed player restore), cancelled, or failed verification/write |
+| `22` | `setup_failed`: could not start (route missing, build not verified, module not pinned, or hooks refused) |
 
-A port without a `mods\` loader can load BenchFlight with a few lines, at
-any time after process start. This example assumes the `mods` folder sits
-next to the port's executable:
+See the full unified exit-code table (runner + DLL) in [docs/failures.md](docs/failures.md).
 
-```c
-wchar_t path[MAX_PATH];
-GetModuleFileNameW(NULL, path, MAX_PATH);                  /* the port's .exe */
-wcscpy(wcsrchr(path, L'\\') + 1, L"mods\\BenchFlight.asi");
-LoadLibraryW(path);
-```
+#### Python / `virage.exe` CLI orchestrator
+For the Python CLI / PyPI package (`uvx virage-bench`) and multi-zone TOML track workflows, see [docs/VIRAGE.md](docs/VIRAGE.md) and [docs/usage.md](docs/usage.md).
 
-`DllMain` only starts a worker thread. That thread waits patiently until
-the title image of build 1.0.2.1 is mapped and decrypted, at any base
-address: it backs off to one probe every 2 seconds and gives up after
-`image_wait_s` (900 s by default; 0 waits without a limit). It verifies every code location byte for
-byte before it installs its two hooks. If anything does not match, it
-stays inactive and says why in the log. BenchFlight never chains onto
-another tool's hook and never uses `CreateRemoteThread`.
+### Integrity & Privacy Internals
 
-## Building
+Every run document seals five SHA-256 hashes: `mod_sha256`, `port_binary_sha256`, `route_sha256`, `csv_sha256`, and `report_sha256` (covering everything except free-text `notes`). The HTML report only displays `"verified against raw CSV & SHA-256"` when every run and series check passes; otherwise it clearly flags `NOT verified` and names each failure.
 
-Requirements: Windows x64, Rust 1.88 or later with the MSVC toolchain
-(tested with 1.98.1), and the Visual Studio build tools.
+*Scope of integrity hashes:* Because the tool is open source with no secret signing keys, hashes prevent accidental edits, stale recalculated numbers, and mismatched files, and identify which build/port a result claims — they cannot stop a deliberate forgery that rewrites the CSV and recomputes all hashes.
 
-```
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+*Privacy enforcement:* Paths in logs and error messages keep only the final filename (`<path>\BenchFlight.ini`), a unit privacy test fails if any Rust source references Win32 APIs returning process/window/user names, and `tools\package.ps1` scans every release binary in UTF-8 and UTF-16LE for builder paths and account names.
+
+### For Port Developers
+
+- **Clean loading:** Load `mods\BenchFlight.asi` via `*_LOAD_DLLS`, a mods folder, or `LoadLibraryW`:
+  ```c
+  wchar_t path[MAX_PATH];
+  GetModuleFileNameW(NULL, path, MAX_PATH);
+  wcscpy(wcsrchr(path, L'\\') + 1, L"mods\\BenchFlight.asi");
+  LoadLibraryW(path);
+  ```
+- **Direct boot callbacks:** `BenchFlight.asi` exports `victory_on_title_mapped` and `kelvaroq_on_title_mapped` (32-byte `TitleInfo` ABI; `exe_path = NULL` supported) so ports can invoke direct boot after mapping/patching build 1.0.2.1 and before the title's first instruction. Ports without a callback (such as VODKA) are supported automatically via the one-shot entry gate ([docs/development.md](docs/development.md)).
+- **Headless builds & one-click launcher integration:** Ship `virage-v<version>-headless-win-x64.zip` (zero UI/GDI/User32/DXGI/CRT DLL imports, verified by CI). External renderer/port telemetry plugs in via `BENCHMARK_METRICS_DIR` ([docs/collectors.md](docs/collectors.md)).
+- **Safety:** `DllMain` only pins the module and starts a worker thread; hooks verify every target byte before patching, use W^X + SEH unwind tables, never hook DXGI/D3D12, never chain foreign hooks, and never use `CreateRemoteThread`.
+
+---
+
+## Building from Source
+
+### Prerequisites
+
+- **Windows 10/11 x64**
+- **[Rust](https://rustup.rs/) 1.88+** (`x86_64-pc-windows-msvc` toolchain)
+- **Visual Studio 2022 Build Tools** with **Desktop development with C++** (MSVC x64 linker & Windows SDK)
+- Optional (for Python CLI / track tests): **[Git](https://git-scm.com/)** and **[uv](https://docs.astral.sh/uv/)**
+
+### Build, test & package
+
+```powershell
+cargo test --workspace --locked
+cargo test -p benchflight-asi --no-default-features --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy -p benchflight-asi --no-default-features --all-targets --locked -- -D warnings
+
+# Build interactive release package -> dist\BenchFlight-<version>\
 powershell -ExecutionPolicy Bypass -File tools\package.ps1
+
+# Build headless release package -> dist\BenchFlight-<version>-headless\
+powershell -ExecutionPolicy Bypass -File tools\package.ps1 -Headless
 ```
 
-`tools\package.ps1` builds the release with the static C runtime. It
-removes build-machine paths from the binaries and checks them, checks the
-imports and exports of `BenchFlight.asi`, and writes the ready-to-copy
-folder `dist\BenchFlight-<version>\`: `mods\`, `BenchFlightRunner.exe`,
-`LICENSE`, `README.md`, `SOURCE.txt` (where the matching source code is)
-and `SHA256SUMS.txt`. `-SkipRunner` packages the mod only. Only share files
-from `dist\`: a plain `cargo build --release` embeds the builder's user
-profile path.
+`tools\package.ps1` builds with the static C runtime, strips and scans binaries for build-machine paths/usernames, verifies PE imports and exports, and outputs `dist\BenchFlight-<version>[-headless]\` containing `mods\`, `BenchFlightRunner.exe` (unless `-SkipRunner`), `LICENSE`, `THIRD_PARTY_LICENSES.txt`, `README.md`, `SOURCE.txt`, and `SHA256SUMS.txt`. **Always share packages built via `tools\package.ps1`** — a raw `cargo build --release` embeds local paths.
 
-Documentation:
+### Documentation Index
 
-- `docs/ARCHITECTURE.md`: how it works and the binary verification of
-  every address;
-- `docs/AUDIT.md`: the self-audit;
-- `docs/ROADMAP.md`: done and open work;
-- `docs/schema/run.v1.schema.json`: the result schema.
+- [docs/VIRAGE.md](docs/VIRAGE.md) · [docs/usage.md](docs/usage.md) — Python / `virage.exe` runner & port options
+- [docs/scenarios.md](docs/scenarios.md) — Tracks, passes, and route authoring
+- [docs/results.md](docs/results.md) · [docs/failures.md](docs/failures.md) — Result formats, QPC windows, and unified exit codes
+- [docs/collectors.md](docs/collectors.md) — External metric collector JSONL contract
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/development.md](docs/development.md) — In-game engine internals & boot paths
+- [docs/V1_ARCHITECTURE_AND_TODO.md](docs/V1_ARCHITECTURE_AND_TODO.md) · [docs/contributing.md](docs/contributing.md) · [docs/troubleshooting.md](docs/troubleshooting.md) — v1.0 roadmap, workflow & troubleshooting
+- [docs/schema/run.v1.schema.json](docs/schema/run.v1.schema.json) — Machine-readable run document schema
+- [CREDITS.md](CREDITS.md) — Contributors, origins, and third-party attributions
+
+---
 
 ## Legal notice
 
-Copyright (C) 2026 The BenchFlight contributors.
+Copyright (C) 2026 The VIrage & BenchFlight contributors.
 
-BenchFlight is free software under the GNU General Public License,
-version 3 or (at your option) any later version. See `LICENSE`. It comes
-with no warranty; use it at your own risk. The source code of every
-release is at <https://github.com/fixafail/BenchFlight>.
+VIrage / BenchFlight is free software under the GNU General Public License, version 3 or (at your option) any later version. See [LICENSE](LICENSE). It comes with no warranty; use it at your own risk. The source code of every release is at <https://github.com/VIrage-bench/VIrage>.
 
-BenchFlight is an independent project. It is not affiliated with, endorsed
-by or connected to the developer or publisher of the game, or to any of
-the compatibility layers it runs on. All trademarks belong to their
-owners.
+This is an independent project. It is not affiliated with, endorsed by, or connected to the developer or publisher of the game, or to any of the compatibility layers it runs on. All trademarks belong to their owners.
 
-This repository contains no game files, no game assets, no game data and
-no proprietary SDKs. So that the mod can verify the exact build before it
-touches anything, `crates/asi/src/title.rs` records addresses, structure
-offsets and 29 byte sequences copied from the game executable (1322 bytes
-in total): the entries of the functions BenchFlight hooks or calls, two
-identity anchors, and excerpts of the settings manager's and the script
-scheduler's code from which unit tests prove every address and offset
-BenchFlight reads there. For unattended direct boot, `crates/asi/src/title/direct.rs`
-adds 11 expected byte sequences (196 bytes in total), including two padding
-ranges. The patcher checks the originals before changing code in memory and
-uses them for rollback. Unit tests keep both counts exact. BenchFlight needs a
-legally obtained copy of the game and a compatibility layer, neither of
-which is provided here.
+This repository contains no game files, no game assets, no game data, and no proprietary SDKs. So that the mod can verify the exact build before it touches anything, `crates/asi/src/title.rs` records addresses, structure offsets and 29 byte sequences copied from the game executable (1322 bytes in total): the entries of the functions BenchFlight hooks or calls, two identity anchors, and excerpts of the settings manager's and the script scheduler's code from which unit tests prove every address and offset BenchFlight reads there. For unattended direct boot, `crates/asi/src/title/direct.rs` adds 11 expected byte sequences (196 bytes in total), including two padding ranges. The patcher checks the originals before changing code in memory and uses them for rollback. Unit tests keep both counts exact. VIrage needs a legally obtained copy of the game and a compatibility layer, neither of which is provided here.

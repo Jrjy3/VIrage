@@ -122,6 +122,9 @@ TRACKS = ROOT / "tracks"
 
 # Process exit codes and `run.json` `failure.code` values. Hosts rely on them:
 # docs/failures.md is the contract, and a published number keeps its meaning.
+# Failures before any pass started: they have no failure.pass (docs/failures.md).
+PRE_PASS_FAILURES = {"host_busy", "hook_not_loaded", "setup_failed"}
+
 EXIT_CODES = {
     "internal": 1,
     "usage": 2,
@@ -937,7 +940,11 @@ def record(args, passes):
             if "failed" in statuses:
                 # A document that is not valid, or not its pass: that pass stopped the run.
                 stopped = report["passes"][statuses.index("failed")]
-            elif "not_run" in statuses:
+            elif (
+                game is not None
+                and "not_run" in statuses
+                and report.get("failure", {}).get("code") not in PRE_PASS_FAILURES
+            ):
                 # The pass the game was in: the first without a document. Later ones
                 # never started and stay not_run.
                 stopped = report["passes"][statuses.index("not_run")]
