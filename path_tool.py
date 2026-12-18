@@ -1,4 +1,4 @@
-"""Turn a route scout recording (virage --scout) into the clean camera path of a track.
+"""Turn a route scout recording (v0.7 `virage --scout`; back in v1.1, #106) into the clean camera path of a track.
 
 A recording (the route scout's M key) is raw: the walk bobs, the mouse moves in jerks, the
 driver changes lanes. The run never cleans it: this tool does, once, and writes the

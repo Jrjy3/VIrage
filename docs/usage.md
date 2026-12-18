@@ -33,7 +33,7 @@ uv sync --locked
 uv run --locked python record.py --help
 ~~~
 
-Build `virage.dll` (Rust, `crates/virage`):
+Build `virage.dll` (Rust, `crates/asi`) and `BenchFlightRunner.exe`:
 
 ~~~powershell
 uv run --locked python prepare_tools.py
@@ -67,14 +67,14 @@ track before it starts the game.
 ## What a run does
 
 1. The runner waits for the PC to be idle (`--max-background-cpu`, `--max-background-gpu`, `--idle-timeout`), creates the run folder in `runs/` and an empty data folder for the game inside it.
-2. It starts the port with the game and loads `virage.dll` into it. A port that reads a DLL list (`VICTORY_LOAD_DLLS`, `KELVAROQ_LOAD_DLLS` or `--load-dlls-env`) loads the same file a little earlier; with `--mods-dir` the port loads it from its mods folder instead.
+2. It starts the port with the game and loads `virage.dll`, the VIrage DLL, into it. A port that reads a DLL list (`VICTORY_LOAD_DLLS`, `KELVAROQ_LOAD_DLLS` or `--load-dlls-env`) loads the same file a little earlier; with `--mods-dir` the port loads it from its mods folder instead.
 3. Once the game is in memory, `virage.dll` changes it there, never on disk, and only on build 1.0.2.1:
    - the startup screens (legal notices, profile, "press a key", setup) are never created, so no key is sent;
    - the game lists no save, so every run is a new game, even if the port provides a save, and every save it asks to write completes without writing, so no save is ever written;
    - the prologue scripts (opening cinematic, prison scene and its messages) never start, and script fade-outs are off;
    - the gameplay HUD (area names, status bars, radar) is not drawn.
-4. `virage.dll` then flies the track: for each pass, the scripted camera is shown on the route from the first frame, the character hidden, the world streaming around the camera. It writes `scenario.jsonl`, captures every frame in `presents.csv` and writes process counters to `metrics/virage.jsonl`.
-5. The runner follows `scenario.jsonl`, stops the game at the end and writes `run.json` and the summary. See the [results guide](results.md).
+4. `virage.dll` then reads the track and flies it: for each pass, the scripted camera is shown on the route, the world streaming around it. It writes a run document per pass into `virage/` in the run folder, then ends the game with the run's [exit code](failures.md#one-table-for-every-launcher).
+5. The runner samples the background load meanwhile, then writes `run.json` from the run documents. See the [results guide](results.md).
 
 Set port options through its environment, `--arg=VALUE` or `--victory-arg=VALUE`. Use `--title-arg=VALUE` for title arguments and `--cache` for the derived-data cache.
 
@@ -82,7 +82,7 @@ Set port options through its environment, `--arg=VALUE` or `--victory-arg=VALUE`
 
 | Option | Default | Use |
 | --- | --- | --- |
-| `--track NAME_OR_PATH` | required (optional with `--scout`) | A built-in track (`virage-reference`, `atlantic`, …) or a TOML file. See the [scenario guide](scenarios.md). |
+| `--track NAME_OR_PATH` | required | A built-in track (`virage-reference`, `atlantic`, …) or a TOML file. See the [scenario guide](scenarios.md). |
 | `--executable PATH` (`--victory`) | required | The port that runs the game. |
 | `--game PATH` | required | The game's `game_scarlett_master.exe`; its folder holds the game files. |
 | `--title-settings PATH` | none | A `<data>/<title id>` folder whose game and profile settings the run starts with (`settings.ini`, `storage/settings`, profile settings). Saves next to them are never copied. |
@@ -95,7 +95,6 @@ Set port options through its environment, `--arg=VALUE` or `--victory-arg=VALUE`
 | `--env-prefix PREFIX` | `VICTORY_`, `KELVAROQ_` | The prefix of the port's data, cache and key settings. Repeat it. |
 | `--mods-dir PATH` | none | A folder whose DLLs the port loads by itself. |
 | `--no-inject` | off | Do not load `virage.dll` into the port from the runner; rely on the port's DLL list or `--mods-dir`. (`--inject`, from 0.6, is now the default and still accepted.) |
-| `--scout` | off | Start the game with the route scout instead of a benchmark, to write a track by playing. See [Author a zone by playing](scenarios.md#author-a-zone-by-playing). |
 | `--startup-timeout SECONDS` | 300 | Time allowed to reach the first flight event. |
 | `--idle-timeout SECONDS` | 30 | Time allowed for the PC to become idle before the launch. |
 | `--max-background-cpu PERCENT` | 15 | Total CPU from other programs above which the run waits, or is marked `contaminated` if it happens during the capture. |
@@ -106,7 +105,7 @@ Set port options through its environment, `--arg=VALUE` or `--victory-arg=VALUE`
 
 | Variable | Use |
 | --- | --- |
-| `VIRAGE_FLIGHT`, `VIRAGE_SCOUT`, `BENCHMARK_*` | Set by the runner for each run (mode, track, passes, run folder). Do not set them by hand. |
+| `BENCHFLIGHT_*`, `BENCHMARK_*` | Set by the runner for each run (track, run folder, harness mode). Do not set them by hand; the runner drops any left in the shell. |
 
 
 ## Record with the Kelvaroq engine

@@ -1,6 +1,5 @@
-"""Frame statistics, background load and exit codes, on fixed data."""
+"""Run documents, background load and exit codes, on fixed data."""
 
-import csv
 import io
 import json
 import queue
@@ -11,39 +10,114 @@ import pytest
 
 from virage import record
 
-
-def test_interval_statistics():
-    summary = record.summarize_intervals({"a": [float(n) for n in range(1, 101)], "b": [500.0]})
-    assert summary["swap_chain"] == "a"
-    assert summary["samples"] == 100
-    assert summary["fps_mean"] == pytest.approx(1000 * 100 / 5050)
-    assert summary["frametime_p50_ms"] == 50
-    assert summary["frametime_p95_ms"] == 95
-    assert summary["frametime_p99_ms"] == 99
-    assert record.summarize_intervals({}) is None
+TRACK_SHA256 = "ab" * 32
 
 
-def test_only_intervals_inside_a_pass_count(tmp_path):
-    raw, output = tmp_path / "presents.csv", tmp_path / "frames.csv"
-    # 1 MHz clock: one frame before the passes, three in each pass, a long gap
-    # between them, a line of another program and one cut short by a crash.
-    ticks = [5_000, 10_000, 20_000, 40_000, 900_000, 910_000, 920_000]
-    rows = [f"{tick},1000000,A" for tick in ticks] + ["garbage", "930"]
-    raw.write_text("\n".join(["qpc_ticks,qpc_hz,swap_chain", *rows]), encoding="ascii")
-    ms = 1_000_000
-    windows = [(1, "flight_1", 10 * ms, 50 * ms), (2, "flight_1", 900 * ms, 950 * ms)]
-    summary = record.capture_summary(raw, output, windows)
-    assert summary["samples"] == 4
-    assert summary["passes"][1]["fps_mean"] == pytest.approx(2000 / 30)
-    assert summary["passes"][2]["fps_mean"] == pytest.approx(100)
-    with output.open(newline="", encoding="ascii") as data:
-        frames = list(csv.DictReader(data))
-    assert [row["frametime_ms"] for row in frames] == ["", "10.0", "20.0", "", "10.0", "10.0"]
+def write_document(path, start, end, valid=True, fps=100.0, frames=800, note=(1, 1)):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    index, count = note
+    document = {
+        "notes": [f"pass {index}/{count} of track t (track_sha256 {TRACK_SHA256}): t/p"],
+        "valid": valid,
+        "invalid_reason": None if valid else "camera left the route",
+        "run": {"capture_start_qpc_ns": start, "capture_end_qpc_ns": end},
+        "frames": frames,
+        "duration_s": (end - start) / 1e9,
+        "avg_fps": fps,
+    }
+    path.write_text(json.dumps(document), encoding="utf-8")
 
 
-def test_no_frames_gives_no_summary(tmp_path):
-    missing = tmp_path / "presents.csv"
-    assert record.capture_summary(missing, tmp_path / "frames.csv", [(1, "x", 0, 1)]) is None
+def passes(count):
+    return {
+        "track": {"sha256": TRACK_SHA256},
+        "passes": [{"index": n, "status": "not_run"} for n in range(1, count + 1)],
+    }
+
+
+def test_run_documents_fill_the_passes_in_order(tmp_path):
+    series = tmp_path / record.SESSION_DIR
+    second = 1_000_000_000
+    # Written out of order: pass folders sort by their number.
+    late = series / "pass_02_b/run_01.json"
+    write_document(late, 20 * second, 28 * second, fps=50.0, frames=400, note=(2, 2))
+    write_document(series / "pass_01_a/run_01.json", 10 * second, 18 * second, note=(1, 2))
+    report = passes(2)
+    # Load above the limits only between the two passes: no pass is contaminated.
+    record.read_documents(tmp_path, report, [{"qpc_ns": 19 * second, "overloaded": True}])
+    first, second_pass = report["passes"]
+    assert (first["status"], second_pass["status"]) == ("complete", "complete")
+    assert first["document"] == f"{record.SESSION_DIR}/pass_01_a/run_01.json"
+    assert second_pass["summary"]["avg_fps"] == 50.0
+    assert report["capture_start_qpc_ns"] == 10 * second
+    assert report["capture_end_qpc_ns"] == 28 * second
+    assert report["summary"]["fps_mean"] == pytest.approx(1200 / 16)
+    assert report["summary"]["fps_mean_of_passes"] == pytest.approx(75)
+
+
+def test_load_inside_a_pass_contaminates_it(tmp_path):
+    write_document(tmp_path / record.SESSION_DIR / "run_01.json", 100, 200)
+    report = passes(1)
+    record.read_documents(tmp_path, report, [{"qpc_ns": 150, "overloaded": True}])
+    assert report["passes"][0]["status"] == "contaminated"
+    # The window is half-open: a sample at its end belongs to what follows.
+    report = passes(1)
+    record.read_documents(tmp_path, report, [{"qpc_ns": 200, "overloaded": True}])
+    assert report["passes"][0]["status"] == "complete"
+
+
+def test_an_invalid_document_fails_its_pass(tmp_path):
+    write_document(tmp_path / record.SESSION_DIR / "run_01.json", 100, 200, valid=False)
+    report = passes(1)
+    record.read_documents(tmp_path, report, [])
+    assert report["passes"][0]["status"] == "failed"
+    assert report["passes"][0]["invalid_reason"] == "camera left the route"
+
+
+@pytest.mark.parametrize("note", [(2, 2), (1, 3)])
+def test_a_document_of_another_pass_is_a_mismatch(tmp_path, note):
+    # Pass 2 of the track in pass 1's place, or pass 1 of a track of three passes.
+    write_document(tmp_path / record.SESSION_DIR / "pass_01_a/run_01.json", 1, 2, note=note)
+    report = passes(2)
+    record.read_documents(tmp_path, report, [])
+    assert report["passes"][0]["status"] == "failed"
+    assert "expected pass 1/2" in report["passes"][0]["mismatch"]
+
+
+def test_a_document_without_a_track_note_is_a_mismatch(tmp_path):
+    # The DLL flew its own default route instead of the track.
+    path = tmp_path / record.SESSION_DIR / "run_01.json"
+    write_document(path, 1, 2)
+    document = json.loads(path.read_text(encoding="utf-8"))
+    del document["notes"]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    report = passes(1)
+    record.read_documents(tmp_path, report, [])
+    assert "no track pass" in report["passes"][0]["mismatch"]
+
+
+def test_a_run_stopped_before_measuring_has_no_figures(tmp_path):
+    # world_not_live and the like: no window, zero figures, not valid.
+    series = tmp_path / record.SESSION_DIR
+    write_document(series / "pass_01_a/run_01.json", 10, 20, note=(1, 2))
+    path = series / "pass_02_b/run_01.json"
+    write_document(path, 0, 0, valid=False, fps=0.0, frames=0, note=(2, 2))
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["run"] = {"capture_start_qpc_ns": None, "capture_end_qpc_ns": None}
+    path.write_text(json.dumps(document), encoding="utf-8")
+    report = passes(2)
+    record.read_documents(tmp_path, report, [{"qpc_ns": 15, "overloaded": False}])
+    first, second = report["passes"]
+    assert second["status"] == "failed" and "summary" not in second
+    assert report["capture_end_qpc_ns"] == 20
+    assert "fps_mean_of_passes" not in report["summary"]
+
+
+def test_no_documents_give_no_summary(tmp_path):
+    report = passes(2)
+    record.read_documents(tmp_path, report, [])
+    assert "summary" not in report
+    assert [entry["status"] for entry in report["passes"]] == ["not_run", "not_run"]
 
 
 @pytest.mark.parametrize(("gpu", "overloaded"), [(15, False), (25, True), (None, False)])
