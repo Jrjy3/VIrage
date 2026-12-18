@@ -23,7 +23,7 @@
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use benchflight_model::scenario::{EnvSchedule, FlightPass, ScenarioPass, StaticCameraPass};
+use benchflight_model::scenario::{EnvKeyframe, EnvSchedule, FlightPass, ScenarioPass, StaticCameraPass};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -33,8 +33,9 @@ use benchflight_model::config::{Config, RunKind, SHIPPED_INI};
 use benchflight_model::framegen::FrameGenCheck;
 use benchflight_model::reasons;
 use benchflight_model::report::{
-    BuildInfo, Integrity, OverlayRecord, QpcWindow, RouteInfo, RunReport, StoryIntro, SystemInfo, Telemetry,
-    finish_run, series_folder_name, series_id_of_folder, sha256_hex, utc_iso8601, utc_iso8601_ms, validate_run,
+    BuildInfo, Integrity, OverlayRecord, QpcWindow, RouteInfo, RunReport, SnapshotEntry,
+    SnapshotsRecord, StoryIntro, SystemInfo, Telemetry, UpscalerRecord, finish_run,
+    series_folder_name, series_id_of_folder, sha256_hex, utc_iso8601, utc_iso8601_ms, validate_run,
 };
 use benchflight_model::route::{ArcSpline, FlightRoute, MAX_ROUTE_BYTES, SHIPPED_ROUTES};
 use benchflight_model::settings::{PrewarmRef, Preset, SettingsRecord, Snapshot, snapshot_problems};
@@ -63,8 +64,11 @@ static FLIGHTS: AtomicU32 = AtomicU32::new(0);
 
 /// Exit codes of the harness (`exit_after_run`).
 pub const EXIT_OK: u32 = 0;
-pub const EXIT_INVALID_RUN: u32 = 2;
-pub const EXIT_SETUP_FAILED: u32 = 3;
+// One namespace with the runner's codes (docs/failures.md): 0 success,
+// 21 `run_invalid`, 22 `setup_failed`. Never 2 or 3, which mean usage and
+// contaminated there.
+pub const EXIT_INVALID_RUN: u32 = 21;
+pub const EXIT_SETUP_FAILED: u32 = 22;
 
 /// No engine frame for this long ends an active run (watchdog).
 const STALL_S: f64 = 15.0;
@@ -186,6 +190,8 @@ pub struct LoadedRoute {
     pub file_name: String,
     pub sha256: String,
     pub note: Option<String>,
+    /// Hour and weather changes during the measured pass (track passes).
+    pub env_changes: Vec<EnvKeyframe>,
 }
 
 pub fn load_route(root: &Path, config: &Config) -> Result<LoadedRoute, String> {
@@ -232,7 +238,75 @@ pub fn load_route(root: &Path, config: &Config) -> Result<LoadedRoute, String> {
         bytes,
         file_name,
         note,
+        env_changes: Vec::new(),
     })
+}
+
+/// Whether `route =` names a VIrage TOML track instead of a `.flight` route.
+pub fn is_track(config: &Config) -> bool {
+    config.route.extension().is_some_and(|e| e.eq_ignore_ascii_case("toml"))
+}
+
+/// The passes to fly: one `.flight` route, or every pass of a VIrage TOML
+/// track in order (#70). A track pass the engine cannot fly fails the whole
+/// track, with the reason.
+pub fn load_routes(root: &Path, config: &Config) -> Result<Vec<LoadedRoute>, String> {
+    if !is_track(config) {
+        return load_route(root, config).map(|r| vec![r]);
+    }
+    let shown = config.route.display();
+    let path = config.resolve(root, &config.route);
+    // The resolver's errors carry canonical absolute paths: redact them, they
+    // reach the overlay and the logs.
+    let track = benchflight_model::track::resolve_track(&path)
+        .map_err(|e| format!("track {shown}: {}", benchflight_model::privacy::redact_paths(&e)))?;
+    let count = track.passes.len();
+    let mut out = Vec::with_capacity(count);
+    let mut refused = Vec::new();
+    for (i, pass) in track.passes.iter().enumerate() {
+        let engine = match pass.to_engine_pass() {
+            Ok(e) => e,
+            Err(e) => {
+                refused.push(e);
+                continue;
+            }
+        };
+        let route = FlightRoute::parse(&engine.flight).map_err(|e| format!("track {shown}: {e}"))?;
+        let spline = ArcSpline::build(&route.waypoints).map_err(|e| format!("track {shown}, pass {}: {e}", i + 1))?;
+        EnvSchedule::new(Default::default(), engine.env_changes.clone(), route.duration_s)
+            .map_err(|e| format!("track {shown}, pass {}: {e}", i + 1))?;
+        let mut note = format!(
+            "pass {}/{count} of track {} (track_sha256 {}): {}/{} (part_sha256 {})",
+            i + 1,
+            track.name,
+            track.sha256,
+            pass.part,
+            pass.pass_name,
+            pass.part_sha256
+        );
+        for n in &engine.notes {
+            note.push_str("; ");
+            note.push_str(n);
+        }
+        let bytes = engine.flight.into_bytes();
+        out.push(LoadedRoute {
+            sha256: sha256_hex(&bytes),
+            length_m: spline.total_len(),
+            spline: Some(spline),
+            route,
+            bytes,
+            file_name: engine.file_name,
+            note: Some(note),
+            env_changes: engine.env_changes,
+        });
+    }
+    if !refused.is_empty() {
+        return Err(format!("track {shown}: {}", refused.join("; ")));
+    }
+    if out.is_empty() {
+        return Err(format!("track {shown} has no pass"));
+    }
+    Ok(out)
 }
 
 /// Time, weather and DoF after INI overrides.
@@ -386,6 +460,9 @@ pub struct Context {
     pub config: Config,
     pub paths: Paths,
     pub route: LoadedRoute,
+    /// Every pass of the session in flight order (one for a `.flight`
+    /// route); `route` is the one flying.
+    pub passes: Vec<LoadedRoute>,
     pub env: EnvTarget,
     pub build: BuildInfo,
     pub system: SystemInfo,
@@ -417,14 +494,33 @@ pub struct Extras {
     /// The overlay's mode and whether it was on screen while the run
     /// measured (`None`: not recorded).
     pub overlay: Option<OverlayRecord>,
+    /// Upscaler runtimes detected in the title's own process (`None`: not probed).
+    pub upscalers: Option<UpscalerRecord>,
+    /// Non-invasive post-run verification snapshots (`None`: not recorded).
+    pub snapshots: Option<SnapshotsRecord>,
 }
 
 impl Context {
     pub fn plan(&self, kind: RunKind) -> Plan {
         let route = self.route.route.clone();
-        let env = EnvSchedule::constant(self.env.to_env_state());
+        let env = EnvSchedule::new(self.env.to_env_state(), self.route.env_changes.clone(), route.duration_s)
+            .unwrap_or_else(|_| EnvSchedule::constant(self.env.to_env_state()));
         let max_frames = Plan::frame_capacity(&route, self.config.max_streaming_pause_ms);
-        let pass: Arc<dyn ScenarioPass> = if route.static_camera {
+        let pass: Arc<dyn ScenarioPass> = if !route.camera_path.is_empty() {
+            // A recorded camera path (#70): replayed as it is, at its own
+            // varying speed.
+            let path = benchflight_model::scenario::RecordedCameraPath::from_samples(&route.camera_path)
+                .expect("validated cam samples build a RecordedCameraPath");
+            Arc::new(benchflight_model::scenario::TrackPass {
+                path: Box::new(path),
+                name: route.name.clone(),
+                warmup_s: route.warmup_s,
+                fov_deg: route.fov_deg,
+                player_mode: benchflight_model::scenario::PlayerMode::Untouched,
+                checkpoints_s: benchflight_model::scenario::quarter_checkpoints(route.duration_s),
+                env_schedule: env,
+            })
+        } else if route.static_camera {
             Arc::new(
                 StaticCameraPass::from_route(route, env)
                     .expect("validated static_camera route builds a StaticCameraPass"),
@@ -437,13 +533,23 @@ impl Context {
                 .expect("non-static route always has a built ArcSpline");
             Arc::new(FlightPass::new(route, spline, env))
         };
-        Plan::from_pass(
+        #[cfg_attr(not(feature = "interactive"), allow(unused_mut))]
+        let mut plan = Plan::from_pass(
             kind,
             pass,
             self.config.strict_sys_pause,
             self.config.max_streaming_pause_ms,
             max_frames,
-        )
+        );
+        #[cfg(feature = "interactive")]
+        if self.config.proof_screenshots && kind != RunKind::Prewarm {
+            plan.snapshot_times_s = if self.route.route.static_camera {
+                vec![0.0]
+            } else {
+                vec![0.0, self.route.route.duration_s * 0.5]
+            };
+        }
+        plan
     }
 
     fn route_info(&self, weather_applied: bool) -> RouteInfo {
@@ -492,6 +598,8 @@ impl Context {
             qpc_window: extras.qpc_window,
             overlay: extras.overlay,
             story_intro: result.story_intro,
+            upscalers: extras.upscalers,
+            snapshots: extras.snapshots,
             notes,
             integrity: Integrity {
                 mod_sha256: self.mod_sha256.clone(),
@@ -587,7 +695,7 @@ pub fn write_report_with_metrics(
             csv: csv.as_deref(),
             route: route.as_deref(),
         };
-        let mut run = html::report_run(group, &files)?;
+        let mut run = html::report_run_in_dir(group, &files, Some(dir))?;
         if let Some(m) = metrics_dir {
             run.attach_collectors_from_metrics_dir(m);
         } else {
@@ -780,6 +888,10 @@ mod ui {
         overlay::record(run_id)
     }
 
+    pub(super) fn ensure_overlay_hidden() {
+        overlay::ensure_hidden();
+    }
+
     /// After a failed setup the hotkey still answers: the failure sound, a log
     /// line and the overlay's failure panel, so a press is never silent.
     pub(super) fn inactive_loop(hotkey: &mut Hotkey, key_name: &str, beep_on: bool, why: &str) {
@@ -939,6 +1051,8 @@ mod ui {
         })
     }
 
+    pub(super) fn ensure_overlay_hidden() {}
+
     pub(super) fn inactive_loop(_hotkey: &mut Hotkey, _key_name: &str, _beep_on: bool, _why: &str) {}
 
     pub(super) fn sleep_answering(
@@ -1059,8 +1173,11 @@ fn setup(
     hotkey: &mut ui::Hotkey,
 ) -> Result<(Context, &'static Runtime), String> {
     let mut notes: Vec<String> = warnings.iter().map(|w| format!("config: {w}")).collect();
-    let route = load_route(&paths.root, &config)?;
-    if let Some(n) = &route.note {
+    let passes = load_routes(&paths.root, &config)?;
+    let route = passes[0].clone();
+    if passes.len() > 1 || is_track(&config) {
+        info!("track {}: {} pass(es)", config.route.display(), passes.len());
+    } else if let Some(n) = &route.note {
         warn!("{n}");
         notes.push(n.clone());
     }
@@ -1134,10 +1251,29 @@ fn setup(
         // Give the port first chance to patch. After a rejected callback
         // there may never be a thread whose start address is in the image.
         if boot::active().is_some() {
+            let size = title::PE_SIZE_OF_IMAGE as usize;
+            let title_running =
+                || boot::title_code_running(img.base, size) || crate::hook::any_thread_rip_in(img.base, size);
+            // Ports without a mapped-title callback (#68): gate the entry
+            // point while the title has not started, so the direct boot still
+            // runs before its first instruction.
+            if !crate::CALLBACK_FINISHED.load(Ordering::Acquire) && boot::prepared().is_none() {
+                if title_running() {
+                    info!("boot (entry_gate): not set: title code already running");
+                } else {
+                    match crate::entry_gate::install(img) {
+                        Ok(()) => info!("boot (entry_gate): gate set on the title's entry point"),
+                        Err(e) => warn!("boot (entry_gate): not set: {e}"),
+                    }
+                }
+            }
+            let mut polls = 0u32;
             while !crate::CALLBACK_FINISHED.load(Ordering::Acquire)
                 && boot::prepared().is_none()
-                && !boot::title_code_running(img.base, title::PE_SIZE_OF_IMAGE as usize)
+                && !crate::entry_gate::done()
+                && !(polls.is_multiple_of(10) && title_running())
             {
+                polls = polls.wrapping_add(1);
                 if STOP.load(Ordering::Relaxed) {
                     return Err("stopped while waiting for title code to start".to_owned());
                 }
@@ -1240,6 +1376,7 @@ fn setup(
         config,
         paths,
         route,
+        passes,
         env,
         build,
         system,
@@ -1287,13 +1424,21 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
                 }
                 return;
             }
-            let live = rt.title.live().world_live();
+            let flags = rt.title.live();
+            let live = flags.world_live();
             let started = !skip || rt.startup_done();
             if waiting.elapsed().as_secs() >= next_note {
                 if live {
                     info!("harness mode: still waiting for the title's start-up scripts to end ({next_note} s)");
                 } else {
-                    info!("harness mode: still waiting for a live world ({next_note} s)");
+                    info!(
+                        "harness mode: still waiting for a live world ({next_note} s): sys_pause {:#x}, user {}, menu {}, front end {}, player {}",
+                        flags.sys_pause,
+                        flags.user_pause,
+                        flags.menu_pause,
+                        flags.frontend,
+                        if crate::mem::ptr_ok(flags.player) { "present" } else { "absent" }
+                    );
                 }
                 next_note += 60;
             }
@@ -1319,7 +1464,7 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
                 ctx.notes.push(o.note());
             }
         }
-        let ok = run_series(ctx, rt, hotkey);
+        let ok = run_passes(ctx, rt, hotkey);
         if c.exit_after_run {
             exit_process(if ok { EXIT_OK } else { EXIT_INVALID_RUN });
         }
@@ -1344,7 +1489,7 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
                     ));
                     ui::beep_fail(c.beep);
                 } else if rt.title.live().world_live() {
-                    run_series(ctx, rt, hotkey);
+                    run_passes(ctx, rt, hotkey);
                 } else {
                     warn!("{} ignored: the world is not live (menu, pause or loading)", c.hotkey_name);
                     ui::notice(format!("{} ignored: not in the game world (menu, pause or loading)", c.hotkey_name));
@@ -1354,6 +1499,47 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
             sleep(Duration::from_millis(50));
         }
     }
+}
+
+/// Flies every pass of the session, one series each, in order. A track
+/// pass's note goes into the documents of its own series only.
+fn run_passes(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> bool {
+    // A one-pass track still goes through the loop: its pass note (track and
+    // part hashes) belongs in its documents.
+    if ctx.passes.len() <= 1 && !is_track(&ctx.config) {
+        return run_series(ctx, rt, hotkey);
+    }
+    let mut ok = true;
+    let count = ctx.passes.len();
+    // A launcher-named series folder (BENCHFLIGHT_SERIES_DIR) gets one
+    // subfolder per pass, so a pass never overwrites another's documents.
+    let base_dir = ctx.config.series_dir.clone().filter(|_| count > 1);
+    for i in 0..count {
+        if STOP.load(Ordering::Relaxed) || runtime_fault(rt).is_some() {
+            return false;
+        }
+        let pass = ctx.passes[i].clone();
+        ctx.env = effective_env(&ctx.config, &pass.route);
+        let kept = ctx.notes.len();
+        if let Some(n) = &pass.note {
+            info!("{n}");
+            ctx.notes.push(n.clone());
+        }
+        if let Some(base) = &base_dir {
+            ctx.config.series_dir = Some(base.join(format!("pass_{:02}_{}", i + 1, pass.route.name)));
+        }
+        ctx.route = pass;
+        ui::set_session_view(ctx, &ctx.config);
+        ok &= run_series(ctx, rt, hotkey);
+        ctx.notes.truncate(kept);
+        // A failed or cancelled pass ends the track, interactive mode included.
+        if !ok {
+            warn!("track: pass {}/{count} failed or was cancelled; the remaining passes are not flown", i + 1);
+            break;
+        }
+    }
+    ctx.config.series_dir = base_dir.or(ctx.config.series_dir.take());
+    ok
 }
 
 /// Why no new run may start in this session (a hook was disabled after an
@@ -1452,7 +1638,7 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> b
             }
         }
         let run_started = now_utc();
-        let flown = fly(ctx, rt, kind, i, hotkey, &mut cancel);
+        let flown = fly(ctx, rt, &dir, kind, i, hotkey, &mut cancel);
         ui::set_writing(i);
         let flight = match flown {
             Flown::Result(flight) => *flight,
@@ -1801,7 +1987,7 @@ fn frame_generation_check(trace: &Result<PresentTrace, TraceError>, result: &Run
 /// happens before the engine starts; during the run the worker only reads
 /// the status copy and takes the engine lock for cancel, watchdog and the
 /// result.
-fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey: &mut ui::Hotkey, cancel: &mut bool) -> Flown {
+fn fly(ctx: &Context, rt: &'static Runtime, dir: &Path, kind: RunKind, index: usize, hotkey: &mut ui::Hotkey, cancel: &mut bool) -> Flown {
     let c = &ctx.config;
     if let Some(why) = runtime_fault(rt) {
         error!("{}: not flown: {why}", kind.stem());
@@ -1858,6 +2044,7 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
     // Prepared before the start: the plan (a copy of the route spline), the
     // adapter choice, the PDH query and the ETW session.
     let plan = ctx.plan(kind);
+    let expected_snapshots = plan.snapshot_times_s.len();
     let telemetry = Sampler::new(ctx.dxgi.as_ref());
     let mut background = bg::Sampler::new(telemetry.adapter_identity());
     let trace = PresentTrace::start();
@@ -1939,6 +2126,9 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
     let mut last_progress = Instant::now();
     let mut next_report = 10.0f64;
     let mut settings = SettingsReads::default();
+    let mut snapshot_items: Vec<SnapshotEntry> = Vec::new();
+    let mut snapshot_failed: Option<String> = None;
+    let mut last_snapshot_idx: Option<u32> = None;
     loop {
         sleep(POLL);
         log::flush();
@@ -1961,6 +2151,58 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
             return Flown::Skipped(reasons::RUN_REPLACED.into());
         }
         settings.poll(st.phase == Phase::Measuring, || read_settings(&ctx.settings, &Process));
+        if st.phase == Phase::Snapshots
+            && st.snapshot_ready
+            && let Some(idx) = st.snapshot_index
+            && last_snapshot_idx != Some(idx)
+        {
+            last_snapshot_idx = Some(idx);
+            ui::ensure_overlay_hidden();
+            // Confirm the engine is still holding the exact same pose after
+            // hiding the overlay (no timeout/cancel raced ahead).
+            let still_holding = {
+                let cur = rt.status();
+                cur.run_id == run_id && cur.phase == Phase::Snapshots && cur.snapshot_index == Some(idx)
+            };
+            if still_holding {
+                match crate::snapshot::capture_and_write(dir, &kind.stem(), idx, st.snapshot_t_s) {
+                    Ok(entry) => {
+                        // Reject if the pose timed out/changed mid-capture so
+                        // we never seal pixels from a later pose under `idx`.
+                        let still_same = {
+                            let cur = rt.status();
+                            cur.run_id == run_id
+                                && cur.phase == Phase::Snapshots
+                                && cur.snapshot_index == Some(idx)
+                        };
+                        if still_same {
+                            info!(
+                                "{}: snapshot {} captured ({}x{}, sha256 {}...)",
+                                kind.stem(),
+                                entry.file,
+                                entry.width,
+                                entry.height,
+                                &entry.sha256[..12]
+                            );
+                            snapshot_items.push(entry);
+                        } else {
+                            let _ = std::fs::remove_file(dir.join(&entry.file));
+                            warn!("{}: snapshot pose {idx} timed out mid-capture; discarding", kind.stem());
+                            if snapshot_failed.is_none() {
+                                snapshot_failed = Some("pose timed out mid-capture".to_owned());
+                            }
+                        }
+                    }
+                    Err(why) => {
+                        warn!("{}: snapshot pose {} skipped ({why})", kind.stem(), idx + 1);
+                        if snapshot_failed.is_none() {
+                            snapshot_failed = Some(why);
+                        }
+                    }
+                }
+            }
+            rt.with_engine(|e| e.advance_snapshot(idx));
+        }
         if st.frames_seen != last_frames {
             last_frames = st.frames_seen;
             last_progress = Instant::now();
@@ -2019,6 +2261,35 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
                 warn!("{}: settings at the {edge} of the measurement: {e}", kind.stem());
             }
         }
+        let upscalers = crate::upscaler::detect_loaded();
+        info!("{}: upscalers {}", kind.stem(), upscalers.short());
+        let snapshots = if !c.proof_screenshots || kind == RunKind::Prewarm {
+            SnapshotsRecord::disabled()
+        } else if cfg!(not(feature = "interactive")) || snapshot_failed.as_deref() == Some("headless_disabled") {
+            SnapshotsRecord {
+                enabled: true,
+                status: "headless_disabled".to_owned(),
+                items: Vec::new(),
+            }
+        } else if expected_snapshots > 0 && snapshot_items.len() == expected_snapshots && snapshot_failed.is_none() {
+            SnapshotsRecord {
+                enabled: true,
+                status: "ok".to_owned(),
+                items: snapshot_items,
+            }
+        } else if !snapshot_items.is_empty() {
+            SnapshotsRecord {
+                enabled: true,
+                status: "partial".to_owned(),
+                items: snapshot_items,
+            }
+        } else {
+            SnapshotsRecord {
+                enabled: true,
+                status: "unavailable".to_owned(),
+                items: Vec::new(),
+            }
+        };
         return Flown::Result(Box::new(Flight {
             result,
             extras: Extras {
@@ -2030,6 +2301,8 @@ fn fly(ctx: &Context, rt: &'static Runtime, kind: RunKind, index: usize, hotkey:
                 measurement_start_utc,
                 qpc_window,
                 overlay: ui::overlay_record(run_id),
+                upscalers: Some(upscalers),
+                snapshots: Some(snapshots),
             },
         }));
     }
@@ -2058,11 +2331,32 @@ mod tests {
         d
     }
 
+    #[test]
+    fn a_toml_track_loads_as_ordered_passes() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut c = Config {
+            route: PathBuf::from(r"tracks\atlantic-day-night.toml"),
+            ..Config::default()
+        };
+        let passes = load_routes(&repo, &c).unwrap();
+        assert!(!passes.is_empty());
+        for p in &passes {
+            assert!(p.file_name.ends_with(".flight"));
+            assert!(p.note.as_deref().unwrap().contains("track_sha256"));
+            assert_eq!(p.sha256, sha256_hex(&p.bytes));
+            assert!(p.spline.is_some());
+        }
+        c.route = PathBuf::from(r"tracks\virage-reference.toml");
+        let reference = load_routes(&repo, &c).unwrap();
+        assert!(reference.iter().any(|p| !p.route.camera_path.is_empty()), "recorded paths load");
+    }
+
     fn context(root: &Path, config: Config) -> Context {
         let route = load_route(root, &config).unwrap();
         Context {
             env: effective_env(&config, &route.route),
             paths: Paths::for_module(root.join("BenchFlight.asi"), root.join("Port.exe")),
+            passes: vec![route.clone()],
             route,
             build: BuildInfo {
                 title_build: title::BUILD_NAME.into(),
@@ -2235,6 +2529,7 @@ mod tests {
                     }
                 }),
                 overlay: Some(OverlayRecord { mode: OverlayMode::BetweenRuns, shown_while_measuring: false }),
+                ..Extras::default()
             };
             if kind != RunKind::Prewarm {
                 extras.settings.prewarm = prewarm.clone();
@@ -2281,6 +2576,7 @@ mod tests {
                 route: Some(&route_bytes),
                 official_mod_sha256: &[],
                 restore_tolerance_m: None,
+                snapshot_dir: Some(&dir),
             });
             assert!(check.passed(), "{}:\n{}", kind.stem(), check.to_text());
             // The simulated title runs no start-up script: checked, not running,
@@ -2800,5 +3096,82 @@ mod tests {
         assert!(html.contains("shader_stalls"), "launcher-owned BENCHMARK_METRICS_DIR must reach report.html");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&ext_metrics);
+    }
+
+    #[test]
+    fn upscaler_and_snapshot_records_seal_verify_and_detect_tampered_png() {
+        let dir = temp_dir("f4-upscaler-snap");
+        let config = Config {
+            route: PathBuf::from(r"routes\static_gpu_30s.flight"),
+            measured_runs: 1,
+            warmup_runs: Some(0),
+            proof_screenshots: true,
+            ..Config::default()
+        };
+        let ctx = context(&dir, config);
+        std::fs::write(dir.join(&ctx.route.file_name), &ctx.route.bytes).unwrap();
+        let mut sim = Sim::new();
+        #[cfg_attr(feature = "interactive", allow(unused_mut))]
+        let mut p = ctx.plan(RunKind::Measured(1));
+        #[cfg(feature = "interactive")]
+        assert_eq!(p.snapshot_times_s, vec![0.0]);
+        #[cfg(not(feature = "interactive"))]
+        {
+            assert!(p.snapshot_times_s.is_empty(), "headless plan must not schedule snapshot poses");
+            p.snapshot_times_s = vec![0.0];
+        }
+        sim.engine.start(p).unwrap();
+
+        let mut captured = Vec::new();
+        for n in 0..10_000 {
+            sim.frame(16.0 + (n % 3) as f64 * 0.1, 0, false, 1);
+            let st = sim.engine.status();
+            if st.phase == Phase::Snapshots && st.snapshot_ready {
+                let idx = st.snapshot_index.unwrap();
+                let rgb = vec![0x44u8; 32 * 18 * 3];
+                let entry = crate::snapshot::write_rgb_snapshot(
+                    &dir,
+                    "run_01",
+                    idx,
+                    st.snapshot_t_s,
+                    32,
+                    18,
+                    &rgb,
+                )
+                .unwrap();
+                captured.push(entry);
+                sim.engine.advance_snapshot(idx);
+            }
+            if sim.engine.phase() == Phase::Done {
+                break;
+            }
+        }
+        let result = sim.engine.take_result().unwrap();
+        assert!(result.valid());
+        assert_eq!(captured.len(), 1);
+        let extras = Extras {
+            upscalers: Some(crate::upscaler::detect_with_probe(|d| d == "nvngx_dlss.dll")),
+            snapshots: Some(SnapshotsRecord {
+                enabled: true,
+                status: "ok".into(),
+                items: captured.clone(),
+            }),
+            ..Extras::default()
+        };
+        let (file, doc) = ctx
+            .write_run(&dir, &result, extras, "20261215-140000Z_f4", &now_utc())
+            .unwrap();
+        assert_eq!(doc["upscalers"]["detected"], serde_json::json!(["DLSS"]));
+        assert_eq!(doc["snapshots"]["items"][0]["file"], serde_json::json!("run_01_snap_01.png"));
+        validate_run(&doc).unwrap();
+        assert!(write_series_files(&ctx, &dir, None, "20261215-140000Z_f4", vec![(file.clone(), doc.clone())], false));
+
+        // Tamper with the PNG bytes on disk -> verifier must reject the series.
+        std::fs::write(dir.join("run_01_snap_01.png"), b"corrupted").unwrap();
+        assert!(
+            !write_series_files(&ctx, &dir, None, "20261215-140000Z_f4", vec![(file, doc)], false),
+            "tampered snapshot PNG must fail verification"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

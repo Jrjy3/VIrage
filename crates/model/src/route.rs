@@ -41,6 +41,10 @@ pub struct FlightRoute {
     /// used by `static_camera` when `look_at` is absent.
     pub yaw_deg: Option<f32>,
     pub waypoints: Vec<Vec3>,
+    /// Recorded camera path (`cam t x y z pitch_deg yaw_deg`, from 0 to
+    /// `duration_s`): the camera replays it as it is (#70). The waypoints are
+    /// then derived from it, for the route length and the reports.
+    pub camera_path: Vec<[f64; 6]>,
     /// Directives accepted for compatibility but without effect here.
     pub ignored: Vec<String>,
 }
@@ -63,6 +67,7 @@ impl FlightRoute {
             look_at: None,
             yaw_deg: None,
             waypoints: Vec::new(),
+            camera_path: Vec::new(),
             ignored: Vec::new(),
         };
         let mut speed_explicit = false;
@@ -178,6 +183,12 @@ impl FlightRoute {
                     route.weather = Some(v.to_ascii_lowercase());
                 }
                 ["disable_dof", v] => route.disable_dof = boolv(v)?,
+                ["cam", t, x, y, z, pitch, yaw] => {
+                    if route.camera_path.len() >= crate::scenario::MAX_CAMERA_SAMPLES {
+                        return Err(format!("line {n}: more than {} `cam` samples", crate::scenario::MAX_CAMERA_SAMPLES));
+                    }
+                    route.camera_path.push([f64v(t)?, f64v(x)?, f64v(y)?, f64v(z)?, f64v(pitch)?, f64v(yaw)?]);
+                }
                 ["wp", x, y, z] => route
                     .waypoints
                     .push(Vec3::new(f32v(x)?, f32v(y)?, f32v(z)?)),
@@ -209,6 +220,24 @@ impl FlightRoute {
             if route.waypoints.len() > MAX_WAYPOINTS {
                 return Err(format!("more than {MAX_WAYPOINTS} waypoints"));
             }
+        }
+        if !route.camera_path.is_empty() {
+            if route.static_camera || route.player_flight {
+                return Err("`cam` samples need mode camera".to_owned());
+            }
+            if !route.waypoints.is_empty() {
+                return Err("a route has either `cam` samples or `wp` waypoints, not both".to_owned());
+            }
+            if speed_explicit && route.speed_kmh > 0.0 {
+                return Err("`cam` samples set their own speed: use speed_kmh auto".to_owned());
+            }
+            route.speed_kmh = 0.0;
+            crate::scenario::RecordedCameraPath::from_samples(&route.camera_path).map_err(|e| format!("cam: {e}"))?;
+            let (first, last) = (route.camera_path[0][0], route.camera_path[route.camera_path.len() - 1][0]);
+            if first.abs() > 1e-6 || (last - route.duration_s).abs() > 1e-3 {
+                return Err(format!("`cam` samples must run from 0 to duration_s ({} s), not {first} to {last}", route.duration_s));
+            }
+            route.waypoints = path_waypoints(&route.camera_path);
         }
         if route.static_camera {
             if !speed_explicit {
@@ -293,6 +322,34 @@ impl FlightRoute {
             total_len / self.duration_s
         }
     }
+}
+
+/// Points along a recorded path for the spline of a `cam` route: at least
+/// 2 m apart, the last sample always kept, at most `MAX_WAYPOINTS`.
+fn path_waypoints(samples: &[[f64; 6]]) -> Vec<Vec3> {
+    let p = |r: &[f64; 6]| Vec3::new(r[1] as f32, r[2] as f32, r[3] as f32);
+    let total: f32 = samples.windows(2).map(|w| p(&w[0]).dist(p(&w[1]))).sum();
+    let spacing = (total / (MAX_WAYPOINTS - 1) as f32).max(2.0);
+    let mut out = vec![p(&samples[0])];
+    for r in &samples[1..] {
+        if p(r).dist(*out.last().unwrap()) >= spacing {
+            out.push(p(r));
+        }
+    }
+    let end = p(&samples[samples.len() - 1]);
+    if out.len() > 1 && out.last().unwrap().dist(end) < spacing {
+        out.pop();
+    }
+    if out.last().unwrap().dist(end) > 0.01 {
+        out.push(end);
+    }
+    if out.len() < 2 {
+        // A stationary or tiny looping path (a pan in place): the `cam` lines
+        // drive the camera; the nominal route only needs two distinct points.
+        let a = out[0];
+        out.push(Vec3::new(a.x, a.y, a.z + 0.01));
+    }
+    out
 }
 
 pub fn parse_bool(s: &str) -> Option<bool> {
@@ -429,7 +486,10 @@ impl ArcSpline {
             .max(lo + 1)
             .min(self.points.len());
         let mut best = scan(lo, hi);
-        if f64::from(best.1) > window_m {
+        if f64::from(best.1) > window_m
+            || (best.0 == lo && lo > 0)
+            || (best.0 + 1 == hi && hi < self.points.len())
+        {
             best = scan(0, self.points.len());
         }
         // Refine on the two neighbouring chords.
@@ -701,6 +761,36 @@ mod tests {
         assert!((off - 7.0).abs() < 0.05);
         assert!(ArcSpline::build(&wps[..1]).is_err());
         assert!(ArcSpline::build(&[wps[0], wps[0]]).is_err());
+    }
+
+    #[test]
+    fn spline_nearest_falls_back_when_best_hits_window_boundary() {
+        // Reproduces a single valid stutter frame advancing between window_m (60 m)
+        // and 2 * window_m (120 m) along city_30s_smoke at 100 km/h (27.78 m/s):
+        // previously the clamped boundary sample had distance <= 60 m and skipped
+        // the global fallback, producing a false ~54.5 m off-route error.
+        let route = FlightRoute::parse(SHIPPED_ROUTES[3].1).unwrap();
+        let sp = ArcSpline::build(&route.waypoints).unwrap();
+        let s_prev = 200.0;
+        let s_stutter = s_prev + 114.5;
+        let (found_s, dist) = sp.nearest(sp.sample_pos(s_stutter), s_prev, 60.0);
+        assert!(
+            dist < 0.05 && (found_s - s_stutter).abs() < 0.1,
+            "stutter step inside (60 m, 120 m] must not report false off-route: s={found_s} d={dist}"
+        );
+
+        // A backward jump inside (60 m, 120 m] must resolve to the true earlier s
+        // (so the verifier detects a backward step instead of misreporting off-route).
+        let s_back = s_prev - 90.0;
+        let (back_s, back_d) = sp.nearest(sp.sample_pos(s_back), s_prev, 60.0);
+        assert!(
+            back_d < 0.05 && (back_s - s_back).abs() < 0.1,
+            "backward jump must resolve accurately: s={back_s} d={back_d}"
+        );
+
+        // Genuine lateral off-route displacement is still reported accurately.
+        let (_, lateral_d) = sp.nearest(sp.sample_pos(s_prev + 10.0) + Vec3::new(0.0, 0.0, 12.0), s_prev, 60.0);
+        assert!((lateral_d - 12.0).abs() < 0.1, "lateral_d={lateral_d}");
     }
 
     #[test]

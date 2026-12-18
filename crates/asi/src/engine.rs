@@ -66,6 +66,9 @@ pub struct Plan {
     pub strict_sys_pause: bool,
     pub max_streaming_pause_ms: f64,
     pub max_frames: usize,
+    /// Optional fixed route timestamps (`t_s`) held AFTER the measured window
+    /// closes for non-invasive verification snapshots (never part of frames).
+    pub snapshot_times_s: Vec<f64>,
 }
 
 impl Plan {
@@ -95,6 +98,7 @@ impl Plan {
             look_at: None,
             yaw_deg: None,
             waypoints: Vec::new(),
+            camera_path: Vec::new(),
             ignored: Vec::new(),
         };
         let spline = ArcSpline::build(&[Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)])
@@ -108,6 +112,7 @@ impl Plan {
             strict_sys_pause,
             max_streaming_pause_ms,
             max_frames,
+            snapshot_times_s: Vec::new(),
         }
     }
 
@@ -264,6 +269,9 @@ pub enum Phase {
     Idle,
     Warmup,
     Measuring,
+    /// Post-measurement fixed-pose hold for non-invasive verification snapshots
+    /// (measured window is already closed; zero frames are added here).
+    Snapshots,
     Restoring,
     Releasing,
     Done,
@@ -293,6 +301,14 @@ pub struct Status {
     pub restore_pending: bool,
     /// A finished run waits in `take_result`.
     pub result_ready: bool,
+    /// Active post-measurement verification snapshot pose (`Some(idx)` in `Phase::Snapshots`).
+    pub snapshot_index: Option<u32>,
+    pub snapshot_total: u32,
+    /// Route timestamp `t_s` of the currently held snapshot pose.
+    pub snapshot_t_s: f64,
+    /// True once cut frames for the current snapshot pose have settled and the
+    /// worker may capture the client window.
+    pub snapshot_ready: bool,
 }
 
 /// A started run.
@@ -371,6 +387,10 @@ pub struct Engine {
     min_behind: Option<f32>,
     max_distance: f32,
     restore_wait_ms: f64,
+    snapshot_idx: usize,
+    snapshot_cut_left: u8,
+    snapshot_wait_ms: f64,
+    snapshot_stream_clear: bool,
     release_left: u8,
     restore_pending: Option<u64>,
     invalid: Option<String>,
@@ -426,10 +446,18 @@ impl Engine {
     }
 
     /// Ends an active warm-up or measurement as invalid (player and
-    /// environment are restored first).
+    /// environment are restored first), or cuts short the post-measurement
+    /// snapshot phase directly into restore without invalidating the completed
+    /// measurement.
     pub fn cancel(&mut self, reason: &str) {
-        if matches!(self.phase(), Phase::Warmup | Phase::Measuring) {
-            self.fail(reason);
+        match self.phase() {
+            Phase::Warmup | Phase::Measuring => self.fail(reason),
+            Phase::Snapshots => {
+                self.note(format!("verification snapshots aborted ({reason})"));
+                self.phase = Some(Phase::Restoring);
+                self.restore_wait_ms = 0.0;
+            }
+            _ => {}
         }
     }
 
@@ -469,6 +497,37 @@ impl Engine {
             measure_start_qpc: self.measure_start_qpc,
             restore_pending: self.restore_pending.is_some(),
             result_ready: self.result.is_some(),
+            snapshot_index: (self.phase() == Phase::Snapshots).then_some(self.snapshot_idx as u32),
+            snapshot_total: plan.map_or(0, |p| p.snapshot_times_s.len() as u32),
+            snapshot_t_s: plan
+                .and_then(|p| p.snapshot_times_s.get(self.snapshot_idx).copied())
+                .unwrap_or(0.0),
+            snapshot_ready: self.phase() == Phase::Snapshots
+                && self.snapshot_cut_left == 0
+                && self.snapshot_stream_clear,
+        }
+    }
+
+    /// Worker thread: steps past the currently held post-measurement snapshot
+    /// pose into the next snapshot pose (or `Phase::Restoring` after the last),
+    /// ignoring stale completions if a timeout already advanced past `expected_idx`.
+    pub fn advance_snapshot(&mut self, expected_idx: u32) {
+        if self.phase() != Phase::Snapshots || self.snapshot_idx != expected_idx as usize {
+            return;
+        }
+        self.step_snapshot();
+    }
+
+    fn step_snapshot(&mut self) {
+        let total = self.plan.as_ref().map_or(0, |p| p.snapshot_times_s.len());
+        self.snapshot_idx += 1;
+        if self.snapshot_idx >= total {
+            self.phase = Some(Phase::Restoring);
+            self.restore_wait_ms = 0.0;
+        } else {
+            self.snapshot_cut_left = CUT_FRAMES;
+            self.snapshot_wait_ms = 0.0;
+            self.snapshot_stream_clear = false;
         }
     }
 
@@ -499,6 +558,7 @@ impl Engine {
         let out = match self.phase() {
             Phase::Warmup => self.warmup_frame(f, dt_ms),
             Phase::Measuring => self.measure_frame(f, dt_ms, player_pos),
+            Phase::Snapshots => self.snapshot_frame(f, dt_ms),
             Phase::Restoring => self.restore_frame(dt_ms),
             Phase::Releasing => self.release_frame(),
             Phase::Idle | Phase::Done => None,
@@ -703,8 +763,20 @@ impl Engine {
             }
         }
         if self.route_t_s >= duration {
-            self.phase = Some(Phase::Restoring);
-            self.restore_wait_ms = 0.0;
+            let has_snaps = self
+                .plan
+                .as_ref()
+                .is_some_and(|p| !p.snapshot_times_s.is_empty());
+            if has_snaps && self.invalid.is_none() {
+                self.phase = Some(Phase::Snapshots);
+                self.snapshot_idx = 0;
+                self.snapshot_cut_left = CUT_FRAMES;
+                self.snapshot_wait_ms = 0.0;
+                self.snapshot_stream_clear = false;
+            } else {
+                self.phase = Some(Phase::Restoring);
+                self.restore_wait_ms = 0.0;
+            }
         }
         let p = self.plan.as_ref()?;
         Some(CameraWrite {
@@ -736,6 +808,48 @@ impl Engine {
             ));
             self.fail(reasons::PLAYER_FOLLOW_LOST);
         }
+    }
+
+    /// Holds one post-measurement fixed pose while the worker captures a
+    /// non-invasive PNG snapshot. Never appends to `self.frames` or alters the
+    /// sealed QPC measurement window. Times out after 3 s per pose so a stalled
+    /// capture can never block restore.
+    fn snapshot_frame(&mut self, f: &FrameInput, dt_ms: f64) -> Option<CameraWrite> {
+        const SNAPSHOT_POSE_TIMEOUT_MS: f64 = 3_000.0;
+        const SNAPSHOT_STREAM_SETTLE_MAX_MS: f64 = 1_500.0;
+        let (pose, roll_rad, fov, dof) = {
+            let p = self.plan.as_ref()?;
+            let Some(&t_s) = p.snapshot_times_s.get(self.snapshot_idx) else {
+                self.phase = Some(Phase::Restoring);
+                self.restore_wait_ms = 0.0;
+                return self.hold();
+            };
+            (p.pose(t_s), p.roll_rad(t_s), p.fov_deg(), p.disable_dof())
+        };
+        self.set_pose(pose, roll_rad);
+        let cut = self.snapshot_cut_left > 0;
+        if cut {
+            self.snapshot_cut_left -= 1;
+        } else {
+            self.snapshot_wait_ms += dt_ms;
+            if !self.snapshot_stream_clear
+                && ((f.sys_pause & STREAMING_BIT) == 0 || self.snapshot_wait_ms >= SNAPSHOT_STREAM_SETTLE_MAX_MS)
+            {
+                self.snapshot_stream_clear = true;
+                // Give the worker the full capture budget once streaming has settled.
+                self.snapshot_wait_ms = 0.0;
+            }
+            if self.snapshot_stream_clear && self.snapshot_wait_ms > SNAPSHOT_POSE_TIMEOUT_MS {
+                self.step_snapshot();
+            }
+        }
+        Some(CameraWrite {
+            pose: Some(pose),
+            roll_rad,
+            fov_deg: fov,
+            cut,
+            disable_dof: dof,
+        })
     }
 
     fn restore_frame(&mut self, dt_ms: f64) -> Option<CameraWrite> {
@@ -841,8 +955,16 @@ impl Engine {
     /// Order for the script thread (copied under the lock).
     pub fn order(&self) -> Order {
         match self.phase() {
-            Phase::Warmup | Phase::Measuring => {
-                let t_s = if self.phase() == Phase::Measuring { self.route_t_s } else { 0.0 };
+            Phase::Warmup | Phase::Measuring | Phase::Snapshots => {
+                let t_s = match self.phase() {
+                    Phase::Measuring => self.route_t_s,
+                    Phase::Snapshots => self
+                        .plan
+                        .as_ref()
+                        .and_then(|p| p.snapshot_times_s.get(self.snapshot_idx).copied())
+                        .unwrap_or(0.0),
+                    _ => 0.0,
+                };
                 Order::Run {
                     run_id: self.run_id,
                     kind: self.plan.as_ref().map(|p| p.kind),
@@ -932,6 +1054,7 @@ pub(crate) mod tests {
             spline,
             strict_sys_pause: false,
             max_streaming_pause_ms: 2000.0,
+            snapshot_times_s: Vec::new(),
         }
     }
 
@@ -1523,6 +1646,139 @@ seconds,x,y,z,pitch_deg,yaw_deg
         assert!(
             (last_elapsed - sum_dt).abs() < 1e-6,
             "sum(dt_ms) must telescope to elapsed_ms: {sum_dt} vs {last_elapsed}"
+        );
+    }
+
+    #[test]
+    fn post_measurement_snapshot_phase_holds_fixed_poses_without_altering_measured_frames() {
+        let mut sim = Sim::new();
+        let mut p = plan(SHIPPED_ROUTES[2].1);
+        p.snapshot_times_s = vec![0.0, p.duration_s() * 0.5];
+        sim.engine.start(p).unwrap();
+
+        let mut measured_at_snap_entry: Option<(usize, Option<u64>)> = None;
+        let mut captured_poses = Vec::new();
+        for _ in 0..10_000 {
+            sim.frame(16.0, 0, false, 1);
+            let st = sim.engine.status();
+            if st.phase == Phase::Snapshots {
+                if measured_at_snap_entry.is_none() {
+                    measured_at_snap_entry = Some((st.measured_frames, sim.engine.measure_end_qpc));
+                }
+                if st.snapshot_ready {
+                    let idx = st.snapshot_index.unwrap();
+                    captured_poses.push((idx, st.snapshot_t_s));
+                    // A stale completion for an older pose index must never skip the next pose.
+                    if idx > 0 {
+                        sim.engine.advance_snapshot(idx - 1);
+                        assert_eq!(sim.engine.status().snapshot_index, Some(idx));
+                    }
+                    sim.engine.advance_snapshot(idx);
+                }
+            }
+            if sim.engine.phase() == Phase::Done {
+                break;
+            }
+        }
+        let res = sim.engine.take_result().unwrap();
+        assert!(res.valid(), "{:?}", res.invalid_reason);
+        assert_eq!(captured_poses, vec![(0, 0.0), (1, 30.0)]);
+        let (frames_before_snaps, qpc_before_snaps) = measured_at_snap_entry.expect("entered Snapshots");
+        assert_eq!(res.frames.len(), frames_before_snaps, "snapshots must add zero measured frames");
+        assert_eq!(res.measure_end_qpc, qpc_before_snaps, "snapshots must not shift measure_end_qpc");
+
+        // Cancel during Phase::Snapshots cuts straight to Restoring without
+        // invalidating the completed measurement.
+        let mut sim2 = Sim::new();
+        let mut plan2 = plan(SHIPPED_ROUTES[2].1);
+        plan2.snapshot_times_s = vec![0.0, 30.0];
+        sim2.engine.start(plan2).unwrap();
+        let mut cancelled_in_snaps = false;
+        for _ in 0..10_000 {
+            sim2.frame(16.0, 0, false, 1);
+            if !cancelled_in_snaps && sim2.engine.phase() == Phase::Snapshots {
+                sim2.engine.cancel("user_abort");
+                assert_eq!(sim2.engine.phase(), Phase::Restoring);
+                cancelled_in_snaps = true;
+            }
+            if sim2.engine.phase() == Phase::Done {
+                break;
+            }
+        }
+        assert!(cancelled_in_snaps);
+        let res2 = sim2.engine.take_result().unwrap();
+        assert!(res2.valid(), "cancel in Snapshots must keep completed measurement valid");
+        assert!(res2.notes.iter().any(|n| n.contains("verification snapshots aborted")));
+
+        // End-to-end reproduction of PR #65: city_30s_smoke at 100 km/h with a
+        // valid 4.12 s stutter frame (~114.5 m single-frame advance) AND
+        // post-run snapshot poses jumping back to t=0s and t=15s. Every
+        // measured frame must stay on-route with zero backward steps.
+        let smoke_text = SHIPPED_ROUTES[3].1;
+        let smoke_route = FlightRoute::parse(smoke_text).unwrap();
+        let smoke_spline = benchflight_model::route::ArcSpline::build(&smoke_route.waypoints).unwrap();
+        let mut sim3 = Sim::new();
+        let mut plan3 = plan(smoke_text);
+        plan3.snapshot_times_s = vec![0.0, smoke_route.duration_s * 0.5];
+        sim3.engine.start(plan3).unwrap();
+        let mut injected_stutter = false;
+        for _ in 0..10_000 {
+            let dt = if !injected_stutter
+                && sim3.engine.phase() == Phase::Measuring
+                && sim3.engine.status().measured_frames == 40
+            {
+                injected_stutter = true;
+                4120.0
+            } else {
+                160.0
+            };
+            sim3.frame(dt, 0, false, 1);
+            let st = sim3.engine.status();
+            if st.phase == Phase::Snapshots && st.snapshot_ready {
+                sim3.engine.advance_snapshot(st.snapshot_index.unwrap());
+            }
+            if sim3.engine.phase() == Phase::Done {
+                break;
+            }
+        }
+        assert!(injected_stutter);
+        let res3 = sim3.engine.take_result().unwrap();
+        assert!(res3.valid(), "{:?}", res3.invalid_reason);
+        let mut prev_s = 0.0_f64;
+        let mut max_off = 0.0_f32;
+        let mut backward = 0usize;
+        for (i, f) in res3.frames.iter().enumerate() {
+            let (s, d) = smoke_spline.nearest(f.pos, prev_s, 60.0);
+            max_off = max_off.max(d);
+            if i > 0 && s + 5.0 < prev_s {
+                backward += 1;
+            }
+            prev_s = s;
+        }
+        assert!(
+            max_off <= 3.0 && backward == 0,
+            "stutter + snapshots must pass route_path: max_off={max_off:.3}m backward={backward}"
+        );
+    }
+
+    #[test]
+    fn plan_from_flight_pass_preserves_explicit_route_speed_mps() {
+        use benchflight_model::scenario::{EnvSchedule, EnvState, FlightPass};
+        use std::sync::Arc;
+        // city_brickell_50kmh_60s.flight has explicit speed_kmh = 50 on a longer spline (~1090 m).
+        let text = SHIPPED_ROUTES
+            .iter()
+            .find(|(name, _)| *name == "city_brickell_50kmh_60s.flight")
+            .unwrap()
+            .1;
+        let route = FlightRoute::parse(text).unwrap();
+        let expected_mps = 50.0 / 3.6;
+        let pass = Arc::new(FlightPass::from_route(route, EnvSchedule::constant(EnvState::default())).unwrap());
+        let p = Plan::from_pass(RunKind::Measured(1), pass, false, 2000.0, 20_000);
+        assert!(
+            (p.speed_mps() - expected_mps).abs() < 1e-6,
+            "got {}, expected {expected_mps}",
+            p.speed_mps()
         );
     }
 }

@@ -198,12 +198,14 @@ def read_track(path, override=None, stack=()):
         for key in ("weather", "weather_after_half"):
             if key in entry and entry[key] not in WEATHER:
                 raise ValueError(f"{key} must be one of {', '.join(WEATHER)}")
-        if flight_path is not None:
-            if "seconds" in entry or "speed_mps" in entry:
-                raise ValueError(f"{name}: a recorded path sets its own duration")
+        # A recorded path keeps its own duration unless the pass sets seconds
+        # or speed_mps: the replay is then stretched to fit (same path).
+        if flight_path is not None and "seconds" not in entry and "speed_mps" not in entry:
             requested_speed = None
             seconds = number(round(path_seconds), 8, 3600, "[path] duration")
         elif "speed_mps" in entry:
+            if route_length <= 0:
+                raise ValueError(f"{name}: speed_mps needs a route or path that moves")
             if "seconds" in entry:
                 raise ValueError(f"{name}: choose either seconds or speed_mps")
             requested_speed = number(

@@ -138,6 +138,13 @@ EXIT_CODES = {
     "frame_data": 18,
     "tooling": 19,
     "hook_not_loaded": 20,
+    "run_invalid": 21,
+    "setup_failed": 22,
+}
+# Exit codes the in-game DLL ends the game with in harness mode.
+GAME_EXIT_FAILURES = {
+    EXIT_CODES["run_invalid"]: "run_invalid",
+    EXIT_CODES["setup_failed"]: "setup_failed",
 }
 
 
@@ -610,6 +617,12 @@ def wait_for_scenario(game, run, args, passes, monitor, report):
                     return any(entry["status"] == "contaminated" for entry in entries)
             save_report(run / "run.json", report)
         if exited:
+            if code := GAME_EXIT_FAILURES.get(game.returncode):
+                raise RunFailure(
+                    code,
+                    f"the VIrage DLL ended {args.scenario} with {code} ({game.returncode})",
+                    game_exit_code=game.returncode,
+                )
             raise RunFailure(
                 "game_exited",
                 f"Victory exited during {args.scenario} ({game.returncode})",
