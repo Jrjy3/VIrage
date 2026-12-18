@@ -293,18 +293,8 @@ $expected = @('DllMain', 'InitializeASI', 'kelvaroq_on_title_mapped', 'victory_o
 if (-not $mod.Exports -or (Compare-Object -CaseSensitive @($mod.Exports | Sort-Object) @($expected | Sort-Object))) {
     throw "BenchFlight.asi exports $($mod.Exports -join ', '); expected exactly $($expected -join ', ')"
 }
-if (-not $SkipRunner) {
-    $runnerPe = Read-PeDirectories ([IO.File]::ReadAllBytes($binaries[1]))
-    Write-Host "BenchFlightRunner.exe imports: $($runnerPe.Imports -join ', ')"
-    $badRunnerCrt = $runnerPe.Imports | Where-Object {
-        $_ -match '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt-)'
-    }
-    if ($badRunnerCrt) {
-        throw "BenchFlightRunner.exe must not import dynamic CRT: $($badRunnerCrt -join ', ')"
-    }
-}
-
-# The runner: a plain console program, statically linked to the C runtime.
+# The runner (the companion app and its command line): statically linked to
+# the C runtime, and exports nothing.
 if (-not $SkipRunner) {
     $runner = Read-PeDirectories ([IO.File]::ReadAllBytes($binaries[1]))
     Write-Host "BenchFlightRunner.exe imports: $($runner.Imports -join ', ')"
