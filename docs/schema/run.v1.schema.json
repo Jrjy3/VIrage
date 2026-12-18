@@ -1498,7 +1498,7 @@
         "array",
         "null"
       ],
-      "description": "External collector metrics (metrics/<collector>.jsonl, docs/collectors.md) summarized over the run's sample window [capture_start_qpc_ns, capture_end_qpc_ns). first and last are the first and last samples in time order; delta = last - first is the total over the run of a counter that only grows (for example render.dropped_draws), max the peak of a level (for example render.pending_pipelines). null when no collector wrote a sample in the window.",
+      "description": "External collector metrics (metrics/<collector>.jsonl, docs/collectors.md) summarized over the run's sample window [capture_start_qpc_ns, capture_end_qpc_ns). first and last are the first and last samples of the window in time order; delta = last minus the metric's last sample at or before the window's start (null without such a sample, or when the value went down: a reset) is the total over the run of a counter that only grows (for example render.dropped_draws), max the peak of a level (for example render.pending_pipelines). null when no collector wrote a sample in the window.",
       "items": {
         "type": "object",
         "required": [
@@ -1549,7 +1549,10 @@
             "type": "number"
           },
           "delta": {
-            "type": "number"
+            "type": [
+              "number",
+              "null"
+            ]
           }
         },
         "additionalProperties": false

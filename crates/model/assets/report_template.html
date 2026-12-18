@@ -991,7 +991,8 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
       el('th', { class: 'l', text: 'Side' }), el('th', { class: 'l', text: 'File' }),
       el('th', { class: 'l', text: 'Collector' }), el('th', { class: 'l', text: 'Metric' }),
       el('th', { text: 'Samples' }), el('th', { text: 'Min' }), el('th', { text: 'Mean' }),
-      el('th', { text: 'P50' }), el('th', { text: 'P95' }), el('th', { text: 'Max' }))));
+      el('th', { text: 'P50' }), el('th', { text: 'P95' }), el('th', { text: 'Max' }),
+      el('th', { text: 'Last' }), el('th', { text: 'Delta' }))));
     const body = el('tbody');
     rows.forEach(function (it) {
       const c = it.c;
@@ -1000,7 +1001,9 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
         el('td', { class: 'l', text: c.collector }), el('td', { class: 'l', text: c.metric }),
         el('td', { text: fmt(c.samples, 0) }), el('td', { text: fmt(c.min, 3) }),
         el('td', { text: fmt(c.mean, 3) }), el('td', { text: fmt(c.p50, 3) }),
-        el('td', { text: fmt(c.p95, 3) }), el('td', { text: fmt(c.max, 3) })));
+        el('td', { text: fmt(c.p95, 3) }), el('td', { text: fmt(c.max, 3) }),
+        el('td', { text: fmt(c.last, 3) }),
+        el('td', { text: c.delta === null || c.delta === undefined ? 'n/a' : fmt(c.delta, 3) })));
     });
     t.append(body);
     document.getElementById('collectors').replaceChildren(t);

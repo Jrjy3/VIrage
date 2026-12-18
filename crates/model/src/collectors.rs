@@ -47,11 +47,15 @@ pub struct CollectorMetricSummary {
     pub p50: f64,
     pub p95: f64,
     pub max: f64,
-    /// The first and last samples in time order, and `last - first`: the
-    /// total over the window of a counter that only grows (dropped draws).
+    /// The first and last samples of the window in time order.
     pub first: f64,
     pub last: f64,
-    pub delta: f64,
+    /// `last - baseline`, the baseline being the metric's last sample at or
+    /// before the window's start: the total over the window of a counter that
+    /// only grows (dropped draws), drops before the first in-window sample
+    /// included. `None` without a baseline sample or when the counter went
+    /// down (a reset).
+    pub delta: Option<f64>,
     /// Downsampled `[t_s, value]` pairs relative to `start_qpc_ns`.
     pub series: Vec<[f64; 2]>,
 }
@@ -77,7 +81,7 @@ impl CollectorMetricSummary {
             "max": safe_round(self.max, 4),
             "first": safe_round(self.first, 4),
             "last": safe_round(self.last, 4),
-            "delta": safe_round(self.delta, 4),
+            "delta": self.delta.map(|d| safe_round(d, 4)),
             "series": self.series.iter().map(|&[t, v]| [safe_round(t, 4), safe_round(v, 4)]).collect::<Vec<_>>(),
         })
     }
@@ -194,8 +198,17 @@ pub fn summarize_window(
         return (Vec::new(), samples.len());
     }
     let mut grouped: BTreeMap<&str, Vec<(u64, f64)>> = BTreeMap::new();
+    // Per metric, the latest sample at or before the start: the counter's
+    // value when the window opened.
+    let mut baseline: BTreeMap<&str, (u64, f64)> = BTreeMap::new();
     let mut out_of_window = 0usize;
     for s in samples {
+        if s.qpc_ns <= start_qpc_ns {
+            let b = baseline.entry(s.metric.as_str()).or_insert((s.qpc_ns, s.value));
+            if s.qpc_ns >= b.0 {
+                *b = (s.qpc_ns, s.value);
+            }
+        }
         if s.qpc_ns >= start_qpc_ns && s.qpc_ns < end_qpc_ns {
             grouped.entry(s.metric.as_str()).or_default().push((s.qpc_ns, s.value));
         } else {
@@ -228,7 +241,7 @@ pub fn summarize_window(
             max: vals[vals.len() - 1],
             first,
             last,
-            delta: last - first,
+            delta: baseline.get(metric).map(|&(_, b)| last - b).filter(|d| *d >= 0.0),
             series: downsample(&series_all, MAX_SERIES_POINTS),
         });
     }

@@ -1352,6 +1352,45 @@ fn is_utc_ms(t: &str) -> bool {
         })
 }
 
+
+/// One `collectors` entry: the schema's members, and figures that agree with
+/// each other (`min <= p50 <= p95 <= max`, `first`/`last`/`mean` within
+/// `[min, max]`, `delta` null or not negative).
+fn collector_summary_ok(c: &Value) -> Result<(), String> {
+    const KEYS: [&str; 11] = ["collector", "metric", "samples", "min", "mean", "p50", "p95", "max", "first", "last", "delta"];
+    let o = c.as_object().ok_or("not an object")?;
+    if o.len() != KEYS.len() || !KEYS.iter().all(|k| o.contains_key(*k)) {
+        return Err(format!("members must be exactly {}", KEYS.join(", ")));
+    }
+    for k in ["collector", "metric"] {
+        if !o[k].as_str().is_some_and(|s| !s.is_empty()) {
+            return Err(format!("`{k}` must be a non-empty string"));
+        }
+    }
+    if !o["samples"].as_u64().is_some_and(|n| n >= 1) {
+        return Err("`samples` must be an integer >= 1".into());
+    }
+    let num = |k: &str| o[k].as_f64().ok_or_else(|| format!("`{k}` must be a number"));
+    let (min, mean, p50, p95, max, first, last) =
+        (num("min")?, num("mean")?, num("p50")?, num("p95")?, num("max")?, num("first")?, num("last")?);
+    // Figures are rounded to 4 decimals.
+    let eps = 1e-3;
+    let le = |a: f64, b: f64| a <= b + eps;
+    if !(le(min, p50) && le(p50, p95) && le(p95, max)) {
+        return Err("min <= p50 <= p95 <= max does not hold".into());
+    }
+    if ![mean, first, last].iter().all(|&v| le(min, v) && le(v, max)) {
+        return Err("mean, first and last must lie within [min, max]".into());
+    }
+    match &o["delta"] {
+        Value::Null => {}
+        d => match d.as_f64() {
+            Some(d) if d >= 0.0 => {}
+            _ => return Err("`delta` must be null or a number >= 0".into()),
+        },
+    }
+    Ok(())
+}
 /// Checks a document against the v1 run schema (members, types, and the
 /// invariants a consumer relies on). Returns every problem found.
 pub fn validate_run(doc: &Value) -> Result<(), Vec<String>> {
@@ -1464,6 +1503,18 @@ pub fn validate_run(doc: &Value) -> Result<(), Vec<String>> {
                 errs.push("an overlay that is off was never on screen".into());
             }
         }
+    }
+    // Absent or null in documents written before collector summaries existed.
+    match doc.get("collectors") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(list)) => {
+            for (i, c) in list.iter().enumerate() {
+                if let Err(e) = collector_summary_ok(c) {
+                    errs.push(format!("collectors[{i}]: {e}"));
+                }
+            }
+        }
+        Some(_) => errs.push("`collectors` must be null or an array".into()),
     }
     // Absent in documents written before it was recorded.
     match doc.get("story_intro") {
@@ -1734,6 +1785,32 @@ pub(crate) mod tests {
             r.set_frames(&parse_csv(&csv).unwrap());
         }
         r
+    }
+
+    #[test]
+    fn collector_summaries_are_checked() {
+        let c = Config::default();
+        let good = json!({"collector": "vodka", "metric": "render.dropped_draws", "samples": 3,
+            "min": 1.0, "mean": 2.0, "p50": 2.0, "p95": 3.0, "max": 3.0, "first": 1.0, "last": 3.0, "delta": 4.0});
+        let with = |v: Value| {
+            let mut doc = sample_report(1, 60.0, true).to_json(&c);
+            doc["collectors"] = v;
+            validate_run(&doc)
+        };
+        assert!(with(Value::Null).is_ok());
+        assert!(with(json!([good.clone()])).is_ok());
+        let mut null_delta = good.clone();
+        null_delta["delta"] = Value::Null;
+        assert!(with(json!([null_delta])).is_ok());
+        assert!(with(json!("garbage")).is_err());
+        for (k, v) in [("samples", json!(0)), ("p50", json!(9.0)), ("first", json!(0.5)), ("delta", json!(-1.0))] {
+            let mut bad = good.clone();
+            bad[k] = v;
+            assert!(with(json!([bad])).is_err(), "{k}");
+        }
+        let mut missing = good;
+        missing.as_object_mut().unwrap().remove("last");
+        assert!(with(json!([missing])).is_err());
     }
 
     #[test]
