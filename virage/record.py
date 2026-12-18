@@ -149,6 +149,9 @@ TRACKS = ROOT / "tracks"
 
 # Process exit codes and `run.json` `failure.code` values. Hosts rely on them:
 # docs/failures.md is the contract, and a published number keeps its meaning.
+# Failures before any pass started: they have no failure.pass (docs/failures.md).
+PRE_PASS_FAILURES = {"host_busy", "hook_not_loaded", "setup_failed"}
+
 EXIT_CODES = {
     "internal": 1,
     "usage": 2,
@@ -379,7 +382,6 @@ class LoadMonitor:
         raise RunFailure("host_busy", "Background CPU/GPU load stayed above limits; see load.jsonl")
 
 
-FLIGHT_WEATHER = {"sunny": 0x614A1F91, "overcast": 0xBB898D2D, "fog": 0xD61BDE01}
 # Longest a pass may take to reach its start and warm up after the previous one ends.
 PASS_TRANSITION_SECONDS = 90
 # Typical times outside the flights, for the announced duration only: measured on one
@@ -664,27 +666,6 @@ def inject_when_needed(game, run, dll, game_exe, port=None, wait=HOOK_TIMEOUT_SE
     return "port" if marker.exists() else "none"
 
 
-def wait_for_scout(game, run):
-    """The route scout: the game stays open until the player closes it."""
-    print(
-        "Scout: in the game, F9 marks the player's position, M records the camera, N drives; "
-        f"lines added to commands.txt place the player. Files: {run / 'scout'}. "
-        "Close the game to finish.",
-        flush=True,
-    )
-    deadline = time.monotonic() + HOOK_TIMEOUT_SECONDS
-    while game.poll() is None:
-        if deadline and (run / "virage-loaded.txt").is_file():
-            deadline = None
-        elif deadline and time.monotonic() >= deadline:
-            raise RunFailure(
-                "hook_not_loaded",
-                f"virage.dll did not load into the port: no virage-loaded.txt after "
-                f"{HOOK_TIMEOUT_SECONDS} s.",
-            )
-        time.sleep(1)
-
-
 def run_wpr(instance, *arguments, timeout):
     executable = Path(os.environ["SystemRoot"]) / "System32" / "wpr.exe"
     result = subprocess.run(
@@ -751,48 +732,6 @@ def pass_report(index, settings):
     return entry
 
 
-def pass_environment(index, settings, run):
-    """The plugin's settings for pass `index`, as BENCHMARK_P<index>_<NAME>. A camera
-    path from the track is written to `run` for the plugin to read."""
-    values = {
-        "SCENARIO_SECONDS": settings.seconds,
-        "FLIGHT_START": " ".join(map(str, settings.flight_start)),
-        "FLIGHT_END": " ".join(map(str, settings.flight_end)),
-        "FLIGHT_TRACE": int(bool(settings.flight_trace)),
-        # The plugin still has stationary, from-spawn and game-input routes; tracks keep them off.
-        "FLIGHT_STATIONARY": 0,
-        "FLIGHT_FROM_SPAWN": 0,
-        "FLIGHT_INPUT": 0,
-        "FLIGHT_INPUT_REPOSITION": 0,
-        "FLIGHT_SMOOTH": int(settings.flight_motion in {"smooth", "camera"}),
-        "FLIGHT_ACTOR": 0,
-        "FLIGHT_CAMERA": int(settings.flight_motion == "camera"),
-        "FLIGHT_HOUR": settings.flight_hour,
-        "FLIGHT_HOUR_AFTER_HALF": (
-            settings.flight_hour
-            if settings.flight_hour_after_half is None
-            else settings.flight_hour_after_half
-        ),
-        "FLIGHT_WEATHER": FLIGHT_WEATHER.get(settings.flight_weather, 0),
-        "FLIGHT_WEATHER_AFTER_HALF": FLIGHT_WEATHER.get(settings.flight_weather_after_half, 0),
-        "FLIGHT_STEP_MS": settings.flight_step_ms,
-    }
-    if settings.flight_hour_changes:
-        values["FLIGHT_HOUR_CHANGES"] = ";".join(
-            f"{round(at * 1000)}:{hour}" for at, hour in settings.flight_hour_changes
-        )
-    if settings.flight_path is not None:
-        path_file = run / f"p{index}-path.csv"
-        path_file.write_bytes(camera_path_csv(settings.flight_path))
-        values["FLIGHT_PATH"] = str(path_file)
-    if settings.flight_via:
-        values["FLIGHT_VIA"] = ";".join(" ".join(map(str, point)) for point in settings.flight_via)
-    for name in ("pedestrian_density", "vehicle_density"):
-        if name in settings.densities:
-            values[f"FLIGHT_{name.upper()}"] = round(settings.densities[name] * 1000)
-    return {f"BENCHMARK_P{index}_{key}": str(value) for key, value in values.items()}
-
-
 def add_loader(dll, mods_dir, report):
     """Puts virage.dll in the port's mods folder for this run; nothing else changes."""
     # The track copy is the runner's own: a leftover one stops the run before this.
@@ -829,11 +768,8 @@ def record(args, passes):
     game_exe = check_file(args.game)
     executable_digest = digest(executable)
     # The game is always started with no save, straight into the world, by the VIrage DLL,
-    # which then flies the track and writes a run document per pass. The route scout still
-    # comes from the DLL of v0.7 until the unified DLL records routes too (#45).
-    boot_dll = check_file(
-        args.tools.resolve() / ("virage-scout.dll" if args.scout else "virage.dll")
-    )
+    # which then flies the track and writes a run document per pass.
+    boot_dll = check_file(args.tools.resolve() / "virage.dll")
     runner = check_file(args.tools.resolve() / "BenchFlightRunner.exe")
     build = {
         "executable_sha256": executable_digest,
@@ -970,37 +906,23 @@ def record(args, passes):
         shutil.copy2(boot_dll, run_dll)
         dll_list = str(run_dll)
         environment.update(VICTORY_GAME_DIR=str(game_exe.parent), BENCHMARK_GAME_EXE=str(game_exe))
-        if args.scout:
-            # The DLL of v0.7 opens the game on the track's first pass, for the scout only.
-            scout_dir = run / "scout"
-            scout_dir.mkdir()
-            environment.update(pass_environment(1, first, run))
-            environment.update(
-                BENCHMARK_PASS_COUNT="1",
-                BENCHMARK_CAMERA_ONLY="1",
-                VIRAGE_FLIGHT="0",
-                VIRAGE_SCOUT="1",
-                BENCHMARK_SCOUT_DIR=str(scout_dir),
-            )
-            report["mode"] = "scout"
-        else:
-            # The VIrage DLL reads the track itself, flies every pass in this one game, writes
-            # a run document per pass into the run and ends the game with the run's exit code.
-            # The DLL reads a track only below its own folder: the run's, or the mods folder.
-            dll_root = mods_dir or run
-            track = copy_track(args.track_path, dll_root / TRACK_COPY)
-            if mods_dir:
-                # Removed at the end, whatever happens from here on.
-                added.append(TRACK_COPY)
-            environment.update(
-                BENCHFLIGHT_ROUTE=track.relative_to(dll_root).as_posix(),
-                BENCHFLIGHT_SERIES_DIR=str(run / SESSION_DIR),
-                BENCHFLIGHT_AUTO="1",
-                BENCHFLIGHT_EXIT="1",
-                BENCHFLIGHT_RUNS="1",
-                BENCHFLIGHT_WARMUP_RUNS="0",
-                BENCHFLIGHT_OVERLAY="off",
-            )
+        # The VIrage DLL reads the track itself, flies every pass in this one game, writes
+        # a run document per pass into the run and ends the game with the run's exit code.
+        # The DLL reads a track only below its own folder: the run's, or the mods folder.
+        dll_root = mods_dir or run
+        track = copy_track(args.track_path, dll_root / TRACK_COPY)
+        if mods_dir:
+            # Removed at the end, whatever happens from here on.
+            added.append(TRACK_COPY)
+        environment.update(
+            BENCHFLIGHT_ROUTE=track.relative_to(dll_root).as_posix(),
+            BENCHFLIGHT_SERIES_DIR=str(run / SESSION_DIR),
+            BENCHFLIGHT_AUTO="1",
+            BENCHFLIGHT_EXIT="1",
+            BENCHFLIGHT_RUNS="1",
+            BENCHFLIGHT_WARMUP_RUNS="0",
+            BENCHFLIGHT_OVERLAY="off",
+        )
         # The VIrage DLL skips the startup screens: no key is needed.
         environment.update(VICTORY_CONTROLS="keyboard", VICTORY_KEYS="")
         for setting in ("VICTORY_KEYS_FROM", "VICTORY_INPUT_REPLAY"):
@@ -1032,8 +954,6 @@ def record(args, passes):
         # reads the DLL list loads the same file earlier, from the same path, so the two
         # are one module; with --mods-dir the port loads its own copy instead.
         inject_dll = not args.no_inject and not mods_dir
-        if inject_dll:
-            environment["BENCHMARK_BOOT_FALLBACK"] = "1"
         report["launch"]["inject"] = inject_dll
         if mods_dir:
             # The DLL writes its log next to it: brought into the run at the end, unless the
@@ -1042,15 +962,13 @@ def record(args, passes):
             add_loader(boot_dll, mods_dir, report)
             report["launch"]["mods_dir"]["added"].extend(added)
             added = report["launch"]["mods_dir"]["added"]
-            environment["BENCHMARK_BOOT_FALLBACK"] = "1"
         with (
             (run / "load.jsonl").open("w", encoding="utf-8") as load_log,
             (run / "load.stderr.log").open("wb") as load_errors,
             (run / "victory.log").open("wb") as game_log,
         ):
             monitor = LoadMonitor(load_log, load_errors, runner)
-            if not args.scout:
-                monitor.wait_for_idle(args)
+            monitor.wait_for_idle(args)
             if args.wpr:
                 instance = f"VIrage-{run.name}"
                 try:
@@ -1092,12 +1010,8 @@ def record(args, passes):
                 )
                 if xel_port and port.host_pid:
                     report["launch"]["host_pid"] = port.host_pid
-            if args.scout:
-                wait_for_scout(game, run)
-                report["status"] = "complete"
-            else:
-                samples = wait_for_session(game, run, args, passes, monitor, report, port)
-                report["status"] = "complete"
+            samples = wait_for_session(game, run, args, passes, monitor, report, port)
+            report["status"] = "complete"
     except KeyboardInterrupt:
         report.update(
             status="cancelled", reason="Interrupted by operator", failure={"code": "cancelled"}
@@ -1147,57 +1061,58 @@ def record(args, passes):
                     run_wpr(wpr_instance, "-cancel", timeout=30)
                 except (OSError, RuntimeError, subprocess.SubprocessError) as cleanup_error:
                     report["wpr"]["cleanup_error"] = str(cleanup_error)
-        if not args.scout:
-            try:
-                read_documents(run, report, samples)
-            except (OSError, UnicodeError, ValueError, KeyError, TypeError) as error:
-                reason = f"Cannot read the run documents: {error}"
-                if report["status"] == "complete":
-                    report.update(status="failed", reason=reason, failure={"code": "frame_data"})
-                else:
-                    # The run had already failed: keep that cause, note this one.
-                    report.setdefault("cleanup_errors", []).append(reason)
-            if report["status"] in {"failed", "cancelled"}:
-                statuses = [entry["status"] for entry in report["passes"]]
-                if "failed" in statuses:
-                    # A document that is not valid, or not its pass: that pass stopped the run.
-                    stopped = report["passes"][statuses.index("failed")]
-                elif "not_run" in statuses:
-                    # The pass the game was in: the first without a document. Later ones
-                    # never started and stay not_run.
-                    stopped = report["passes"][statuses.index("not_run")]
-                    stopped["status"] = report["status"]
-                else:
-                    stopped = None
-                if stopped and "failure" in report:
-                    report["failure"].setdefault("pass", stopped["index"])
+        try:
+            read_documents(run, report, samples)
+        except (OSError, UnicodeError, ValueError, KeyError, TypeError) as error:
+            reason = f"Cannot read the run documents: {error}"
             if report["status"] == "complete":
-                statuses = [entry["status"] for entry in report["passes"]]
-                if mismatch := next(
-                    (entry for entry in report["passes"] if "mismatch" in entry), None
-                ):
-                    report.update(
-                        status="failed",
-                        reason=f"Pass {mismatch['index']}: {mismatch['mismatch']}",
-                        failure={"code": "scenario_mismatch", "pass": mismatch["index"]},
-                    )
-                elif "not_run" in statuses:
-                    report.update(
-                        status="failed",
-                        reason=f"The VIrage DLL wrote {len(statuses) - statuses.count('not_run')} "
-                        f"of {len(statuses)} run documents",
-                        failure={"code": "frame_data"},
-                    )
-                elif "failed" in statuses:
-                    failed = statuses.index("failed")
-                    report.update(
-                        status="failed",
-                        reason=f"Pass {failed + 1} is not valid: "
-                        f"{report['passes'][failed].get('invalid_reason')}",
-                        failure={"code": "run_invalid", "pass": failed + 1},
-                    )
-                elif "contaminated" in statuses:
-                    report["status"] = "contaminated"
+                report.update(status="failed", reason=reason, failure={"code": "frame_data"})
+            else:
+                # The run had already failed: keep that cause, note this one.
+                report.setdefault("cleanup_errors", []).append(reason)
+        if report["status"] in {"failed", "cancelled"}:
+            statuses = [entry["status"] for entry in report["passes"]]
+            if "failed" in statuses:
+                # A document that is not valid, or not its pass: that pass stopped the run.
+                stopped = report["passes"][statuses.index("failed")]
+            elif (
+                game is not None
+                and "not_run" in statuses
+                and report.get("failure", {}).get("code") not in PRE_PASS_FAILURES
+            ):
+                # The pass the game was in: the first without a document. Later ones
+                # never started and stay not_run.
+                stopped = report["passes"][statuses.index("not_run")]
+                stopped["status"] = report["status"]
+            else:
+                stopped = None
+            if stopped and "failure" in report:
+                report["failure"].setdefault("pass", stopped["index"])
+        if report["status"] == "complete":
+            statuses = [entry["status"] for entry in report["passes"]]
+            if mismatch := next((entry for entry in report["passes"] if "mismatch" in entry), None):
+                report.update(
+                    status="failed",
+                    reason=f"Pass {mismatch['index']}: {mismatch['mismatch']}",
+                    failure={"code": "scenario_mismatch", "pass": mismatch["index"]},
+                )
+            elif "not_run" in statuses:
+                report.update(
+                    status="failed",
+                    reason=f"The VIrage DLL wrote {len(statuses) - statuses.count('not_run')} "
+                    f"of {len(statuses)} run documents",
+                    failure={"code": "frame_data"},
+                )
+            elif "failed" in statuses:
+                failed = statuses.index("failed")
+                report.update(
+                    status="failed",
+                    reason=f"Pass {failed + 1} is not valid: "
+                    f"{report['passes'][failed].get('invalid_reason')}",
+                    failure={"code": "run_invalid", "pass": failed + 1},
+                )
+            elif "contaminated" in statuses:
+                report["status"] = "contaminated"
         port_log = port_log_path(run / "victory.log")
         if port_log and port_log.is_file() and port_log.resolve().parent != run.resolve():
             try:
@@ -1294,12 +1209,6 @@ def main():
     # Before 0.7 injection was opt-in; it is the default now.
     parser.add_argument("--inject", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
-        "--scout",
-        action="store_true",
-        help="Start the game with the route scout instead of a benchmark, to write a track "
-        "by playing (docs/scenarios.md); --track is then optional",
-    )
-    parser.add_argument(
         "--startup-timeout",
         type=int,
         default=300,
@@ -1324,10 +1233,8 @@ def main():
         help="Highest busiest-GPU-engine %% from other programs before and during the run",
     )
     args = parser.parse_args()
-    if args.track is None and not args.scout:
+    if args.track is None:
         parser.error("the following arguments are required: --track")
-    if args.scout:
-        args.track = args.track or "virage-reference"
     if args.startup_timeout < 1 or args.idle_timeout < 1:
         parser.error("Timeouts must be positive")
     if not all(0 <= value <= 100 for value in (args.max_background_cpu, args.max_background_gpu)):

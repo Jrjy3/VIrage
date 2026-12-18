@@ -21,11 +21,10 @@ LICENSES
 
 VIrage's own code is under the GNU General Public License, version 3 or later
 (GPL-3.0-or-later, licenses\VIrage.txt).
-tools\virage.dll is built from VIrage's Rust sources with the windows-sys crate
-(MIT, licenses\windows-sys.txt). tools\BenchFlightRunner.exe links Rust crates
-whose notices and full license texts are in licenses\THIRD_PARTY_LICENSES.txt.
-Native addresses come from ScriptHook VI's GTA VI NativeDB
-(https://github.com/modpapi/scripthook-vi, CC BY 4.0).
+tools\virage.dll and tools\BenchFlightRunner.exe are built from VIrage's Rust
+sources. The notices and full license texts of the Rust crates compiled into
+them are in licenses\THIRD_PARTY_LICENSES.txt (windows-sys also in
+licenses\windows-sys.txt).
 licenses\ also holds the licenses of Python and the libraries included.
 
 VIrage is not affiliated with the game's publisher. No game files are included.

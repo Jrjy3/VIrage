@@ -1,6 +1,5 @@
-"""Build the VIrage DLL (crates/asi), the route scout's DLL (crates/virage, until the
-unified DLL records routes) and BenchFlightRunner.exe (crates/gui) into the tools folder
-the runner uses."""
+"""Build the VIrage DLL (crates/asi) and BenchFlightRunner.exe (crates/gui) into the tools
+folder the runner uses."""
 
 import argparse
 import os
@@ -30,8 +29,9 @@ def prepare(root):
     # the same file with the interactive features for the runner's own crates.
     build("-p", "benchflight-asi", "--no-default-features")
     shutil.copy2(release / "benchflight.dll", output)
-    build("-p", "virage", "-p", "benchflight-gui")
-    shutil.copy2(release / "virage.dll", root / "virage-scout.dll")
+    build("-p", "benchflight-gui")
+    # The route scout's DLL of v0.7, until 1.0: gone with --scout (#106 brings it back).
+    (root / "virage-scout.dll").unlink(missing_ok=True)
     # check-idle samples the background load (LoadMonitor in record.py).
     shutil.copy2(release / "BenchFlightRunner.exe", root / "BenchFlightRunner.exe")
     # Tools from before 0.7 (ScriptHook VI and its plugins) are no longer used.

@@ -18,7 +18,8 @@
      no C runtime DLL (static CRT), no graphics DLL and no pdh.dll (DXGI and
      PDH are loaded at run time from System32 only, nothing is hooked); under
      -Headless also no user32.dll or gdi32.dll; exactly the exports DllMain,
-     InitializeASI, kelvaroq_on_title_mapped and victory_on_title_mapped,
+     InitializeASI, kelvaroq_on_title_mapped, victory_on_title_mapped,
+     virage_expect_title_mapped and virage_on_title_mapped,
      compared case-sensitively, from the whole export address table (no
      ordinal-only export, no forwarder). Both binaries must be x64 (COFF
      machine 0x8664), with every section inside the file and every address
@@ -289,7 +290,7 @@ $forbidden = $mod.Imports | Where-Object {
     ($Headless -and $_ -match '^(user32|gdi32)\.dll$')
 }
 if ($forbidden) { throw "BenchFlight.asi must not import: $($forbidden -join ', ')" }
-$expected = @('DllMain', 'InitializeASI', 'kelvaroq_on_title_mapped', 'victory_on_title_mapped')
+$expected = @('DllMain', 'InitializeASI', 'kelvaroq_on_title_mapped', 'victory_on_title_mapped', 'virage_expect_title_mapped', 'virage_on_title_mapped')
 if (-not $mod.Exports -or (Compare-Object -CaseSensitive @($mod.Exports | Sort-Object) @($expected | Sort-Object))) {
     throw "BenchFlight.asi exports $($mod.Exports -join ', '); expected exactly $($expected -join ', ')"
 }
@@ -317,6 +318,8 @@ Copy-Item (Join-Path $repo $iniSource) (Join-Path $mods 'BenchFlight.ini')
 Copy-Item (Join-Path $repo 'routes\*.flight') (Join-Path $mods 'routes')
 if (-not $SkipRunner) { Copy-Item $binaries[1] $dist }
 Copy-Item (Join-Path $repo 'LICENSE') $dist
+# For port developers: the hand-off header and the title ranges the DLL writes.
+Copy-Item (Join-Path $repo 'sdk') (Join-Path $dist 'sdk') -Recurse
 Copy-Item (Join-Path $repo 'THIRD_PARTY_LICENSES.txt') $dist
 if (Test-Path (Join-Path $repo 'README.md')) { Copy-Item (Join-Path $repo 'README.md') $dist }
 

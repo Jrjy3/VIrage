@@ -49,7 +49,6 @@ def launch(tmp_path, monkeypatch, write_track):
             "port/victory.exe",
             "game/game.exe",
             "tools/virage.dll",
-            "tools/virage-scout.dll",
             "tools/BenchFlightRunner.exe",
             "title/7952987A/settings.ini",
             "title/7952987A/saves/slot/save.dat",
@@ -156,22 +155,6 @@ def test_run_starts_directly_with_virage_dll(launch, monkeypatch):
     assert "VICTORY_KEYS_FILE" not in environment and "KELVAROQ_KEYS_FILE" not in environment
 
 
-def test_scout_opens_the_game_until_it_closes(launch, tmp_path):
-    code, report = launch("scout", "--scout")
-    assert (code, report["status"]) == (0, "complete"), report.get("reason")
-    assert report["mode"] == "scout"
-    [environment] = launch.environments
-    run = Path(environment["BENCHMARK_RUN_DIR"])
-    # The scout still runs on the DLL of v0.7.
-    assert report["build"]["virage_dll_sha256"] == record.digest(
-        tmp_path / "tools/virage-scout.dll"
-    )
-    assert "BENCHFLIGHT_ROUTE" not in environment
-    assert environment["VIRAGE_SCOUT"] == "1" and environment["VIRAGE_FLIGHT"] == "0"
-    assert environment["BENCHMARK_SCOUT_DIR"] == str(run / "scout")
-    assert (run / "scout").is_dir()
-
-
 def test_background_load_contaminates_the_run(launch, monkeypatch):
     monkeypatch.setattr(FakeMonitor, "overloaded", True)
     code, report = launch("loaded")
@@ -276,7 +259,7 @@ def test_default_port_settings(launch):
     assert environment["VICTORY_DATA_DIR"] == environment["KELVAROQ_DATA_DIR"]
     assert report["launch"]["load_dlls_env"] == ["VICTORY_LOAD_DLLS", "KELVAROQ_LOAD_DLLS"]
     assert report["launch"]["env_prefix"] == ["VICTORY_", "KELVAROQ_"]
-    assert environment["BENCHMARK_BOOT_FALLBACK"] == "1"
+    assert "BENCHMARK_BOOT_FALLBACK" not in environment
 
 
 def test_other_port_variables(launch):
@@ -298,7 +281,7 @@ def test_mods_dir_holds_the_loader_for_the_run_only(launch, tmp_path, monkeypatc
     code, report = launch(mode, "--mods-dir", str(mods))
     assert code == number, report.get("reason")
     [environment] = launch.environments
-    assert environment["BENCHMARK_BOOT_FALLBACK"] == "1"
+    assert "BENCHMARK_BOOT_FALLBACK" not in environment
     assert report["launch"]["mods_dir"] == {
         "path": str(mods.resolve()),
         "present": ["trainer.dll"],
@@ -325,6 +308,9 @@ def test_port_that_never_loads_the_hook(launch, monkeypatch):
     speed_up_timeouts(monkeypatch, 100)
     code, report = launch("no_hook")
     assert (code, report["failure"]["code"]) == (20, "hook_not_loaded"), report["reason"]
+    # No pass had started: no failure.pass, and no pass is marked failed.
+    assert "pass" not in report["failure"]
+    assert {entry["status"] for entry in report["passes"]} == {"not_run"}
 
 
 def test_unknown_track_is_a_usage_error():
@@ -351,7 +337,7 @@ def test_inject_loads_virage_dll_when_the_port_does_not(launch, monkeypatch, tmp
     [environment] = launch.environments
     # By default the runner loads virage.dll itself, the same file as in the port's list.
     assert environment["VICTORY_LOAD_DLLS"].endswith("virage.dll")
-    assert environment["BENCHMARK_BOOT_FALLBACK"] == "1"
+    assert "BENCHMARK_BOOT_FALLBACK" not in environment
     assert report["launch"]["inject"] == "injected"
     [(pid, dll)] = calls
     assert pid > 0 and dll == environment["VICTORY_LOAD_DLLS"]
