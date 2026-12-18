@@ -315,6 +315,8 @@ Copy-Item $binaries[0] (Join-Path $mods 'BenchFlight.asi')
 $iniSource = if ($Headless) { 'BenchFlight.headless.ini' } else { 'BenchFlight.ini' }
 Copy-Item (Join-Path $repo $iniSource) (Join-Path $mods 'BenchFlight.ini')
 Copy-Item (Join-Path $repo 'routes\*.flight') (Join-Path $mods 'routes')
+# Tracks, with the zones they include: a launcher flies them by relative path (docs/launcher.md).
+Copy-Item (Join-Path $repo 'tracks') (Join-Path $mods 'tracks') -Recurse
 if (-not $SkipRunner) { Copy-Item $binaries[1] $dist }
 Copy-Item (Join-Path $repo 'LICENSE') $dist
 Copy-Item (Join-Path $repo 'THIRD_PARTY_LICENSES.txt') $dist

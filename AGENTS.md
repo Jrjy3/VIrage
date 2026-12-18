@@ -8,6 +8,7 @@
 | Run or edit an in-game scenario or track | [Scenarios](docs/scenarios.md) |
 | Read, filter or compare captures | [Results](docs/results.md) |
 | Edit code, build plugins or diagnose a freeze | [Development](docs/development.md) |
+| Run a benchmark from a port's own launcher, without Python | [Launcher contract](docs/launcher.md) |
 | Handle a run's exit code or failure in a tool or launcher | [Failure codes](docs/failures.md) |
 | A run failed or the game shows an error screen | [Troubleshooting](docs/troubleshooting.md) |
 | Open an issue or a pull request, review, merge | [Contributing](docs/contributing.md) |
