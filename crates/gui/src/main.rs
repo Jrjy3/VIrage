@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 The BenchFlight contributors
-//! `BenchFlightRunner`: the command-line part of the companion runner.
+//! `BenchFlightRunner`: companion runner (native Windows `egui` GUI + cross-platform CLI).
 //!
+//! - `(no arguments on Windows)` or `gui` / `--gui` opens the native `egui`
+//!   companion GUI (port profiles, read-only game folder guard, non-destructive
+//!   mod install with INI backup, multi-process series orchestration, live host
+//!   idle check, results table, live A/B settings diff, one-click `report.html`).
 //! - `verify <run.json | series folder>...` checks run documents (with the
 //!   CSV and the route file next to them) and the series summary with
 //!   `benchflight_model::verify`.
@@ -14,10 +18,18 @@
 //!   (numbers only, no process names) and waits until the host is idle or
 //!   streams JSONL samples with `--stream`.
 //!
-//! Exit codes: 0 every check passed / host idle / report written, 1 a check
-//! failed or host busy/timed out, 2 a usage or file-read error, 3 a runtime
-//! counter/sampling error in `check-idle`. The graphical runner (port
-//! profiles, install, series and A/B runs) is planned (`docs/ROADMAP.md`, F3).
+//! Exit codes: 0 every check passed / host idle / report written / GUI closed,
+//! 1 a check failed or host busy/timed out, 2 a usage or file-read error, 3 a
+//! runtime counter/sampling or GUI launch error.
+
+mod app_state;
+#[cfg(windows)]
+mod gui_app;
+#[cfg(windows)]
+mod gui_theme;
+mod installer;
+mod orchestrator;
+mod results;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -34,6 +46,12 @@ use serde_json::Value;
 use serde_json::json;
 
 const USAGE: &str = "\
+BenchFlightRunner [gui | --gui]
+    Opens the native Windows companion GUI (default when launched with no
+    arguments on Windows). Manages port profiles, non-destructive mod install
+    with INI backup, multi-process series runs, host idle checks, verification,
+    live A/B settings diff, and one-click report.html generation.
+
 BenchFlightRunner verify <run_NN.json | series folder>... [--official <sha256>]... [--restore-tolerance <m>]
     Checks run documents with their CSV and route file, and in a folder also
     series_summary.json. Exit code 0 when every check passes, 1 otherwise.
@@ -67,7 +85,7 @@ BenchFlightRunner check-idle [--timeout <secs>] [--interval-ms <ms>] [--consecut
 
 /// Why a command could not run (exit code 2 with `USAGE`).
 #[derive(Debug, PartialEq)]
-struct UsageError(String);
+pub(crate) struct UsageError(pub(crate) String);
 
 /// Top-level CLI error distinguishing bad arguments (exit 2 + `USAGE`) from
 /// runtime/counter failures (exit 3, single-line diagnostic on stderr).
@@ -84,30 +102,30 @@ impl From<UsageError> for CliError {
 }
 
 #[derive(Debug, Default, PartialEq)]
-struct VerifyArgs {
-    paths: Vec<PathBuf>,
-    official: Vec<String>,
-    restore_tolerance_m: Option<f64>,
+pub(crate) struct VerifyArgs {
+    pub(crate) paths: Vec<PathBuf>,
+    pub(crate) official: Vec<String>,
+    pub(crate) restore_tolerance_m: Option<f64>,
 }
 
 #[derive(Debug, Default, PartialEq)]
-struct ReportArgs {
-    folders: Vec<PathBuf>,
-    out: Option<PathBuf>,
+pub(crate) struct ReportArgs {
+    pub(crate) folders: Vec<PathBuf>,
+    pub(crate) out: Option<PathBuf>,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq)]
-struct CheckIdleArgs {
-    timeout_s: f64,
-    interval_ms: u64,
-    consecutive: u32,
-    max_cpu_pct: f64,
-    max_gpu_pct: f64,
-    max_vram_mib: Option<f64>,
-    min_ram_mib: f64,
-    exclude_pids: Vec<u32>,
-    stream: bool,
+pub(crate) struct CheckIdleArgs {
+    pub(crate) timeout_s: f64,
+    pub(crate) interval_ms: u64,
+    pub(crate) consecutive: u32,
+    pub(crate) max_cpu_pct: f64,
+    pub(crate) max_gpu_pct: f64,
+    pub(crate) max_vram_mib: Option<f64>,
+    pub(crate) min_ram_mib: f64,
+    pub(crate) exclude_pids: Vec<u32>,
+    pub(crate) stream: bool,
 }
 
 impl Default for CheckIdleArgs {
@@ -128,6 +146,7 @@ impl Default for CheckIdleArgs {
 
 #[derive(Debug, PartialEq)]
 enum Command {
+    Gui,
     Verify(VerifyArgs),
     Report(ReportArgs),
     CheckIni(PathBuf),
@@ -139,9 +158,13 @@ enum Command {
 fn parse_args(args: &[String]) -> Result<Command, UsageError> {
     let err = |m: &str| Err(UsageError(m.to_owned()));
     let Some((cmd, rest)) = args.split_first() else {
-        return Ok(Command::Help);
+        return Ok(if cfg!(windows) { Command::Gui } else { Command::Help });
     };
     match cmd.as_str() {
+        "gui" | "--gui" => match rest {
+            [] => Ok(Command::Gui),
+            [other, ..] => Err(UsageError(format!("unexpected argument {other}"))),
+        },
         "help" | "--help" | "-h" | "/?" => Ok(Command::Help),
         "verify" => {
             let mut a = VerifyArgs::default();
@@ -276,22 +299,22 @@ fn check_ini(text: &str) -> (String, Vec<String>) {
 /// directly in unit tests on every platform).
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, PartialEq)]
-struct IdleReading {
-    qpc_ticks: u64,
-    qpc_hz: u64,
-    qpc_ns: Option<u64>,
-    interval_s: f64,
-    background_cpu_pct: f64,
-    background_gpu_pct: Option<f64>,
-    vram_other_mib: Option<f64>,
-    ram_total_mib: f64,
-    ram_other_mib: f64,
-    ram_available_mib: f64,
-    process_count: u32,
-    gpu_status: String,
-    vram_status: String,
-    invalid_gpu_counters: u32,
-    sampling_cost_ms: f64,
+pub(crate) struct IdleReading {
+    pub(crate) qpc_ticks: u64,
+    pub(crate) qpc_hz: u64,
+    pub(crate) qpc_ns: Option<u64>,
+    pub(crate) interval_s: f64,
+    pub(crate) background_cpu_pct: f64,
+    pub(crate) background_gpu_pct: Option<f64>,
+    pub(crate) vram_other_mib: Option<f64>,
+    pub(crate) ram_total_mib: f64,
+    pub(crate) ram_other_mib: f64,
+    pub(crate) ram_available_mib: f64,
+    pub(crate) process_count: u32,
+    pub(crate) gpu_status: String,
+    pub(crate) vram_status: String,
+    pub(crate) invalid_gpu_counters: u32,
+    pub(crate) sampling_cost_ms: f64,
 }
 
 #[cfg(windows)]
@@ -322,7 +345,7 @@ impl From<benchflight_sys::background::IdleSample> for IdleReading {
 /// (`unavailable: ...`) do not fail the check, whereas a mid-run counter
 /// collection error (`error: ...`) refuses to certify the host as idle.
 #[cfg(any(windows, test))]
-fn evaluate_idle(sample: &IdleReading, args: &CheckIdleArgs) -> (bool, Vec<String>) {
+pub(crate) fn evaluate_idle(sample: &IdleReading, args: &CheckIdleArgs) -> (bool, Vec<String>) {
     let mut reasons = Vec::new();
     if sample.background_cpu_pct > args.max_cpu_pct {
         reasons.push(format!("background_cpu={:.1}%", sample.background_cpu_pct));
@@ -507,7 +530,7 @@ fn run_check_idle(_a: &CheckIdleArgs) -> Result<bool, CliError> {
 
 /// The last part of a path as shown; `.` and `..` are resolved first, so
 /// a folder given as `.` is named by its own name.
-fn name_of(p: &Path) -> String {
+pub(crate) fn name_of(p: &Path) -> String {
     let full = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     full.file_name()
         .or_else(|| p.file_name())
@@ -543,7 +566,7 @@ fn verify_run_file(path: &Path, a: &VerifyArgs) -> verify::Verification {
 /// series (file names, duplicates, one series, run numbers, the prewarm
 /// run, the summary's presence) and the summary when there is one.
 /// Returns the report text and whether everything passed.
-fn verify_folder(dir: &Path, a: &VerifyArgs) -> Result<(String, bool), UsageError> {
+pub(crate) fn verify_folder(dir: &Path, a: &VerifyArgs) -> Result<(String, bool), UsageError> {
     let (docs, problems) = folder::run_documents(dir);
     if docs.is_empty() && problems.is_empty() {
         return Err(UsageError(format!("no run documents (prewarm.json, run_NN.json) in {}", dir.display())));
@@ -614,7 +637,7 @@ fn side_names(folders: &[PathBuf]) -> Vec<String> {
 /// The report page over the series folders, how many runs passed the
 /// verifier of how many, and how many series problems the folders have
 /// (each is named on the page and on stderr).
-fn build_report(a: &ReportArgs, generated_utc: &str) -> Result<(String, usize, usize, usize), UsageError> {
+pub(crate) fn build_report(a: &ReportArgs, generated_utc: &str) -> Result<(String, usize, usize, usize), UsageError> {
     let mut runs = Vec::new();
     let mut sides = Vec::new();
     for (dir, side) in a.folders.iter().zip(side_names(&a.folders)) {
@@ -643,12 +666,23 @@ fn build_report(a: &ReportArgs, generated_utc: &str) -> Result<(String, usize, u
     Ok((page, passed, runs.len(), problems))
 }
 
-fn now_utc() -> String {
+pub(crate) fn now_utc() -> String {
     utc_iso8601(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()))
+}
+
+#[cfg(windows)]
+fn launch_gui() -> Result<bool, CliError> {
+    gui_app::run_gui().map(|()| true).map_err(CliError::Runtime)
+}
+
+#[cfg(not(windows))]
+fn launch_gui() -> Result<bool, CliError> {
+    Err(CliError::Runtime("the graphical runner is only supported on Windows".to_owned()))
 }
 
 fn run(args: &[String]) -> Result<bool, CliError> {
     match parse_args(args)? {
+        Command::Gui => launch_gui(),
         Command::Help => {
             print!("{USAGE}");
             Ok(true)
@@ -707,12 +741,16 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use benchflight_model::config::Config;
     use benchflight_model::report::{FrameSample, RouteInfo, RunReport, finish_run, sha256_hex};
     use benchflight_model::route::{ArcSpline, FlightRoute, SHIPPED_ROUTES};
     use benchflight_model::series;
+
+    pub(crate) fn write_series_fixture(dir: &Path, fps: f64) -> Vec<(String, Value)> {
+        write_series(dir, fps)
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| (*x).to_owned()).collect()
@@ -780,7 +818,13 @@ mod tests {
 
     #[test]
     fn arguments_are_parsed_and_mistakes_named() {
+        #[cfg(windows)]
+        assert_eq!(parse_args(&[]), Ok(Command::Gui));
+        #[cfg(not(windows))]
         assert_eq!(parse_args(&[]), Ok(Command::Help));
+        assert_eq!(parse_args(&s(&["gui"])), Ok(Command::Gui));
+        assert_eq!(parse_args(&s(&["--gui"])), Ok(Command::Gui));
+        assert!(parse_args(&s(&["gui", "extra"])).is_err());
         assert_eq!(parse_args(&s(&["--help"])), Ok(Command::Help));
         let h = "a".repeat(64);
         assert_eq!(

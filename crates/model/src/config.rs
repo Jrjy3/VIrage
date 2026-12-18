@@ -413,6 +413,9 @@ impl Config {
             ("BENCHFLIGHT_PRESET", "preset"),
             ("BENCHFLIGHT_OVERLAY", "overlay"),
             ("BENCHFLIGHT_SNAPSHOTS", "proof_screenshots"),
+            ("BENCHFLIGHT_STRICT_SYS_PAUSE", "strict_sys_pause"),
+            ("BENCHFLIGHT_MAX_STREAMING_PAUSE_MS", "max_streaming_pause_ms"),
+            ("BENCHFLIGHT_BETWEEN_RUNS_PAUSE_S", "between_runs_pause_s"),
         ] {
             if let Some(v) = get(var).filter(|v| !v.trim().is_empty())
                 && !self.apply(key, v.trim())
