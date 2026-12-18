@@ -166,6 +166,7 @@ def test_background_load_contaminates_the_run(launch, monkeypatch):
     [
         ("scenario_error", 10, "scenario_error"),
         ("crash", 13, "game_exited"),
+        ("dll_invalid", 21, "run_invalid"),
         ("save_failed", 15, "save_failed"),
         ("skipped_event", 17, "scenario_mismatch"),
         ("no_frames", 18, "frame_data"),
@@ -177,6 +178,8 @@ def test_failed_run(launch, mode, number, name):
     assert report["failure"]["code"] == name
     if mode == "scenario_error":
         assert report["failure"]["event"] == "camera_not_on_route"
+    if mode == "dll_invalid":
+        assert report["failure"]["game_exit_code"] == 21
     if mode == "crash":
         # What finished before the crash stays usable.
         assert report["failure"]["game_exit_code"] == 7
