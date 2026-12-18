@@ -83,6 +83,8 @@ for index in range(1, count + 1):
     event("phase", "flight", start)
     if mode == "crash" and index == 2:
         sys.exit(7)
+    if mode == "dll_invalid" and index == 2:
+        sys.exit(21)
     if mode == "stall":
         wait_to_be_stopped()
     if mode == "scenario_error":

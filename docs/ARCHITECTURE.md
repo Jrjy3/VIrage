@@ -262,8 +262,9 @@ the world has been live for `auto_start_delay_s`. The wait for a live world
 has no limit of its own: the outer harness's timeout ends a session whose
 world never comes up, and the log notes every minute of waiting. With
 `exit_after_run` the process exits with 0 (all measured runs valid),
-2 (a run invalid, the series cancelled or a file not written: run files,
-the route copy, the series summary or `report.html`) or 3 (setup failed).
+21 `run_invalid` (a run invalid, the series cancelled or a file not written: run files,
+the route copy, the series summary or `report.html`) or 22 `setup_failed`. These are the runner's numbers
+([Failure codes](failures.md)): a launcher reads the same table either way.
 
 A series can also be flown with one process per run (the runner's "fresh
 process" mode). Each process gets `BENCHFLIGHT_SERIES_DIR` (the shared
