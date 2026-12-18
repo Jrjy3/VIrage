@@ -96,6 +96,23 @@ def test_a_document_without_a_track_note_is_a_mismatch(tmp_path):
     assert "no track pass" in report["passes"][0]["mismatch"]
 
 
+def test_a_run_stopped_before_measuring_has_no_figures(tmp_path):
+    # world_not_live and the like: no window, zero figures, not valid.
+    series = tmp_path / record.SESSION_DIR
+    write_document(series / "pass_01_a/run_01.json", 10, 20, note=(1, 2))
+    path = series / "pass_02_b/run_01.json"
+    write_document(path, 0, 0, valid=False, fps=0.0, frames=0, note=(2, 2))
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["run"] = {"capture_start_qpc_ns": None, "capture_end_qpc_ns": None}
+    path.write_text(json.dumps(document), encoding="utf-8")
+    report = passes(2)
+    record.read_documents(tmp_path, report, [{"qpc_ns": 15, "overloaded": False}])
+    first, second = report["passes"]
+    assert second["status"] == "failed" and "summary" not in second
+    assert report["capture_end_qpc_ns"] == 20
+    assert "fps_mean_of_passes" not in report["summary"]
+
+
 def test_no_documents_give_no_summary(tmp_path):
     report = passes(2)
     record.read_documents(tmp_path, report, [])

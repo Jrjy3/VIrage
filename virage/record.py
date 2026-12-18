@@ -441,14 +441,19 @@ def wait_for_session(game, run, args, passes, monitor, report):
         if len(documents) > seen:
             seen = len(documents)
             deadline = time.monotonic()
+        budget = PASS_TRANSITION_SECONDS
         if seen < len(passes):
-            budget = passes[seen].seconds + PASS_TRANSITION_SECONDS
-            if time.monotonic() >= deadline + budget and not exited:
-                raise RunFailure(
-                    "scenario_timeout" if seen else "startup_timeout",
-                    f"Timed out waiting for pass {seen + 1} of {len(passes)}; "
-                    f"see {SESSION_DIR}/ and victory.log",
-                )
+            budget += passes[seen].seconds
+        if time.monotonic() >= deadline + budget and not exited:
+            waiting = (
+                f"pass {seen + 1} of {len(passes)}"
+                if seen < len(passes)
+                else "the game to end after the last pass"
+            )
+            raise RunFailure(
+                "scenario_timeout" if seen else "startup_timeout",
+                f"Timed out waiting for {waiting}; see {SESSION_DIR}/ and victory.log",
+            )
         if exited:
             if game.returncode == 0:
                 return samples
@@ -506,8 +511,13 @@ def read_documents(run, report, samples):
             capture_end_qpc_ns=end,
             summary={name: document.get(name) for name in SUMMARY_FIELDS},
         )
-        if not document.get("valid"):
-            entry.update(status="failed", invalid_reason=document.get("invalid_reason"))
+        if not document.get("valid") or begin is None or end is None:
+            # A run stopped before its measurement has no window and its figures are zero.
+            del entry["summary"]
+            entry.update(
+                status="failed",
+                invalid_reason=document.get("invalid_reason") or "no measurement window",
+            )
             continue
         disturbed = any(
             sample.get("overloaded") and begin <= sample["qpc_ns"] < end for sample in samples
@@ -524,7 +534,8 @@ def read_documents(run, report, samples):
     if seconds:
         summary["fps_mean"] = frames / seconds
     if len(finished) == len(report["passes"]):
-        # Every pass counts the same, however many frames it rendered.
+        # Every pass counts the same, however many frames it rendered; only when every
+        # pass has valid figures.
         summary["fps_mean_of_passes"] = sum(
             entry["summary"]["avg_fps"] or 0 for entry in finished
         ) / len(finished)
@@ -966,14 +977,7 @@ def record(args, passes):
         failure = getattr(error, "failure", {"code": "internal"})
         report.update(status="failed", reason=str(error), failure=failure)
     finally:
-        if added:
-            remove_loader(mods_dir, added, report)
-        if log_dir and log_dir.is_dir():
-            try:
-                shutil.move(log_dir, run / DLL_LOG_DIR)
-            except OSError as error:
-                message = f"Cannot move {log_dir} into the run: {error}"
-                report.setdefault("cleanup_errors", []).append(message)
+        # First the game: until it is gone, Windows keeps the DLL and its log locked.
         for process in (game, monitor.process if monitor else None):
             try:
                 terminate(process)
@@ -983,6 +987,14 @@ def record(args, passes):
                 report.setdefault("reason", message)
                 report.setdefault("failure", {"code": "tooling"})
                 report["status"] = "failed"
+        if added:
+            remove_loader(mods_dir, added, report)
+        if log_dir and log_dir.is_dir():
+            try:
+                shutil.move(log_dir, run / DLL_LOG_DIR)
+            except OSError as error:
+                message = f"Cannot move {log_dir} into the run: {error}"
+                report.setdefault("cleanup_errors", []).append(message)
         if wpr_instance:
             trace = run / "diagnostics.etl"
             try:
@@ -1004,16 +1016,26 @@ def record(args, passes):
             try:
                 read_documents(run, report, samples)
             except (OSError, UnicodeError, ValueError, KeyError, TypeError) as error:
-                report.update(
-                    status="failed",
-                    reason=f"Cannot read the run documents: {error}",
-                    failure={"code": "frame_data"},
-                )
-            for entry in report["passes"]:
-                if entry["status"] == "not_run" and report["status"] in {"failed", "cancelled"}:
-                    entry["status"] = report["status"]
-                    # The pass the game was in when the session stopped.
-                    report.get("failure", {}).setdefault("pass", entry["index"])
+                reason = f"Cannot read the run documents: {error}"
+                if report["status"] == "complete":
+                    report.update(status="failed", reason=reason, failure={"code": "frame_data"})
+                else:
+                    # The run had already failed: keep that cause, note this one.
+                    report.setdefault("cleanup_errors", []).append(reason)
+            if report["status"] in {"failed", "cancelled"}:
+                statuses = [entry["status"] for entry in report["passes"]]
+                if "failed" in statuses:
+                    # A document that is not valid, or not its pass: that pass stopped the run.
+                    stopped = report["passes"][statuses.index("failed")]
+                elif "not_run" in statuses:
+                    # The pass the game was in: the first without a document. Later ones
+                    # never started and stay not_run.
+                    stopped = report["passes"][statuses.index("not_run")]
+                    stopped["status"] = report["status"]
+                else:
+                    stopped = None
+                if stopped and "failure" in report:
+                    report["failure"].setdefault("pass", stopped["index"])
             if report["status"] == "complete":
                 statuses = [entry["status"] for entry in report["passes"]]
                 if mismatch := next(

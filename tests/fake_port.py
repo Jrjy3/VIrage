@@ -91,6 +91,11 @@ for index, name in enumerate(names, 1):
         time.sleep(0.5)  # let the runner sample the load during the pass
     if mode == "crash" and index == 2:
         sys.exit(7)
+    if mode == "torn_crash" and index == 2:
+        # The game dies while the DLL writes pass 2's document.
+        (series / f"pass_02_{name}").mkdir(parents=True)
+        (series / f"pass_02_{name}/run_01.json").write_text('{"valid": tr', encoding="utf-8")
+        sys.exit(7)
     folder = series / f"pass_{index:02}_{name}" if len(names) > 1 else series
     invalid = mode == "dll_invalid" and index == 2
     if mode != "no_frames":
@@ -101,6 +106,9 @@ for index, name in enumerate(names, 1):
     if mode == "stall":
         wait_to_be_stopped()
     start += (PASS_SECONDS + 1) * second
+if mode == "hang_at_exit":
+    # Every document written, then the game never ends.
+    wait_to_be_stopped()
 if mode == "packaged":
     # For tests/check_package.py: what the game would inherit from virage.exe.
     folder = ctypes.create_unicode_buffer(32768)

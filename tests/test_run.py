@@ -202,6 +202,53 @@ def test_failed_run(launch, mode, number, name):
         assert report["passes"][0]["summary"]["avg_fps"] == pytest.approx(100)
 
 
+THREE_PASSES = """\
+[route]
+motion = "camera"
+start = [100.0, 0.0, 10.0]
+end = [140.0, 0.0, 10.0]
+
+[[passes]]
+name = "one"
+seconds = 8
+
+[[passes]]
+name = "two"
+seconds = 8
+
+[[passes]]
+name = "three"
+seconds = 8
+"""
+
+
+@pytest.mark.parametrize(
+    ("mode", "number", "name"), [("dll_invalid", 21, "run_invalid"), ("crash", 13, "game_exited")]
+)
+def test_the_failed_pass_is_the_one_named(launch, write_track, mode, number, name):
+    # Pass 2 of 3 stops the track: pass 3 never started.
+    code, report = launch(mode, "--track", str(write_track(THREE_PASSES, "three.toml")))
+    assert (code, report["failure"]["code"]) == (number, name), report.get("reason")
+    assert report["failure"]["pass"] == 2
+    assert [entry["status"] for entry in report["passes"]] == ["complete", "failed", "not_run"]
+
+
+def test_a_torn_document_keeps_the_crash_as_the_cause(launch):
+    code, report = launch("torn_crash")
+    assert (code, report["failure"]["code"]) == (13, "game_exited"), report.get("reason")
+    # Pass 1's document was read; pass 2 is the one the game died in.
+    assert report["failure"]["pass"] == 2
+    assert [entry["status"] for entry in report["passes"]] == ["complete", "failed"]
+    assert any("Cannot read the run documents" in e for e in report["cleanup_errors"])
+
+
+def test_game_that_never_ends_after_the_last_pass(launch, monkeypatch):
+    speed_up_timeouts(monkeypatch, 100)
+    code, report = launch("hang_at_exit")
+    assert (code, report["failure"]["code"]) == (12, "scenario_timeout"), report["reason"]
+    assert "after the last pass" in report["reason"]
+
+
 def test_pass_that_never_ends(launch, monkeypatch):
     speed_up_timeouts(monkeypatch, 100)
     code, report = launch("stall")

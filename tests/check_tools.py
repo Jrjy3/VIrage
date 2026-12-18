@@ -60,6 +60,10 @@ def main(tools):
             needed = imports(path.read_bytes())
             if runtime := [dll for dll in needed if RUNTIME.fullmatch(dll)]:
                 errors.append(f"{name}: needs {', '.join(runtime)}")
+            if name == "virage.dll" and (
+                ui := {"user32.dll", "gdi32.dll"} & set(map(str.lower, needed))
+            ):
+                errors.append(f"{name}: the headless DLL imports {', '.join(sorted(ui))}")
             library = ctypes.WinDLL(str(path))
             print(f"{name}: {', '.join(needed)}")
             for entry in ("victory_on_title_mapped", "kelvaroq_on_title_mapped"):

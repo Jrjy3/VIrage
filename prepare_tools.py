@@ -18,17 +18,19 @@ def prepare(root):
         raise ValueError("Install Rust (rustup, x86_64-pc-windows-msvc) and add cargo to PATH")
     root.mkdir(parents=True, exist_ok=True)
     target = root / "rust-target"
-    subprocess.run(
-        ["cargo", "build", "--release", "--locked"]
-        + ["-p", "benchflight-asi", "-p", "virage", "-p", "benchflight-gui"]
-        + ["--target-dir", target],
-        check=True,
-        cwd=ROOT,
-    )
     release = target / "release"
     output = root / "virage.dll"
-    # The VIrage DLL: it flies the track and writes the run documents.
+
+    def build(*arguments):
+        command = ["cargo", "build", "--release", "--locked", *arguments, "--target-dir", target]
+        subprocess.run(command, check=True, cwd=ROOT)
+
+    # The VIrage DLL, headless: the runner never shows its overlay or reads its hotkeys, so
+    # it imports no window or drawing API. Copied before the next build, which may build
+    # the same file with the interactive features for the runner's own crates.
+    build("-p", "benchflight-asi", "--no-default-features")
     shutil.copy2(release / "benchflight.dll", output)
+    build("-p", "virage", "-p", "benchflight-gui")
     shutil.copy2(release / "virage.dll", root / "virage-scout.dll")
     # check-idle samples the background load (LoadMonitor in record.py).
     shutil.copy2(release / "BenchFlightRunner.exe", root / "BenchFlightRunner.exe")
