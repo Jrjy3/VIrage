@@ -269,8 +269,10 @@ Exit codes with `exit_after_run`:
 | Code | Meaning |
 |---|---|
 | 0 | every measured run is valid |
-| 2 | a measured run is invalid (a failed player restore included), the series was cancelled, or a result was not written |
-| 3 | BenchFlight could not start: route missing, build not verified, module not pinned, or hooks refused |
+| 21 | `run_invalid`: a measured run is invalid (a failed player restore included), the series was cancelled, or a result was not written |
+| 22 | `setup_failed`: BenchFlight could not start: route missing, build not verified, module not pinned, or hooks refused |
+
+The full table, with the runner's codes, is in [failures](docs/failures.md).
 
 ## What is measured
 
