@@ -96,6 +96,8 @@ def package(output):
         (work / "dist/virage").rename(app)
         shutil.copytree(work / "tools", app / "tools")
         shutil.copytree(ROOT / "tracks", app / "tracks")
+        # For port developers: the hand-off header and the title ranges the DLL writes.
+        shutil.copytree(ROOT / "sdk", app / "sdk")
         fill("README.txt", app / "README.txt", VERSION=version)
         copy_licenses(app / "licenses")
         manifest = {

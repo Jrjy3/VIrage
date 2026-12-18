@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::{BOOL, CloseHandle, HINSTANCE, TRUE};
 use windows_sys::Win32::System::LibraryLoader::{
-    DisableThreadLibraryCalls, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN,
-    GetModuleHandleExW,
+    DisableThreadLibraryCalls, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+    GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW,
 };
 use windows_sys::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
 use windows_sys::Win32::System::Threading::CreateThread;
@@ -32,6 +32,7 @@ pub mod hook;
 pub mod image;
 #[cfg(feature = "interactive")]
 pub mod overlay;
+pub mod patched;
 pub mod player;
 pub mod presents;
 mod privacy;
@@ -53,6 +54,12 @@ static PINNED: AtomicBool = AtomicBool::new(false);
 static PORT_BASE_HINT: AtomicUsize = AtomicUsize::new(0);
 /// Even a rejected callback ends the wait for the port's first attempt.
 pub(crate) static CALLBACK_FINISHED: AtomicBool = AtomicBool::new(false);
+/// The port said it will call [`virage_on_title_mapped`] (callback-only mode):
+/// the entry gate is never set, so nothing writes the title before the port.
+pub(crate) static PORT_WILL_CALL: AtomicBool = AtomicBool::new(false);
+
+/// Version of `sdk/virage.h` this DLL implements.
+pub const PORT_HEADER_VERSION: u32 = 1;
 
 /// Whether `DllMain` (or another entry point) pinned the module: hooks are
 /// only installed if so.
@@ -159,7 +166,11 @@ fn spawn_worker_thread() -> bool {
 
 /// Starts the worker thread once per process, only if the module is pinned
 /// (an unpinned unload would strand the worker thread in freed code).
-fn start_worker_if_pinned(pinned: &AtomicBool, started: &AtomicBool, spawn: impl FnOnce() -> bool) -> bool {
+fn start_worker_if_pinned(
+    pinned: &AtomicBool,
+    started: &AtomicBool,
+    spawn: impl FnOnce() -> bool,
+) -> bool {
     if !pinned.load(Ordering::SeqCst) {
         return false;
     }
@@ -191,7 +202,11 @@ fn pin_module() -> bool {
 /// # Safety
 /// Called by the Windows loader only.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _reserved: *mut c_void) -> BOOL {
+pub unsafe extern "system" fn DllMain(
+    module: HINSTANCE,
+    reason: u32,
+    _reserved: *mut c_void,
+) -> BOOL {
     match reason {
         DLL_PROCESS_ATTACH => {
             // SAFETY: our own module handle.
@@ -266,7 +281,9 @@ unsafe fn dispatch_title_mapped(
     let Some(base) = validate_title_info(&info) else {
         warn!(
             "boot (port_callback): invalid base {:p} or image size {:#x} (need {:#x})",
-            info.image_base, info.image_size, title::PE_SIZE_OF_IMAGE
+            info.image_base,
+            info.image_size,
+            title::PE_SIZE_OF_IMAGE
         );
         return 1;
     };
@@ -301,7 +318,9 @@ unsafe fn on_title_mapped(title: *const TitleInfo) -> i32 {
                         boot::PrepareOutcome::Ready(_) => {
                             // The worker logs the cached patch summary from prep.notes.
                             if !boot::unattended(config) {
-                                info!("boot (port_callback): direct boot disabled by session settings");
+                                info!(
+                                    "boot (port_callback): direct boot disabled by session settings"
+                                );
                             }
                             boot::CallbackStatus::Ready
                         }
@@ -319,7 +338,10 @@ unsafe fn on_title_mapped(title: *const TitleInfo) -> i32 {
         }
     }))
     .unwrap_or_else(|_| {
-        log::push_nonblocking("ERROR", "boot (port_callback): panic during mapped callback");
+        log::push_nonblocking(
+            "ERROR",
+            "boot (port_callback): panic during mapped callback",
+        );
         2
     });
     CALLBACK_FINISHED.store(true, Ordering::Release);
@@ -350,6 +372,47 @@ pub unsafe extern "C" fn kelvaroq_on_title_mapped(title: *const TitleInfo) -> i3
     unsafe { on_title_mapped(title) }
 }
 
+/// Neutral entry point for any port, same contract as the two above (see
+/// `sdk/virage.h`): call it once the title image is mapped and the port's own
+/// patches are written, before the title's first instruction and TLS
+/// callbacks. Returns 0 when the title is prepared, 1 when not ready or the
+/// descriptor is invalid, 2 on failure.
+///
+/// # Safety
+/// `title` must be null or point to a valid [`TitleInfo`] for the duration of
+/// this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn virage_on_title_mapped(title: *const TitleInfo) -> i32 {
+    // SAFETY: forwarded from the port caller under this function's contract.
+    unsafe { on_title_mapped(title) }
+}
+
+/// Testable core of [`virage_expect_title_mapped`].
+fn expect_title_mapped(header_version: u32, flag: &AtomicBool) -> i32 {
+    if header_version == 0 || header_version > PORT_HEADER_VERSION {
+        return 1;
+    }
+    flag.store(true, Ordering::Release);
+    0
+}
+
+/// Callback-only mode: a port that will call [`virage_on_title_mapped`] says
+/// so right after loading the DLL, before it maps the title. The DLL then never
+/// sets its entry gate and waits for the call. Returns 0 if `header_version`
+/// (the port's `VIRAGE_PORT_HEADER_VERSION`) is supported, 1 otherwise (the
+/// mode is then not set).
+#[unsafe(no_mangle)]
+pub extern "C" fn virage_expect_title_mapped(header_version: u32) -> i32 {
+    let status = expect_title_mapped(header_version, &PORT_WILL_CALL);
+    if status == 0 {
+        // Never under the loader lock: the port calls this after LoadLibrary.
+        mark_runner_loaded("callback-only mode\n");
+        record_pin(&PINNED, pin_module());
+        start_worker();
+    }
+    status
+}
+
 /// Records a pin: once either entry point pinned the module it stays
 /// recorded (a later refusal does not unpin it).
 fn record_pin(flag: &AtomicBool, pinned: bool) {
@@ -360,6 +423,28 @@ fn record_pin(flag: &AtomicBool, pinned: bool) {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn callback_only_mode_needs_a_known_header_version() {
+        let flag = AtomicBool::new(false);
+        assert_eq!(expect_title_mapped(0, &flag), 1);
+        assert_eq!(expect_title_mapped(PORT_HEADER_VERSION + 1, &flag), 1);
+        assert!(!flag.load(Ordering::Acquire));
+        assert_eq!(expect_title_mapped(PORT_HEADER_VERSION, &flag), 0);
+        assert!(flag.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn the_header_matches_the_dll() {
+        let header = include_str!("../../../sdk/virage.h");
+        assert!(header.contains(&format!(
+            "#define VIRAGE_PORT_HEADER_VERSION {PORT_HEADER_VERSION}u"
+        )));
+        for export in ["virage_on_title_mapped", "virage_expect_title_mapped"] {
+            assert!(header.contains(export), "{export}");
+        }
+        assert!(header.contains("_Static_assert(sizeof(VirageTitleInfo) == 32"));
+    }
 
     #[test]
     fn dllmain_and_initialize_asi_start_one_worker() {
@@ -421,16 +506,28 @@ mod tests {
         };
         assert_eq!(validate_title_info(&good), Some(title::PREFERRED_BASE));
 
-        let small_struct = TitleInfo { struct_size: 16, ..good };
+        let small_struct = TitleInfo {
+            struct_size: 16,
+            ..good
+        };
         assert_eq!(validate_title_info(&small_struct), None);
 
-        let null_base = TitleInfo { image_base: std::ptr::null_mut(), ..good };
+        let null_base = TitleInfo {
+            image_base: std::ptr::null_mut(),
+            ..good
+        };
         assert_eq!(validate_title_info(&null_base), None);
 
-        let tiny_image = TitleInfo { image_size: u64::from(title::PE_SIZE_OF_IMAGE) - 1, ..good };
+        let tiny_image = TitleInfo {
+            image_size: u64::from(title::PE_SIZE_OF_IMAGE) - 1,
+            ..good
+        };
         assert_eq!(validate_title_info(&tiny_image), None);
 
-        let overflow_base = TitleInfo { image_base: (usize::MAX - 0x1000) as *mut c_void, ..good };
+        let overflow_base = TitleInfo {
+            image_base: (usize::MAX - 0x1000) as *mut c_void,
+            ..good
+        };
         assert_eq!(validate_title_info(&overflow_base), None);
     }
 
