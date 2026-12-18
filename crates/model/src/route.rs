@@ -343,6 +343,12 @@ fn path_waypoints(samples: &[[f64; 6]]) -> Vec<Vec3> {
     if out.last().unwrap().dist(end) > 0.01 {
         out.push(end);
     }
+    if out.len() < 2 {
+        // A stationary or tiny looping path (a pan in place): the `cam` lines
+        // drive the camera; the nominal route only needs two distinct points.
+        let a = out[0];
+        out.push(Vec3::new(a.x, a.y, a.z + 0.01));
+    }
     out
 }
 

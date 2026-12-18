@@ -204,6 +204,8 @@ def read_track(path, override=None, stack=()):
             requested_speed = None
             seconds = number(round(path_seconds), 8, 3600, "[path] duration")
         elif "speed_mps" in entry:
+            if route_length <= 0:
+                raise ValueError(f"{name}: speed_mps needs a route or path that moves")
             if "seconds" in entry:
                 raise ValueError(f"{name}: choose either seconds or speed_mps")
             requested_speed = number(

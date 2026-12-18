@@ -1345,13 +1345,14 @@ pub fn verify_membership(runs: &[(String, Value)], summary_present: bool) -> Ver
     v
 }
 
-/// Route coverage of a recorded camera path (#70), like the spline check:
-/// every measured frame lies on the path (within the route tolerance),
-/// never going back, and a valid run reaches its end. The path is sampled
-/// every 5 ms and each frame is matched to the nearest segment from where
-/// the previous frame was, searched up to 2 s ahead.
+/// Route coverage of a recorded camera path (#70): each measured frame is
+/// compared with the path at the route time the engine had reached for it
+/// (the CSV's frame times summed outside streaming waits, as in
+/// `analysis::route_time_s`), so loops, revisits and long hitches cannot
+/// mislead the check, and a run cannot linger and then rush. A valid run
+/// reaches the end of the pass.
 fn check_recorded_path(v: &mut Verification, r: &FlightRoute, frames: &[FrameSample], valid: bool, route_time: f64) {
-    use crate::math::Vec3;
+    use crate::analysis::STREAMING_BIT;
     use crate::scenario::{PoseSource, RecordedCameraPath};
     let path = match RecordedCameraPath::from_samples(&r.camera_path) {
         Ok(p) => p,
@@ -1360,29 +1361,14 @@ fn check_recorded_path(v: &mut Verification, r: &FlightRoute, frames: &[FrameSam
             return;
         }
     };
-    const STEP_S: f64 = 0.005;
-    let n = (path.duration_s() / STEP_S).ceil() as usize;
-    let dense: Vec<Vec3> = (0..=n).map(|i| path.sample((i as f64 * STEP_S).min(path.duration_s())).pos).collect();
-    let seg_dist = |i: usize, q: Vec3| -> f32 {
-        let (a, b) = (dense[i], dense[(i + 1).min(dense.len() - 1)]);
-        let ab = b - a;
-        let len2 = ab.dot(ab);
-        let t = if len2 > 0.0 { ((q - a).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
-        q.dist(Vec3::new(a.x + ab.x * t, a.y + ab.y * t, a.z + ab.z * t))
-    };
-    let window = (2.0 / STEP_S) as usize;
-    let mut idx = 0usize;
+    let mut t = 0.0f64;
     let mut worst = 0.0f32;
     for f in frames {
-        let mut best = (f32::INFINITY, idx);
-        for i in idx..(idx + window).min(dense.len()) {
-            let d = seg_dist(i, f.pos);
-            if d <= best.0 + 1e-4 {
-                best = (d, i);
-            }
+        if f.sys_pause & STREAMING_BIT == 0 {
+            t += f.dt_ms / 1000.0;
         }
-        worst = worst.max(best.0);
-        idx = best.1;
+        let expected = path.sample(t.min(path.duration_s())).pos;
+        worst = worst.max(f.pos.dist(expected));
     }
     v.add(
         "route_path",
@@ -1390,12 +1376,74 @@ fn check_recorded_path(v: &mut Verification, r: &FlightRoute, frames: &[FrameSam
         format!("recorded path: max off-path {worst:.3} m"),
     );
     if valid {
-        let reached = idx + 2 >= dense.len().saturating_sub(1);
+        // The same 1 ms tolerance as the route parser on the last `cam` time.
         v.add(
             "route_complete",
-            reached && route_time + 1e-6 >= r.duration_s,
-            format!("recorded path: reached {:.1} s of {:.1} s, route time {route_time:.3} s", idx as f64 * STEP_S, r.duration_s),
+            route_time + 1e-3 >= r.duration_s,
+            format!("recorded path: route time {route_time:.3} s of {:.1} s", r.duration_s),
         );
+    }
+}
+
+#[cfg(test)]
+mod recorded_path_tests {
+    use super::*;
+    use crate::math::Vec3;
+    use crate::scenario::{PoseSource, RecordedCameraPath};
+
+    /// Out 2 m, back to the start, then out 4 m: a path that revisits itself.
+    fn route() -> FlightRoute {
+        FlightRoute::parse(
+            "name revisit\nduration_s 4\ncam 0 0 0 1 0 0\ncam 1 2 0 1 0 0\ncam 2 0 0 1 0 0\ncam 4 4 0 1 0 0\n",
+        )
+        .unwrap()
+    }
+
+    fn frames(r: &FlightRoute, dts: &[f64]) -> Vec<FrameSample> {
+        let path = RecordedCameraPath::from_samples(&r.camera_path).unwrap();
+        let mut t = 0.0;
+        dts.iter()
+            .map(|&dt| {
+                t += dt / 1000.0;
+                FrameSample { elapsed_ms: t * 1000.0, dt_ms: dt, pos: path.sample(t.min(4.0)).pos, sys_pause: 0, live: true }
+            })
+            .collect()
+    }
+
+    fn check(r: &FlightRoute, f: &[FrameSample]) -> Verification {
+        let mut v = Verification::default();
+        check_recorded_path(&mut v, r, f, true, crate::analysis::route_time_s(f));
+        v
+    }
+
+    #[test]
+    fn a_path_that_revisits_itself_passes() {
+        let r = route();
+        let v = check(&r, &frames(&r, &[1000.0 / 30.0; 120]));
+        assert!(v.failures().is_empty(), "{:?}", v.failures());
+    }
+
+    #[test]
+    fn a_long_hitch_passes() {
+        let r = route();
+        let mut dts = vec![100.0; 10];
+        dts.push(2100.0);
+        dts.extend([100.0; 9]);
+        let v = check(&r, &frames(&r, &dts));
+        assert!(v.failures().is_empty(), "{:?}", v.failures());
+    }
+
+    #[test]
+    fn lingering_then_rushing_fails() {
+        let r = route();
+        let honest = frames(&r, &[100.0; 40]);
+        // Same frame times, but the camera stays at the start, then jumps to the end.
+        let forged: Vec<FrameSample> = honest
+            .iter()
+            .enumerate()
+            .map(|(i, f)| FrameSample { pos: if i < 39 { Vec3::new(0.0, 0.0, 1.0) } else { f.pos }, ..*f })
+            .collect();
+        assert!(!check(&r, &forged).failures().is_empty());
     }
 }
 

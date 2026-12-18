@@ -83,3 +83,14 @@ def test_track_cannot_include_itself(write_track):
 def test_camera_path_round_trip():
     samples = [(0.0, 1.5, 2.0, 3.0, -6.0, 90.0), (0.1, 1.6, 2.1, 3.0, -6.0, 91.0)]
     assert read_camera_path(camera_path_csv(samples), "path") == samples
+
+
+def test_speed_mps_on_a_stationary_path_is_refused(write_track):
+    """Rust and Python agree: a pass that does not move cannot be given a speed."""
+    text = (
+        '[route]\nmotion = "camera"\n'
+        '[[passes]]\nname = "a"\nspeed_mps = 0\n'
+        "[path]\nsamples = [[0, 1, 2, 3, 0, 0], [5, 1, 2, 3, 0, 90]]\n"
+    )
+    with pytest.raises(ValueError, match="moves"):
+        read_track(write_track(text))

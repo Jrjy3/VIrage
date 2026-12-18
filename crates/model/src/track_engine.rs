@@ -99,7 +99,7 @@ impl ResolvedPass {
             let scale = f64::from(self.seconds) / (t1 - t0);
             for (i, r) in path.iter().enumerate() {
                 let t = if i + 1 == path.len() { f64::from(self.seconds) } else { (r[0] - t0) * scale };
-                let _ = writeln!(flight, "cam {t:.4} {:.3} {:.3} {:.3} {:.3} {:.3}", r[1], r[2], r[3], r[4], r[5]);
+                let _ = writeln!(flight, "cam {t:.6} {:.3} {:.3} {:.3} {:.3} {:.3}", r[1], r[2], r[3], r[4], r[5]);
             }
         } else {
             let points = std::iter::once(&self.flight_start).chain(&self.flight_via).chain(std::iter::once(&self.flight_end));
