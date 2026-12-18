@@ -501,7 +501,8 @@ def inject_when_needed(game, run, dll, game_exe):
                 raise RunFailure("hook_not_loaded", str(error)) from error
             return "injected"
         time.sleep(0.02)
-    return "not needed" if marker.exists() else "none"
+    # The game may also end before this loop looks again: the port loaded the DLL then too.
+    return "port" if marker.exists() else "none"
 
 
 def wait_for_scout(game, run):
