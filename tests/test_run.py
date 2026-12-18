@@ -259,6 +259,9 @@ def test_mods_dir_holds_the_loader_for_the_run_only(launch, tmp_path, monkeypatc
     }
     assert sorted(path.name for path in mods.iterdir()) == ["trainer.dll"]
     assert (mods / "trainer.dll").read_text(encoding="utf-8") == "theirs"
+    # The DLL's log comes along with the run.
+    run = Path(environment["BENCHMARK_RUN_DIR"])
+    assert (run / "BenchFlight/BenchFlight.log").is_file()
 
 
 def test_mods_dir_left_over_loader_blocks_the_run(launch, tmp_path):

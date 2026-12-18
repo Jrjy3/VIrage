@@ -355,6 +355,8 @@ class SaveWatch:
 SESSION_DIR = "virage"
 # The copy of the track the DLL reads, next to the DLL.
 TRACK_COPY = "virage-track"
+# The folder of the DLL's log, next to the DLL.
+DLL_LOG_DIR = "BenchFlight"
 # The note a track's run document carries: which pass of which track it measured.
 PASS_NOTE = re.compile(
     r"pass (?P<index>\d+)/(?P<count>\d+) of track .* \(track_sha256 (?P<sha256>[0-9a-f]{64})\)"
@@ -802,7 +804,7 @@ def record(args, passes):
         load_dlls_env=load_dlls_env, env_prefix=env_prefixes, subcommand=subcommand
     )
     save_report(report_path, report)
-    game = monitor = None
+    game = monitor = log_dir = None
     added = []
     samples = []
     try:
@@ -873,7 +875,6 @@ def record(args, passes):
         environment.update(VICTORY_CONTROLS="keyboard", VICTORY_KEYS="")
         for setting in ("VICTORY_KEYS_FROM", "VICTORY_INPUT_REPLAY"):
             environment.pop(setting, None)
-        (run / "flight-input.txt").touch()
         for prefix in ("VICTORY", "KELVAROQ", "LARP"):
             environment.pop(f"{prefix}_KEYS_FILE", None)
         if larp_port or "LARP_" in env_prefixes:
@@ -905,6 +906,9 @@ def record(args, passes):
             environment["BENCHMARK_BOOT_FALLBACK"] = "1"
         report["launch"]["inject"] = inject_dll
         if mods_dir:
+            # The DLL writes its log next to it: brought into the run at the end, unless the
+            # mods folder had that folder already (the player's own BenchFlight install).
+            log_dir = None if (mods_dir / DLL_LOG_DIR).exists() else mods_dir / DLL_LOG_DIR
             add_loader(boot_dll, mods_dir, report)
             report["launch"]["mods_dir"]["added"].extend(added)
             added = report["launch"]["mods_dir"]["added"]
@@ -964,6 +968,12 @@ def record(args, passes):
     finally:
         if added:
             remove_loader(mods_dir, added, report)
+        if log_dir and log_dir.is_dir():
+            try:
+                shutil.move(log_dir, run / DLL_LOG_DIR)
+            except OSError as error:
+                message = f"Cannot move {log_dir} into the run: {error}"
+                report.setdefault("cleanup_errors", []).append(message)
         for process in (game, monitor.process if monitor else None):
             try:
                 terminate(process)
