@@ -41,6 +41,8 @@ def copy_licenses(output):
         "Python": Path(sys.base_prefix) / "LICENSE.txt",
         # Compiled into virage.dll (Cargo.lock): windows-sys and windows-link, MIT.
         "windows-sys": ROOT / "packaging/windows-sys-LICENSE.txt",
+        # Compiled into BenchFlightRunner.exe (Cargo.lock): linked Rust crate notices.
+        "THIRD_PARTY_LICENSES": ROOT / "THIRD_PARTY_LICENSES.txt",
     }
     [files["PyInstaller"]] = [
         file.locate()

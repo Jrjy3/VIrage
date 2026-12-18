@@ -317,7 +317,7 @@ Copy-Item (Join-Path $repo $iniSource) (Join-Path $mods 'BenchFlight.ini')
 Copy-Item (Join-Path $repo 'routes\*.flight') (Join-Path $mods 'routes')
 if (-not $SkipRunner) { Copy-Item $binaries[1] $dist }
 Copy-Item (Join-Path $repo 'LICENSE') $dist
-if (Test-Path (Join-Path $repo 'THIRD_PARTY_LICENSES.txt')) { Copy-Item (Join-Path $repo 'THIRD_PARTY_LICENSES.txt') $dist }
+Copy-Item (Join-Path $repo 'THIRD_PARTY_LICENSES.txt') $dist
 if (Test-Path (Join-Path $repo 'README.md')) { Copy-Item (Join-Path $repo 'README.md') $dist }
 
 # GPL-3.0 section 6: the binaries name where their source code is. A build
