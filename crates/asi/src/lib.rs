@@ -412,17 +412,23 @@ fn expect_title_mapped(header_version: u32, flag: &AtomicBool) -> i32 {
 /// so right after loading the DLL, before it maps the title. The DLL then never
 /// sets its entry gate and waits for the call. Returns 0 if `header_version`
 /// (the port's `VIRAGE_PORT_HEADER_VERSION`) is supported, 1 otherwise (the
-/// mode is then not set).
+/// mode is then not set), 2 on an internal error.
 #[unsafe(no_mangle)]
 pub extern "C" fn virage_expect_title_mapped(header_version: u32) -> i32 {
-    let status = expect_title_mapped(header_version, &PORT_WILL_CALL);
-    if status == 0 {
-        // Never under the loader lock: the port calls this after LoadLibrary.
-        mark_runner_loaded("callback-only mode\n");
-        record_pin(&PINNED, pin_module());
-        start_worker();
-    }
-    status
+    // A panic must not unwind into the port.
+    std::panic::catch_unwind(|| {
+        let status = expect_title_mapped(header_version, &PORT_WILL_CALL);
+        if status == 0 {
+            // Never under the loader lock: the port calls this after LoadLibrary.
+            mark_runner_loaded("callback-only mode\n");
+            record_pin(&PINNED, pin_module());
+            if !start_worker() {
+                log_pin_failure_if_unpinned();
+            }
+        }
+        status
+    })
+    .unwrap_or(2)
 }
 
 /// Records a pin: once either entry point pinned the module it stays
@@ -453,7 +459,9 @@ mod tests {
         for export in ["virage_on_title_mapped", "virage_expect_title_mapped"] {
             assert!(header.contains(export), "{export}");
         }
+        assert!(header.contains("static_assert(sizeof(VirageTitleInfo) == 32"));
         assert!(header.contains("_Static_assert(sizeof(VirageTitleInfo) == 32"));
+        assert!(header.contains("virage_title_info_size_check[(sizeof(VirageTitleInfo) == 32) ? 1 : -1]"));
     }
 
     #[test]

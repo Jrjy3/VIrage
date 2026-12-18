@@ -1318,14 +1318,17 @@ fn setup(
         )?;
         // Give the port first chance to patch. After a rejected callback
         // there may never be a thread whose start address is in the image.
-        if boot::active().is_some() {
+        // Callback-only mode waits for the port's call even without the
+        // direct boot, so nothing writes the title before the port.
+        let port_will_call = crate::PORT_WILL_CALL.load(Ordering::Acquire);
+        if port_will_call || boot::active().is_some() {
             let size = title::PE_SIZE_OF_IMAGE as usize;
             let title_running =
                 || boot::title_code_running(img.base, size) || crate::hook::any_thread_rip_in(img.base, size);
             // Ports without a mapped-title callback (#68): gate the entry
             // point while the title has not started, so the direct boot still
             // runs before its first instruction.
-            if crate::PORT_WILL_CALL.load(Ordering::Acquire) {
+            if port_will_call {
                 info!("boot (entry_gate): not set: callback-only mode, waiting for the port's call");
             } else if !crate::CALLBACK_FINISHED.load(Ordering::Acquire) && boot::prepared().is_none() {
                 if title_running() {
@@ -1341,7 +1344,7 @@ fn setup(
             while !crate::CALLBACK_FINISHED.load(Ordering::Acquire)
                 && boot::prepared().is_none()
                 && !crate::entry_gate::done()
-                && !(polls.is_multiple_of(10) && title_running())
+                && !(!port_will_call && polls.is_multiple_of(10) && title_running())
             {
                 polls = polls.wrapping_add(1);
                 if STOP.load(Ordering::Relaxed) {
