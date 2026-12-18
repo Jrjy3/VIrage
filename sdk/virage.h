@@ -49,8 +49,18 @@ typedef int32_t (*virage_expect_title_mapped_fn)(uint32_t header_version);
 /* Returns one of the VIRAGE_TITLE_* statuses above. */
 typedef int32_t (*virage_on_title_mapped_fn)(const VirageTitleInfo *info);
 
-/* Look them up with GetProcAddress:
- *   "virage_expect_title_mapped", "virage_on_title_mapped".
+/* Optional, any time after LoadLibraryW: a pre-exit callback. When the DLL
+ * ends the game after an unattended run (TerminateProcess, exit code 0, 21
+ * or 22), it first calls this once, on a thread of its own, and waits at
+ * most VIRAGE_PRE_EXIT_TIMEOUT_MS for it to return: flush the port's own
+ * files there. A NULL callback clears it. Returns 0. */
+#define VIRAGE_PRE_EXIT_TIMEOUT_MS 5000u
+typedef void (*virage_pre_exit_callback)(uint32_t exit_code, void *context);
+typedef int32_t (*virage_set_pre_exit_callback_fn)(virage_pre_exit_callback callback,
+                                                    void *context);
+
+/* Look them up with GetProcAddress: "virage_expect_title_mapped",
+ *   "virage_on_title_mapped", "virage_set_pre_exit_callback".
  * victory_on_title_mapped and kelvaroq_on_title_mapped are the same call. */
 
 #ifdef __cplusplus

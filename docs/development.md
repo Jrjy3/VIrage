@@ -97,6 +97,8 @@ A new port does not need to pretend to be Victory or Kelvaroq. [`sdk/virage.h`](
 
 `victory_on_title_mapped` and `kelvaroq_on_title_mapped` are the same call and stay exported.
 
+At any time after loading the DLL, a port can register `virage_set_pre_exit_callback(callback, context)`. When the DLL ends the game after an unattended run, it first calls `callback(exit_code, context)` once, on a thread of its own, and waits at most `VIRAGE_PRE_EXIT_TIMEOUT_MS` (5 s): the port flushes its own files there. Then it calls `TerminateProcess` with the same exit code. A null callback clears it. See [collectors](collectors.md) and [failures](failures.md#one-table-for-every-launcher).
+
 [`sdk/virage-patched-ranges.txt`](../sdk/virage-patched-ranges.txt) lists every range of title code the DLL may write in this build (start RVA, end RVA, kind, name): the entry gate, the direct-boot patches and the two hooks. A port keeps its own hooks out of these ranges. `crates/asi/src/patched.rs` builds the list, and a test fails when the file is out of date; `VIRAGE_BLESS=1 cargo test -p benchflight-asi patched` rewrites it.
 
 ## Publish a release

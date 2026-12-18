@@ -1153,6 +1153,19 @@ mod ui {
 }
 
 fn exit_process(code: u32) -> ! {
+    // The port's own buffered writes, before the hard exit below (#98).
+    match crate::pre_exit::run(code) {
+        crate::pre_exit::Outcome::None => {}
+        crate::pre_exit::Outcome::Returned(took) => {
+            info!("pre-exit: the port's callback returned after {} ms", took.as_millis())
+        }
+        crate::pre_exit::Outcome::TimedOut => warn!(
+            "pre-exit: the port's callback did not return within {} s; ending the game anyway",
+            crate::pre_exit::TIMEOUT.as_secs()
+        ),
+        crate::pre_exit::Outcome::AlreadyCalled => {}
+        crate::pre_exit::Outcome::NoThread => warn!("pre-exit: no thread for the port's callback"),
+    }
     info!("exiting the process with code {code}");
     log::flush();
     // Files are complete and flushed: a hard exit avoids shutdown deadlocks
