@@ -39,7 +39,8 @@ rounded down. Two rules, one for each kind of data:
 
 | Data | Window | Why |
 | --- | --- | --- |
-| Frames (`run.json` summaries, the DLL's `run_NN.json`) | `(start, end]` | A frame belongs to the interval it ends: the frame presented at `start` closes the warm-up, the one at `end` is the last measured |
+| Frames (the DLL's `run_NN.json`, ETW presents) | `(start, end]` | A frame belongs to the interval it ends: the frame presented at `start` closes the warm-up, the one at `end` is the last measured |
+| Frames (`record.py`'s `run.json` summaries and `frames.csv`, until J2) | `[start, end)` | The Python runner still filters `begin <= timestamp < end`; it moves to the DLL's rule when J2 (#45) retires it |
 | Samples (load, collectors in `metrics/*.jsonl`) | `[start, end)` | A sample taken at `start` describes the measured window, one taken at `end` the next one |
 
 So a frame and a sample stamped with the same QPC on a boundary land on
