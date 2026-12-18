@@ -628,6 +628,7 @@ impl Context {
         let stem = result.kind.stem();
         let metrics = extras.metrics_dir.clone();
         let mut report = self.report(result, extras, series_id, started_utc);
+        report.port_settings = Some(port_settings(dir));
         report.collectors = run_collectors(dir, metrics.as_deref(), report.qpc_window);
         let (csv, mut doc) = finish_run(&mut report, &result.frames, &self.config)?;
         let io = |e: std::io::Error| format!("cannot write the {stem} files: {e}");
@@ -646,6 +647,49 @@ impl Context {
         write_atomic(&dir.join(format!("{stem}.txt")), report.to_txt(&self.config).as_bytes()).map_err(io)?;
         Ok((format!("{stem}.json"), doc))
     }
+}
+
+/// The port's settings for a run (`docs/port-settings.md`): the manifest the
+/// port published (`BENCHMARK_PORT_MANIFEST`, else `port.json` in the series'
+/// collector folder), else the variables of the known ports in this process.
+fn port_settings(dir: &Path) -> benchflight_model::port_settings::PortSettings {
+    use benchflight_model::port_settings::PortSettings;
+    use benchflight_model::port_settings::port_of_executable;
+    let inherited = INHERITED_METRICS_DIR.get().and_then(|d| d.as_deref());
+    // An empty BENCHMARK_PORT_MANIFEST falls back to the collector folder.
+    let manifest = std::env::var_os("BENCHMARK_PORT_MANIFEST")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| metrics_dir_for(dir, inherited).0.join("port.json"));
+    // Never log the path itself (privacy). A link is not followed.
+    if let Ok(meta) = std::fs::symlink_metadata(&manifest)
+        && meta.is_file()
+    {
+        if meta.len() > 64 * 1024 {
+            warn!("port manifest ignored: larger than 64 KiB; using the port's variables");
+        } else {
+            match std::fs::read_to_string(&manifest)
+                .map_err(|e| e.to_string())
+                .and_then(|t| PortSettings::from_manifest(&t))
+            {
+                Ok(p) => return p,
+                Err(e) => warn!(
+                    "port manifest ignored, using the port's variables: {}",
+                    benchflight_model::privacy::redact_paths(&e)
+                ),
+            }
+        }
+    }
+    // The port is this process's executable: its name is matched against the
+    // known ports, never recorded.
+    let port = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .and_then(|n| port_of_executable(&n));
+    PortSettings::from_environment(
+        port,
+        std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())),
+    )
 }
 
 /// The collector metrics of one run, summarized over its sample window

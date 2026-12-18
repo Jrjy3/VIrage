@@ -605,6 +605,9 @@ pub struct RunReport {
     /// Optional per-pass breakdown for multi-pass scenarios (omitted from JSON
     /// when empty).
     pub passes: Vec<PassSummary>,
+    /// The port's own settings for this run (`docs/port-settings.md`);
+    /// `None` when not recorded.
+    pub port_settings: Option<crate::port_settings::PortSettings>,
     /// External collector metrics summarized over this run's sample window
     /// `[capture_start_qpc_ns, capture_end_qpc_ns)` (`docs/collectors.md`).
     pub collectors: Vec<crate::collectors::CollectorMetricSummary>,
@@ -845,6 +848,7 @@ pub fn definitions_json() -> Value {
         "overlay": "The live status overlay: a window of its own above the game (click-through, never focused), not drawn into the game's frames. mode = the mode in effect (on: shown whenever the game is the foreground window; between_runs: hidden while a run measures and 2 s before; off: no window). shown_while_measuring = the overlay was on screen at one of its updates (4 a second) while this run measured. null = not recorded.",
         "story_intro": "Whether the title's story introduction (the start-up script story000 and the script beside it) was running when this run started, read from the title's script list on the run's first script tick, before anything was moved: not_running; running = the title renders a much lighter scene while it runs, so this run is not comparable with runs without it; unknown = the script list could not be read. null = not checked (the run ended before its first script tick).",
         "passes": "Optional ordered per-pass summaries for multi-pass tracks (name, frames, duration_s, avg_fps, percentiles, and each pass's half-open [capture_start_qpc_ns, capture_end_qpc_ns) collector alignment interval). Omitted on single-pass runs.",
+        "port_settings": "The port's own settings for the run (docs/port-settings.md): port (from its manifest or the game's executable), source (manifest when the port published port.json, environment when read from that port's own variables, none set = its defaults, unknown), version, commit, settings (compared; paths, addresses, user names, secrets and the variables naming files, folders, DLLs, the user or the machine are left out), info (manifest only, recorded and never compared) and fingerprint port_cfg# + 12 hex digits of SHA-256 over the port and its settings. Two series of the same port whose fingerprints differ compare as PORT SETTINGS MISMATCH with the keys that differ; two ports are compared and named. null when not recorded.",
         "collectors": "External collector metrics (metrics/<collector>.jsonl) summarized over the run's sample window [capture_start_qpc_ns, capture_end_qpc_ns): collector, metric, samples, min, mean, p50, p95, max, first and last (time order) and delta = last minus the baseline (the last sample at or before capture_start_qpc_ns), the total over the run of a counter that only grows; delta is null when there is no baseline or the counter went backwards. null when no collector wrote a sample in the window.",
         "upscalers": "Upscaler runtimes loaded inside the title's own process, probed strictly by fixed known DLL names (DLSS/Streamline, FSR, XeSS) via GetModuleHandleW with no module enumeration and no foreign process access. Shown next to the settings seal; null when not probed.",
         "snapshots": "Non-invasive post-run verification PNG snapshots captured after the measured window closes (never inside the measured frames and without hooking DXGI/D3D12) at fixed route poses, with SHA-256 hashes verified by BenchFlightRunner verify. null when not recorded.",
@@ -1035,6 +1039,7 @@ impl RunReport {
             } else {
                 Value::Array(self.passes.iter().map(PassSummary::to_json).collect())
             },
+            "port_settings": self.port_settings.as_ref().map_or(Value::Null, crate::port_settings::PortSettings::to_json),
             "collectors": if self.collectors.is_empty() {
                 Value::Null
             } else {
@@ -1698,6 +1703,14 @@ pub fn validate_run(doc: &Value) -> Result<(), Vec<String>> {
                 errs.push("`overlay` must be null or {mode: on|between_runs|off, shown_while_measuring: bool}".into());
             } else if mode == Some("off") && shown == Some(true) {
                 errs.push("an overlay that is off was never on screen".into());
+            }
+        }
+    }
+    match doc.get("port_settings") {
+        None | Some(Value::Null) => {}
+        Some(p) => {
+            if let Err(e) = crate::port_settings::check_recorded(p) {
+                errs.push(format!("port_settings: {e}"));
             }
         }
     }
