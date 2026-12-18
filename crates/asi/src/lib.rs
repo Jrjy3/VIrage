@@ -26,6 +26,7 @@ pub mod title;
 
 pub mod engine;
 pub mod entry_gate;
+pub mod patched;
 pub mod envlock;
 pub mod game;
 pub mod hook;
