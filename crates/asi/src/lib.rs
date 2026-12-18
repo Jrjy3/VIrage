@@ -26,6 +26,7 @@ pub mod title;
 
 pub mod engine;
 pub mod entry_gate;
+pub mod patched;
 pub mod envlock;
 pub mod game;
 pub mod hook;
@@ -55,6 +56,12 @@ static PIN_FAILURE_LOGGED: AtomicBool = AtomicBool::new(false);
 static PORT_BASE_HINT: AtomicUsize = AtomicUsize::new(0);
 /// Even a rejected callback ends the wait for the port's first attempt.
 pub(crate) static CALLBACK_FINISHED: AtomicBool = AtomicBool::new(false);
+/// The port said it will call [`virage_on_title_mapped`] (callback-only mode):
+/// the entry gate is never set, so nothing writes the title before the port.
+pub(crate) static PORT_WILL_CALL: AtomicBool = AtomicBool::new(false);
+
+/// Version of `sdk/virage.h` this DLL implements.
+pub const PORT_HEADER_VERSION: u32 = 1;
 
 /// Whether `DllMain` (or another entry point) pinned the module: hooks are
 /// only installed if so.
@@ -377,6 +384,53 @@ pub unsafe extern "C" fn kelvaroq_on_title_mapped(title: *const TitleInfo) -> i3
     unsafe { on_title_mapped(title) }
 }
 
+/// Neutral entry point for any port, same contract as the two above (see
+/// `sdk/virage.h`): call it once the title image is mapped and the port's own
+/// patches are written, before the title's first instruction and TLS
+/// callbacks. Returns 0 when the title is prepared, 1 when not ready or the
+/// descriptor is invalid, 2 on failure.
+///
+/// # Safety
+/// `title` must be null or point to a valid [`TitleInfo`] for the duration of
+/// this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn virage_on_title_mapped(title: *const TitleInfo) -> i32 {
+    // SAFETY: forwarded from the port caller under this function's contract.
+    unsafe { on_title_mapped(title) }
+}
+
+/// Testable core of [`virage_expect_title_mapped`].
+fn expect_title_mapped(header_version: u32, flag: &AtomicBool) -> i32 {
+    if header_version == 0 || header_version > PORT_HEADER_VERSION {
+        return 1;
+    }
+    flag.store(true, Ordering::Release);
+    0
+}
+
+/// Callback-only mode: a port that will call [`virage_on_title_mapped`] says
+/// so right after loading the DLL, before it maps the title. The DLL then never
+/// sets its entry gate and waits for the call. Returns 0 if `header_version`
+/// (the port's `VIRAGE_PORT_HEADER_VERSION`) is supported, 1 otherwise (the
+/// mode is then not set), 2 on an internal error.
+#[unsafe(no_mangle)]
+pub extern "C" fn virage_expect_title_mapped(header_version: u32) -> i32 {
+    // A panic must not unwind into the port.
+    std::panic::catch_unwind(|| {
+        let status = expect_title_mapped(header_version, &PORT_WILL_CALL);
+        if status == 0 {
+            // Never under the loader lock: the port calls this after LoadLibrary.
+            mark_runner_loaded("callback-only mode\n");
+            record_pin(&PINNED, pin_module());
+            if !start_worker() {
+                log_pin_failure_if_unpinned();
+            }
+        }
+        status
+    })
+    .unwrap_or(2)
+}
+
 /// Records a pin: once either entry point pinned the module it stays
 /// recorded (a later refusal does not unpin it).
 fn record_pin(flag: &AtomicBool, pinned: bool) {
@@ -387,6 +441,28 @@ fn record_pin(flag: &AtomicBool, pinned: bool) {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn callback_only_mode_needs_a_known_header_version() {
+        let flag = AtomicBool::new(false);
+        assert_eq!(expect_title_mapped(0, &flag), 1);
+        assert_eq!(expect_title_mapped(PORT_HEADER_VERSION + 1, &flag), 1);
+        assert!(!flag.load(Ordering::Acquire));
+        assert_eq!(expect_title_mapped(PORT_HEADER_VERSION, &flag), 0);
+        assert!(flag.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn the_header_matches_the_dll() {
+        let header = include_str!("../../../sdk/virage.h");
+        assert!(header.contains(&format!("#define VIRAGE_PORT_HEADER_VERSION {PORT_HEADER_VERSION}u")));
+        for export in ["virage_on_title_mapped", "virage_expect_title_mapped"] {
+            assert!(header.contains(export), "{export}");
+        }
+        assert!(header.contains("static_assert(sizeof(VirageTitleInfo) == 32"));
+        assert!(header.contains("_Static_assert(sizeof(VirageTitleInfo) == 32"));
+        assert!(header.contains("virage_title_info_size_check[(sizeof(VirageTitleInfo) == 32) ? 1 : -1]"));
+    }
 
     #[test]
     fn dllmain_and_initialize_asi_start_one_worker() {

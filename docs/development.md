@@ -86,6 +86,19 @@ The direct boot (no save, no front end, no prologue) must patch the title after 
 
 The callback always wins: when a port also calls `*_on_title_mapped`, the gate finds the title already prepared, logs it and removes itself. The gate is not set when the entry bytes differ or a thread already runs title code; the worker then waits for title code (by thread start address or current instruction pointer) and keeps the save-based path.
 
+### For a new port: the neutral export
+
+A new port does not need to pretend to be Victory or Kelvaroq. [`sdk/virage.h`](../sdk/virage.h) (shipped in `sdk\` of both zips) declares the hand-off. All calls are made on the port's own thread, never under the loader lock:
+
+1. `LoadLibraryW` the DLL.
+2. Optional: `virage_expect_title_mapped(VIRAGE_PORT_HEADER_VERSION)`. This is the callback-only mode: the DLL never sets its entry gate and waits for step 4, so nothing writes the title before the port. It returns 1, and sets nothing, for an unknown header version.
+3. Map the title and write the port's own patches.
+4. `virage_on_title_mapped(&info)`, once, before the title's first instruction and its TLS callbacks. `info` is the 32-byte `VirageTitleInfo` (`exe_path` may be `NULL`; the DLL never reads it). The call returns 0 when the title is prepared, 1 when the descriptor is invalid or the image is not ready, and 2 when preparation failed.
+
+`victory_on_title_mapped` and `kelvaroq_on_title_mapped` are the same call and stay exported.
+
+[`sdk/virage-patched-ranges.txt`](../sdk/virage-patched-ranges.txt) lists every range of title code the DLL may write in this build (start RVA, end RVA, kind, name): the entry gate, the direct-boot patches and the two hooks. A port keeps its own hooks out of these ranges. `crates/asi/src/patched.rs` builds the list, and a test fails when the file is out of date; `VIRAGE_BLESS=1 cargo test -p benchflight-asi patched` rewrites it.
+
 ## Publish a release
 
 A release holds `virage-v<version>-win-x64.zip`, the wheel for PyPI, the sources
