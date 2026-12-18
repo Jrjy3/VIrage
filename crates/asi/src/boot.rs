@@ -26,7 +26,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcessId, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcessId, OpenThread, THREAD_QUERY_INFORMATION,
 };
 
 use crate::hook;
@@ -894,7 +894,9 @@ pub fn title_code_running(base: usize, size: usize) -> bool {
         let mut ok = Thread32First(snap, &mut te) != 0;
         while ok && !found {
             if te.th32OwnerProcessID == pid {
-                let h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, te.th32ThreadID);
+                // ThreadQuerySetWin32StartAddress needs THREAD_QUERY_INFORMATION; with the
+                // limited right the query always fails (#89).
+                let h = OpenThread(THREAD_QUERY_INFORMATION, 0, te.th32ThreadID);
                 if !h.is_null() {
                     let mut start = 0usize;
                     let status = query(
