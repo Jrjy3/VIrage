@@ -1,7 +1,6 @@
 """Run a local benchmark and record raw frame data, load and external metrics."""
 
 import argparse
-import csv
 import ctypes
 import hashlib
 import json
@@ -14,13 +13,14 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
 from uuid import uuid4
 
 from virage.inject import inject, pe_identity, title_code_running
-from virage.track_config import camera_path_csv, read_track
+from virage.track_config import camera_path_csv, include_path, read_track
 
 # True in virage.exe, the runner packaged with its own Python.
 PACKAGED = getattr(sys, "frozen", False)
@@ -200,110 +200,6 @@ def terminate(process):
         process.wait(timeout=10)
 
 
-def summarize_intervals(intervals):
-    if not intervals:
-        return None
-    chain = max(intervals, key=lambda key: len(intervals[key]))
-    samples = sorted(intervals[chain])
-
-    def percentile(fraction):
-        return samples[math.ceil(fraction * len(samples)) - 1]
-
-    return {
-        "swap_chain": chain,
-        "samples": len(samples),
-        "fps_mean": 1000 * len(samples) / sum(samples),
-        "frametime_p50_ms": percentile(0.50),
-        "frametime_p95_ms": percentile(0.95),
-        "frametime_p99_ms": percentile(0.99),
-    }
-
-
-def capture_summary(raw_path, output, windows):
-    """Frame intervals inside the passes' measured windows.
-
-    `windows` lists `(pass, phase, begin_ns, end_ns)`. Frames outside every
-    window (loading, moving between passes) are left out. An interval counts
-    for a pass only when both frames are in that pass, and for a phase only
-    when both are in that phase.
-    """
-    if not raw_path.is_file() or not windows:
-        return None
-    origin = windows[0][2]
-    passes = {}
-    phases = {}
-    overall = {}
-    previous = {}
-    with (
-        raw_path.open(encoding="ascii", newline="") as data,
-        output.open("w", newline="", encoding="ascii") as result,
-    ):
-        writer = csv.writer(result)
-        writer.writerow(
-            (
-                "elapsed_seconds",
-                "qpc_ticks",
-                "qpc_hz",
-                "swap_chain",
-                "frametime_ms",
-                "pass",
-                "phase",
-            )
-        )
-        for row in csv.DictReader(data):
-            try:
-                ticks, frequency = int(row["qpc_ticks"]), int(row["qpc_hz"])
-                chain = row["swap_chain"]
-                if frequency <= 0 or not chain:
-                    continue
-            except (KeyError, ValueError, TypeError):
-                continue
-            timestamp = ticks * 1_000_000_000 // frequency
-            where = next(
-                (
-                    (index, phase)
-                    for index, phase, begin, end in windows
-                    if begin <= timestamp < end
-                ),
-                None,
-            )
-            if where is None:
-                previous.pop(chain, None)
-                continue
-            index, phase = where
-            last_ticks, last_where = previous.get(chain, (ticks, None))
-            previous[chain] = (ticks, where)
-            same_pass = last_where is not None and last_where[0] == index
-            interval = (
-                (ticks - last_ticks) * 1000 / frequency
-                if same_pass and ticks > last_ticks
-                else None
-            )
-            writer.writerow(
-                ((timestamp - origin) / 1e9, ticks, frequency, chain, interval, index, phase)
-            )
-            if interval is not None:
-                overall.setdefault(chain, []).append(interval)
-                passes.setdefault(index, {}).setdefault(chain, []).append(interval)
-                if last_where == where:
-                    phases.setdefault(index, {}).setdefault(phase, {}).setdefault(chain, []).append(
-                        interval
-                    )
-    summary = summarize_intervals(overall)
-    if summary is None:
-        return None
-    summary["passes"] = {}
-    for index in sorted({w[0] for w in windows}):
-        names = [phase for i, phase, _, _ in windows if i == index]
-        entry = summarize_intervals(passes.get(index, {}))
-        if entry:
-            entry["phases"] = {
-                name: summarize_intervals(phases.get(index, {}).get(name, {})) for name in names
-            }
-        summary["passes"][index] = entry
-    return summary
-
-
 def isolate_children():
     """Keep PyInstaller's own settings from the game: processes inherit its DLL search
     folder, so the game could load the packaged Python's DLLs instead of its own."""
@@ -407,15 +303,6 @@ class LoadMonitor:
 
 
 FLIGHT_WEATHER = {"sunny": 0x614A1F91, "overcast": 0xBB898D2D, "fog": 0xD61BDE01}
-PASS_EVENTS = (
-    ("setup", "teleport"),
-    ("phase", "warmup"),
-    ("phase", "flight"),
-    ("checkpoint", "quarter"),
-    ("checkpoint", "half"),
-    ("checkpoint", "three_quarters"),
-    ("finish", "flyover"),
-)
 # Longest a pass may take to reach its start and warm up after the previous one ends.
 PASS_TRANSITION_SECONDS = 90
 # Typical times outside the flights, for the announced duration only: measured on one
@@ -432,44 +319,6 @@ def expected_duration(passes):
         f"Expected duration: about {max(1, round(total / 60))} min, "
         f"of which {flights // 60} min {flights % 60:02d} s of measured flight"
     )
-
-
-def expected_events(count):
-    """The plugin's events for a session of `count` passes, in order."""
-    events = [("anchor", "player")]
-    for index in range(1, count + 1):
-        events += [("pass", str(index)), *PASS_EVENTS]
-    return [*events, ("finish", "session")]
-
-
-def event_time(event):
-    ticks, frequency = event["qpc_ticks"], event["qpc_hz"]
-    if not isinstance(ticks, int) or not isinstance(frequency, int) or ticks <= 0 or frequency <= 0:
-        raise RunFailure("scenario_mismatch", "Invalid scenario timestamp")
-    return ticks * 1_000_000_000 // frequency
-
-
-def pass_windows(entry, end):
-    """`(phase, begin_ns, end_ns)` for each measured quarter of one pass."""
-    starts = [
-        (event["name"], event_time(event))
-        for event in entry["events"]
-        if event["event"] in {"phase", "checkpoint"} and event["name"] != "warmup"
-    ]
-    if entry["id"].startswith("flyover-"):
-        starts = [(f"flight_{index}", time) for index, (_, time) in enumerate(starts, 1)]
-    return [
-        (name, start, next_start)
-        for (name, start), next_start in zip(
-            starts, [start for _, start in starts[1:]] + [end], strict=False
-        )
-    ]
-
-
-def nudge_camera(run):
-    """A short right-stick tap left then right (J, L): input the game counts as the player's."""
-    with (run / "flight-input.txt").open("a", encoding="ascii") as keys:
-        keys.write("J 0.150 0.000\nL 0.150 0.150\n")
 
 
 class SaveWatch:
@@ -502,139 +351,123 @@ class SaveWatch:
         return None
 
 
-def wait_for_scenario(game, run, args, passes, monitor, report):
-    """Follow the plugin through every pass. True when background load disturbed a capture."""
-    order = expected_events(len(passes))
-    event_file = run / "scenario.jsonl"
-    frame_file = run / "presents.csv"
-    events = report["scenario"]["events"]
-    entries = report["passes"]
-    current = None
+# The series folder the VIrage DLL writes the run documents into, inside the run.
+SESSION_DIR = "virage"
+# The copy of the track the DLL reads, next to the DLL.
+TRACK_COPY = "virage-track"
+# The folder of the DLL's log, next to the DLL.
+DLL_LOG_DIR = "BenchFlight"
+# The note a track's run document carries: which pass of which track it measured.
+PASS_NOTE = re.compile(
+    r"pass (?P<index>\d+)/(?P<count>\d+) of track .* \(track_sha256 (?P<sha256>[0-9a-f]{64})\)"
+)
+# Run document values copied into each pass's summary in run.json.
+SUMMARY_FIELDS = (
+    "frames",
+    "duration_s",
+    "avg_fps",
+    "low_1pct_avg_fps",
+    "low_0_1pct_avg_fps",
+    "p50_ms",
+    "p95_ms",
+    "p99_ms",
+    "p99_9_ms",
+    "hitches_50ms",
+    "hitches_100ms",
+    "hitches_250ms",
+)
+
+
+def track_files(track):
+    """The track and every track it includes, as absolute paths."""
+    files, pending = [], [track.resolve()]
+    while pending:
+        path = pending.pop()
+        if path in files:
+            continue
+        files.append(path)
+        source = tomllib.loads(path.read_text(encoding="utf-8"))
+        for entry in source.get("include", []):
+            pending.append(include_path(path, entry.get("track")))
+    return files
+
+
+def copy_track(track, folder):
+    """Copy the track and what it includes into `folder`, keeping their relative places:
+    the VIrage DLL reads a track only below its own folder. Returns the copy of `track`."""
+    files = track_files(track)
+    base = Path(os.path.commonpath([file.parent for file in files]))
+    for file in files:
+        target = folder / file.relative_to(base)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(file, target)
+    return folder / track.resolve().relative_to(base)
+
+
+def run_documents(series):
+    """The run documents the VIrage DLL wrote, in pass order: one folder per pass when the
+    track has several, the series folder itself when it has one."""
+    if not series.is_dir():
+        return []
+    return sorted(series.glob("pass_*/run_*.json")) or sorted(series.glob("run_*.json"))
+
+
+def wait_for_session(game, run, args, passes, monitor, report):
+    """Follow the game until the VIrage DLL ends it after the last pass; returns the
+    background load samples taken meanwhile."""
+    series = run / SESSION_DIR
     samples = []
-    frame_bytes = 0
-    last_frame_change = time.monotonic()
-    deadline = time.monotonic() + args.startup_timeout
-    waiting_for = "the game to load"
     saves = SaveWatch(run / "victory.log")
-    # No key brings the game in: the boot DLL skips the startup screens. A direct start
-    # takes no input at all, and its camera-only mode has no gameplay camera to keep awake.
-    direct = report["save_mode"] == "direct"
-    # The game cuts to its idle camera after ~80 s without player input, and the
-    # moves between passes count as none: tap the camera stick all session long,
-    # from the moment the save is loaded.
-    nudge = (
-        None
-        if direct
-        else min((s.camera_nudge_s for s in passes if s.camera_nudge_s), default=None)
-    )
-    next_nudge = None
     hook_deadline = time.monotonic() + HOOK_TIMEOUT_SECONDS
-    hook_log = run / "virage-loaded.txt"
-    while time.monotonic() < deadline:
-        if hook_deadline and hook_log.is_file():
+    # The first pass may wait for the game to load; each next one, for the previous.
+    deadline = time.monotonic() + args.startup_timeout
+    seen = 0
+    while True:
+        if hook_deadline and (run / "virage-loaded.txt").is_file():
             hook_deadline = None
         elif hook_deadline and time.monotonic() >= hook_deadline and game.poll() is None:
             raise RunFailure(
                 "hook_not_loaded",
-                f"virage.dll did not load into the port: no virage-loaded.txt after "
+                f"the VIrage DLL did not load into the port: no virage-loaded.txt after "
                 f"{HOOK_TIMEOUT_SECONDS} s. If the port loads DLLs from a mods folder, pass "
                 "--mods-dir; if it reads a DLL list from another variable, pass "
                 "--load-dlls-env.",
             )
-        # Read what the plugin wrote before looking at the process, so a crash
-        # still leaves the passes that finished before it recorded as such.
         exited = game.poll() is not None
-        if event_file.is_file():
-            lines = event_file.read_text(encoding="utf-8").rpartition("\n")[0].splitlines()
-            for line in lines[len(events) :]:
-                event = json.loads(line)
-                kind, name = event["event"], event["name"]
-                timestamp = event_time(event)
-                if kind == "error":
-                    events.append(event)
-                    if current is not None:
-                        entries[current]["events"].append(event)
-                    raise RunFailure(
-                        "scenario_error", f"The {args.scenario} failed: {name}", event=name
-                    )
-                expected = (
-                    ("setup", "teleport") if (kind, name) == ("setup", "spawn") else (kind, name)
-                )
-                if len(events) >= len(order) or expected != order[len(events)]:
-                    raise RunFailure(
-                        "scenario_mismatch", f"Unexpected {args.scenario} event: {kind}/{name}"
-                    )
-                if events and timestamp <= event_time(events[-1]):
-                    raise RunFailure("scenario_mismatch", f"Out-of-order {args.scenario} timestamp")
-                events.append(event)
-                if kind == "pass":
-                    current = int(name) - 1
-                    entries[current]["status"] = "running"
-                elif current is not None and (kind, name) != ("finish", "session"):
-                    entries[current]["events"].append(event)
-                label = f"pass {current + 1}/{len(passes)} " if current is not None else ""
-                print(f"{args.scenario.capitalize()}: {label}{kind} {name}", flush=True)
-                if kind == "anchor" and args.anchor is not None:
-                    if math.dist(args.anchor, event["position"]) > args.anchor_radius:
-                        raise RunFailure(
-                            "scenario_mismatch",
-                            f"Save loaded at {event['position']}; expected within "
-                            f"{args.anchor_radius:g} m of {args.anchor}",
-                        )
-                if name == "flight":
-                    settings = passes[current]
-                    entries[current]["capture_start_qpc_ns"] = timestamp
-                    report.setdefault("capture_start_qpc_ns", timestamp)
-                    report["status"] = "recording"
-                    last_frame_change = time.monotonic()
-                    deadline = last_frame_change + settings.seconds + 12
-                    waiting_for = f"pass {current + 1} to finish"
-                if (kind, name) == ("finish", "flyover"):
-                    entry = entries[current]
-                    entry["capture_end_qpc_ns"] = timestamp
-                    report["capture_end_qpc_ns"] = timestamp
-                    windows = pass_windows(entry, timestamp)
-                    expected_seconds = passes[current].seconds / len(windows)
-                    if any(
-                        abs((finish - begin) / 1e9 - expected_seconds) > 1
-                        for _, begin, finish in windows
-                    ):
-                        raise RunFailure(
-                            "scenario_mismatch",
-                            f"Pass {current + 1}: phase duration outside the 1 s tolerance",
-                        )
-                    begin = entry["capture_start_qpc_ns"]
-                    disturbed = any(
-                        sample["overloaded"] and begin <= sample["qpc_ns"] < timestamp
-                        for sample in samples
-                    )
-                    entry["status"] = "contaminated" if disturbed else "complete"
-                    deadline = time.monotonic() + PASS_TRANSITION_SECONDS
-                    last = current + 1 == len(passes)
-                    waiting_for = "the session to end" if last else f"pass {current + 2} to start"
-                if (kind, name) == ("finish", "session"):
-                    save_report(run / "run.json", report)
-                    return any(entry["status"] == "contaminated" for entry in entries)
-            save_report(run / "run.json", report)
+        documents = run_documents(series)
+        for index in range(seen + 1, len(documents) + 1):
+            print(f"Pass {index}/{len(passes)} recorded", flush=True)
+            report["status"] = "recording"
+        if len(documents) > seen:
+            seen = len(documents)
+            deadline = time.monotonic()
+        budget = PASS_TRANSITION_SECONDS
+        if seen < len(passes):
+            budget += passes[seen].seconds
+        if time.monotonic() >= deadline + budget and not exited:
+            waiting = (
+                f"pass {seen + 1} of {len(passes)}"
+                if seen < len(passes)
+                else "the game to end after the last pass"
+            )
+            raise RunFailure(
+                "scenario_timeout" if seen else "startup_timeout",
+                f"Timed out waiting for {waiting}; see {SESSION_DIR}/ and victory.log",
+            )
         if exited:
+            if game.returncode == 0:
+                return samples
             if code := GAME_EXIT_FAILURES.get(game.returncode):
                 raise RunFailure(
                     code,
-                    f"the VIrage DLL ended {args.scenario} with {code} ({game.returncode})",
+                    f"the VIrage DLL ended the run with {code} ({game.returncode})",
                     game_exit_code=game.returncode,
                 )
             raise RunFailure(
                 "game_exited",
-                f"Victory exited during {args.scenario} ({game.returncode})",
+                f"The game exited during the run ({game.returncode})",
                 game_exit_code=game.returncode,
             )
-        if nudge and events:
-            now = time.monotonic()
-            if next_nudge is None:
-                next_nudge = now + nudge
-            elif now >= next_nudge:
-                nudge_camera(run)
-                next_nudge = now + nudge
         if failure := saves.failure():
             report["save_failure"] = failure
             raise RunFailure(
@@ -642,34 +475,71 @@ def wait_for_scenario(game, run, args, passes, monitor, report):
                 "Victory could not write a game save; the game's save-failed screen "
                 f"blocks the run ({failure[:160]}). See docs/troubleshooting.md",
             )
-        phase = "capture" if "capture_start_qpc_ns" in report else "startup"
-        if phase == "capture":
-            try:
-                current_bytes = frame_file.stat().st_size
-            except FileNotFoundError:
-                current_bytes = 0
-            now = time.monotonic()
-            if current_bytes != frame_bytes:
-                frame_bytes = current_bytes
-                last_frame_change = now
-            elif now - last_frame_change >= 12:
-                if passes[current].flight_trace:
-                    report["hang_dump"] = write_hang_dump(game.pid, run / "flight-hang.dmp")
-                    if "file" in report["hang_dump"]:
-                        time.sleep(2)
-                        if game.poll() is None:
-                            report["hang_dump_followup"] = write_hang_dump(
-                                game.pid, run / "flight-hang-followup.dmp"
-                            )
-                raise RunFailure(
-                    "frames_stalled", f"No frames presented for 12 s during {args.scenario}"
-                )
-        samples.append(monitor.sample(phase, args))
-    raise RunFailure(
-        "scenario_timeout" if "capture_start_qpc_ns" in report else "startup_timeout",
-        f"{args.scenario.capitalize()} timed out waiting for {waiting_for}; "
-        "see scenario.jsonl and victory.log",
-    )
+        samples.append(monitor.sample("session" if seen else "startup", args))
+
+
+def document_pass(document):
+    """(pass, passes, track SHA-256) from the pass note the VIrage DLL writes in a track's
+    run documents, or None when the document is not from a track."""
+    for note in document.get("notes") or []:
+        if match := PASS_NOTE.match(note):
+            return int(match["index"]), int(match["count"]), match["sha256"]
+    return None
+
+
+def read_documents(run, report, samples):
+    """Fill each pass of `report` from its run document: window, summary and status. A pass
+    with background load in its window is contaminated; one whose document is not that pass
+    of the track fails with `mismatch`."""
+    count = len(report["passes"])
+    for entry, path in zip(report["passes"], run_documents(run / SESSION_DIR), strict=False):
+        document = json.loads(path.read_text(encoding="utf-8"))
+        expected = (entry["index"], count, report["track"]["sha256"])
+        if (found := document_pass(document)) != expected:
+            entry.update(
+                status="failed",
+                document=path.relative_to(run).as_posix(),
+                mismatch=f"expected pass {expected[0]}/{count} of track sha256 {expected[2]}, "
+                f"the run document has {found or 'no track pass'}",
+            )
+            continue
+        window = document["run"]
+        begin, end = window["capture_start_qpc_ns"], window["capture_end_qpc_ns"]
+        entry.update(
+            document=path.relative_to(run).as_posix(),
+            capture_start_qpc_ns=begin,
+            capture_end_qpc_ns=end,
+            summary={name: document.get(name) for name in SUMMARY_FIELDS},
+        )
+        if not document.get("valid") or begin is None or end is None:
+            # A run stopped before its measurement has no window and its figures are zero.
+            del entry["summary"]
+            entry.update(
+                status="failed",
+                invalid_reason=document.get("invalid_reason") or "no measurement window",
+            )
+            continue
+        disturbed = any(
+            sample.get("overloaded") and begin <= sample["qpc_ns"] < end for sample in samples
+        )
+        entry["status"] = "contaminated" if disturbed else "complete"
+    finished = [entry for entry in report["passes"] if "summary" in entry]
+    if not finished:
+        return
+    report["capture_start_qpc_ns"] = finished[0]["capture_start_qpc_ns"]
+    report["capture_end_qpc_ns"] = finished[-1]["capture_end_qpc_ns"]
+    frames = sum(entry["summary"]["frames"] or 0 for entry in finished)
+    seconds = sum(entry["summary"]["duration_s"] or 0 for entry in finished)
+    summary = {"frames": frames, "duration_s": seconds}
+    if seconds:
+        summary["fps_mean"] = frames / seconds
+    if len(finished) == len(report["passes"]):
+        # Every pass counts the same, however many frames it rendered; only when every
+        # pass has valid figures.
+        summary["fps_mean_of_passes"] = sum(
+            entry["summary"]["avg_fps"] or 0 for entry in finished
+        ) / len(finished)
+    report["summary"] = summary
 
 
 def inject_when_needed(game, run, dll, game_exe):
@@ -697,7 +567,8 @@ def inject_when_needed(game, run, dll, game_exe):
                 raise RunFailure("hook_not_loaded", str(error)) from error
             return "injected"
         time.sleep(0.02)
-    return "not needed" if marker.exists() else "none"
+    # The game may also end before this loop looks again: the port loaded the DLL then too.
+    return "port" if marker.exists() else "none"
 
 
 def wait_for_scout(game, run):
@@ -719,41 +590,6 @@ def wait_for_scout(game, run):
                 f"{HOOK_TIMEOUT_SECONDS} s.",
             )
         time.sleep(1)
-
-
-def write_hang_dump(pid, path):
-    import msvcrt
-    from ctypes import wintypes
-
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    dbghelp = ctypes.WinDLL("Dbghelp", use_last_error=True)
-    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-    kernel.OpenProcess.restype = wintypes.HANDLE
-    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
-    dump = dbghelp.MiniDumpWriteDump
-    dump.argtypes = (
-        wintypes.HANDLE,
-        wintypes.DWORD,
-        wintypes.HANDLE,
-        wintypes.DWORD,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-    )
-    dump.restype = wintypes.BOOL
-    process = kernel.OpenProcess(0x0450, False, pid)  # QUERY_INFORMATION | VM_READ | DUP_HANDLE
-    if not process:
-        return {"error": ctypes.get_last_error()}
-    try:
-        with path.open("wb") as file:
-            flags = 0x1004  # MiniDumpWithThreadInfo | MiniDumpWithHandleData
-            succeeded = dump(
-                process, pid, msvcrt.get_osfhandle(file.fileno()), flags, None, None, None
-            )
-            error = ctypes.get_last_error()
-    finally:
-        kernel.CloseHandle(process)
-    return {"file": path.name} if succeeded else {"error": error}
 
 
 def run_wpr(instance, *arguments, timeout):
@@ -866,7 +702,8 @@ def pass_environment(index, settings, run):
 
 def add_loader(dll, mods_dir, report):
     """Puts virage.dll in the port's mods folder for this run; nothing else changes."""
-    present = sorted(path.name for path in mods_dir.iterdir())
+    # The track copy is the runner's own: a leftover one stops the run before this.
+    present = sorted(path.name for path in mods_dir.iterdir() if path.name != TRACK_COPY)
     target = mods_dir / "virage.dll"
     report["launch"]["mods_dir"] = {"path": str(mods_dir), "present": present, "added": []}
     if present:
@@ -883,7 +720,10 @@ def add_loader(dll, mods_dir, report):
 def remove_loader(mods_dir, added, report):
     for name in added:
         try:
-            (mods_dir / name).unlink(missing_ok=True)
+            if (mods_dir / name).is_dir():
+                shutil.rmtree(mods_dir / name)
+            else:
+                (mods_dir / name).unlink(missing_ok=True)
         except OSError as error:
             message = f"Cannot remove {mods_dir / name}: {error}"
             report.setdefault("cleanup_errors", []).append(message)
@@ -895,9 +735,12 @@ def record(args, passes):
     executable = check_file(args.executable)
     game_exe = check_file(args.game)
     executable_digest = digest(executable)
-    # The game is always started with no save, straight into the world, by virage.dll,
-    # which then flies the route and records the frames.
-    boot_dll = check_file(args.tools.resolve() / "virage.dll")
+    # The game is always started with no save, straight into the world, by the VIrage DLL,
+    # which then flies the track and writes a run document per pass. The route scout still
+    # comes from the DLL of v0.7 until the unified DLL records routes too (#45).
+    boot_dll = check_file(
+        args.tools.resolve() / ("virage-scout.dll" if args.scout else "virage.dll")
+    )
     runner = check_file(args.tools.resolve() / "BenchFlightRunner.exe")
     build = {
         "executable_sha256": executable_digest,
@@ -916,7 +759,11 @@ def record(args, passes):
     mods_dir = args.mods_dir.resolve(strict=True) if args.mods_dir else None
     if mods_dir and not mods_dir.is_dir():
         raise ValueError(f"--mods-dir: not a folder: {mods_dir}")
-    if mods_dir and (left := sorted(p.name for p in mods_dir.glob("virage*.dll"))):
+    if mods_dir and (
+        left := sorted(
+            p.name for p in [*mods_dir.glob("virage*.dll"), *mods_dir.glob("virage-track")]
+        )
+    ):
         raise ValueError(
             f"--mods-dir: {', '.join(left)} left by an earlier run in {mods_dir}; "
             "delete it, with the port closed, then start again"
@@ -934,7 +781,7 @@ def record(args, passes):
     metrics_dir.mkdir()
     print(f"Run: {run}", flush=True)
     report = {
-        "schema": 2,
+        "schema": 3,
         "id": run.name,
         "status": "starting",
         "requested_seconds": sum(settings.seconds for settings in passes),
@@ -943,7 +790,8 @@ def record(args, passes):
             "background_cpu_percent": args.max_background_cpu,
             "background_gpu_engine_percent": args.max_background_gpu,
         },
-        "frame_source": "virage.dll DXGI Present/Present1 vtable, dominant swap chain",
+        "frame_source": "VIrage DLL: native engine frames at camManager::CommitRenderedFrame, "
+        "frame generation excluded; see each pass's run document",
         "launch": {
             "launcher": "victory",
             "args": args.target_arg,
@@ -954,15 +802,11 @@ def record(args, passes):
         "save_mode": "direct",
         "metrics": {"schema": 1, "directory": "metrics", "clock": "qpc_ns"},
         "track": {"name": first.track, "sha256": first.track_sha256},
-        "scenario": {"expected_anchor": first.anchor, "events": []},
         "passes": [pass_report(index, settings) for index, settings in enumerate(passes, 1)],
     }
-    if first.anchor is not None:
-        report["scenario"]["expected_anchor_radius_m"] = first.anchor_radius
     if "VICTORY_WINDOW_MAX" in os.environ:
         report["launch"]["window_max"] = os.environ["VICTORY_WINDOW_MAX"]
     report_path = run / "run.json"
-    raw_frames = run / "presents.csv"
     wpr_instance = None
     if args.wpr:
         report["diagnostic"] = True
@@ -971,14 +815,15 @@ def record(args, passes):
         load_dlls_env=load_dlls_env, env_prefix=env_prefixes, subcommand=subcommand
     )
     save_report(report_path, report)
-    game = monitor = None
+    game = monitor = log_dir = None
     added = []
+    samples = []
     try:
         environment = {
             key: value
             for key, value in os.environ.items()
             # Settings from an earlier session in this shell must not reach the plugin.
-            if not key.upper().startswith("BENCHMARK_")
+            if not key.upper().startswith(("BENCHMARK_", "BENCHFLIGHT_"))
         }
         environment.update(first.port_environment)
         environment.update(BENCHMARK_RUN_DIR=str(run), BENCHMARK_METRICS_DIR=str(metrics_dir))
@@ -1005,30 +850,42 @@ def record(args, passes):
         run_dll = run / "virage.dll"
         shutil.copy2(boot_dll, run_dll)
         dll_list = str(run_dll)
-        environment.update(
-            VICTORY_GAME_DIR=str(game_exe.parent),
-            BENCHMARK_GAME_EXE=str(game_exe),
-            BENCHMARK_FRAME_FILE=str(raw_frames),
-            BENCHMARK_SCENARIO_STARTUP_TIMEOUT=str(args.startup_timeout),
-            BENCHMARK_PASS_COUNT=str(len(passes)),
-        )
-        for index, settings in enumerate(passes, 1):
-            environment.update(pass_environment(index, settings, run))
-        # The script camera shows the route from the first frame of each pass; the hidden
-        # character only keeps the world streaming around it.
-        environment["BENCHMARK_CAMERA_ONLY"] = "1"
-        # virage.dll flies the route, or runs the route scout with --scout.
-        environment["VIRAGE_FLIGHT"] = "0" if args.scout else "1"
+        environment.update(VICTORY_GAME_DIR=str(game_exe.parent), BENCHMARK_GAME_EXE=str(game_exe))
         if args.scout:
+            # The DLL of v0.7 opens the game on the track's first pass, for the scout only.
             scout_dir = run / "scout"
             scout_dir.mkdir()
-            environment.update(VIRAGE_SCOUT="1", BENCHMARK_SCOUT_DIR=str(scout_dir))
+            environment.update(pass_environment(1, first, run))
+            environment.update(
+                BENCHMARK_PASS_COUNT="1",
+                BENCHMARK_CAMERA_ONLY="1",
+                VIRAGE_FLIGHT="0",
+                VIRAGE_SCOUT="1",
+                BENCHMARK_SCOUT_DIR=str(scout_dir),
+            )
             report["mode"] = "scout"
-        # The boot DLL (crates/virage) skips the startup screens: no key is needed.
+        else:
+            # The VIrage DLL reads the track itself, flies every pass in this one game, writes
+            # a run document per pass into the run and ends the game with the run's exit code.
+            # The DLL reads a track only below its own folder: the run's, or the mods folder.
+            dll_root = mods_dir or run
+            track = copy_track(args.track_path, dll_root / TRACK_COPY)
+            if mods_dir:
+                # Removed at the end, whatever happens from here on.
+                added.append(TRACK_COPY)
+            environment.update(
+                BENCHFLIGHT_ROUTE=track.relative_to(dll_root).as_posix(),
+                BENCHFLIGHT_SERIES_DIR=str(run / SESSION_DIR),
+                BENCHFLIGHT_AUTO="1",
+                BENCHFLIGHT_EXIT="1",
+                BENCHFLIGHT_RUNS="1",
+                BENCHFLIGHT_WARMUP_RUNS="0",
+                BENCHFLIGHT_OVERLAY="off",
+            )
+        # The VIrage DLL skips the startup screens: no key is needed.
         environment.update(VICTORY_CONTROLS="keyboard", VICTORY_KEYS="")
         for setting in ("VICTORY_KEYS_FROM", "VICTORY_INPUT_REPLAY"):
             environment.pop(setting, None)
-        (run / "flight-input.txt").touch()
         for prefix in ("VICTORY", "KELVAROQ", "LARP"):
             environment.pop(f"{prefix}_KEYS_FILE", None)
         if larp_port or "LARP_" in env_prefixes:
@@ -1040,10 +897,6 @@ def record(args, passes):
                 "LARP_PRELOAD",
             ):
                 environment.pop(setting, None)
-        if any(settings.camera_nudge_s for settings in passes):
-            report["scenario"]["camera_nudge_s"] = min(
-                settings.camera_nudge_s for settings in passes if settings.camera_nudge_s
-            )
         if args.cache:
             environment["VICTORY_CACHE_DIR"] = str(args.cache.resolve())
         # Kelvaroq's engine takes the same command line and reads the same settings
@@ -1064,7 +917,11 @@ def record(args, passes):
             environment["BENCHMARK_BOOT_FALLBACK"] = "1"
         report["launch"]["inject"] = inject_dll
         if mods_dir:
+            # The DLL writes its log next to it: brought into the run at the end, unless the
+            # mods folder had that folder already (the player's own BenchFlight install).
+            log_dir = None if (mods_dir / DLL_LOG_DIR).exists() else mods_dir / DLL_LOG_DIR
             add_loader(boot_dll, mods_dir, report)
+            report["launch"]["mods_dir"]["added"].extend(added)
             added = report["launch"]["mods_dir"]["added"]
             environment["BENCHMARK_BOOT_FALLBACK"] = "1"
         with (
@@ -1110,8 +967,8 @@ def record(args, passes):
                 wait_for_scout(game, run)
                 report["status"] = "complete"
             else:
-                disturbed = wait_for_scenario(game, run, args, passes, monitor, report)
-                report["status"] = "contaminated" if disturbed else "complete"
+                samples = wait_for_session(game, run, args, passes, monitor, report)
+                report["status"] = "complete"
     except KeyboardInterrupt:
         report.update(
             status="cancelled", reason="Interrupted by operator", failure={"code": "cancelled"}
@@ -1120,8 +977,7 @@ def record(args, passes):
         failure = getattr(error, "failure", {"code": "internal"})
         report.update(status="failed", reason=str(error), failure=failure)
     finally:
-        if added:
-            remove_loader(mods_dir, added, report)
+        # First the game: until it is gone, Windows keeps the DLL and its log locked.
         for process in (game, monitor.process if monitor else None):
             try:
                 terminate(process)
@@ -1131,15 +987,14 @@ def record(args, passes):
                 report.setdefault("reason", message)
                 report.setdefault("failure", {"code": "tooling"})
                 report["status"] = "failed"
-        stopped = time.perf_counter_ns()
-        for entry in report["passes"]:
-            if entry["status"] == "running":
-                # The pass the game was in when the session stopped.
-                entry["status"] = "cancelled" if report["status"] == "cancelled" else "failed"
-                if "failure" in report:
-                    report["failure"]["pass"] = entry["index"]
-                if "capture_start_qpc_ns" in entry:
-                    entry["capture_end_qpc_ns"] = stopped
+        if added:
+            remove_loader(mods_dir, added, report)
+        if log_dir and log_dir.is_dir():
+            try:
+                shutil.move(log_dir, run / DLL_LOG_DIR)
+            except OSError as error:
+                message = f"Cannot move {log_dir} into the run: {error}"
+                report.setdefault("cleanup_errors", []).append(message)
         if wpr_instance:
             trace = run / "diagnostics.etl"
             try:
@@ -1157,52 +1012,57 @@ def record(args, passes):
                     run_wpr(wpr_instance, "-cancel", timeout=30)
                 except (OSError, RuntimeError, subprocess.SubprocessError) as cleanup_error:
                     report["wpr"]["cleanup_error"] = str(cleanup_error)
-        windows = [
-            (entry["index"], phase, begin, end)
-            for entry in report["passes"]
-            if "capture_end_qpc_ns" in entry
-            for phase, begin, end in pass_windows(entry, entry["capture_end_qpc_ns"])
-        ]
-        if windows:
-            report["capture_end_qpc_ns"] = max(end for *_, end in windows)
+        if not args.scout:
             try:
-                summary = capture_summary(raw_frames, run / "frames.csv", windows)
-                if summary:
-                    for entry in report["passes"]:
-                        if pass_summary := summary["passes"].get(entry["index"]):
-                            entry["summary"] = pass_summary
-                    del summary["passes"]
-                    finished = [entry for entry in report["passes"] if "summary" in entry]
-                    if len(finished) == len(report["passes"]) and all(
-                        entry["status"] in {"complete", "contaminated"} for entry in finished
-                    ):
-                        # Every pass counts the same, however many frames it rendered.
-                        summary["fps_mean_of_passes"] = sum(
-                            entry["summary"]["fps_mean"] for entry in finished
-                        ) / len(finished)
-                report["summary"] = summary
-                if report["status"] in {"complete", "contaminated"}:
-                    if not summary:
-                        report.update(
-                            status="failed",
-                            reason="The frame producer did not record frame intervals",
-                            failure={"code": "frame_data"},
-                        )
-                    elif not all(
-                        "summary" in entry and all(entry["summary"]["phases"].values())
-                        for entry in report["passes"]
-                    ):
-                        report.update(
-                            status="failed",
-                            reason="A scenario phase has no frame intervals",
-                            failure={"code": "frame_data"},
-                        )
-            except (OSError, UnicodeError, csv.Error) as error:
-                report.update(
-                    status="failed",
-                    reason=f"Cannot read frame data: {error}",
-                    failure={"code": "frame_data"},
-                )
+                read_documents(run, report, samples)
+            except (OSError, UnicodeError, ValueError, KeyError, TypeError) as error:
+                reason = f"Cannot read the run documents: {error}"
+                if report["status"] == "complete":
+                    report.update(status="failed", reason=reason, failure={"code": "frame_data"})
+                else:
+                    # The run had already failed: keep that cause, note this one.
+                    report.setdefault("cleanup_errors", []).append(reason)
+            if report["status"] in {"failed", "cancelled"}:
+                statuses = [entry["status"] for entry in report["passes"]]
+                if "failed" in statuses:
+                    # A document that is not valid, or not its pass: that pass stopped the run.
+                    stopped = report["passes"][statuses.index("failed")]
+                elif "not_run" in statuses:
+                    # The pass the game was in: the first without a document. Later ones
+                    # never started and stay not_run.
+                    stopped = report["passes"][statuses.index("not_run")]
+                    stopped["status"] = report["status"]
+                else:
+                    stopped = None
+                if stopped and "failure" in report:
+                    report["failure"].setdefault("pass", stopped["index"])
+            if report["status"] == "complete":
+                statuses = [entry["status"] for entry in report["passes"]]
+                if mismatch := next(
+                    (entry for entry in report["passes"] if "mismatch" in entry), None
+                ):
+                    report.update(
+                        status="failed",
+                        reason=f"Pass {mismatch['index']}: {mismatch['mismatch']}",
+                        failure={"code": "scenario_mismatch", "pass": mismatch["index"]},
+                    )
+                elif "not_run" in statuses:
+                    report.update(
+                        status="failed",
+                        reason=f"The VIrage DLL wrote {len(statuses) - statuses.count('not_run')} "
+                        f"of {len(statuses)} run documents",
+                        failure={"code": "frame_data"},
+                    )
+                elif "failed" in statuses:
+                    failed = statuses.index("failed")
+                    report.update(
+                        status="failed",
+                        reason=f"Pass {failed + 1} is not valid: "
+                        f"{report['passes'][failed].get('invalid_reason')}",
+                        failure={"code": "run_invalid", "pass": failed + 1},
+                    )
+                elif "contaminated" in statuses:
+                    report["status"] = "contaminated"
         port_log = port_log_path(run / "victory.log")
         if port_log and port_log.is_file() and port_log.resolve().parent != run.resolve():
             try:
@@ -1336,6 +1196,7 @@ def main():
         track = TRACKS / f"{args.track}.toml"
     try:
         passes = read_track(track)
+        args.track_path = track.resolve()
         environments = {tuple(sorted(s.port_environment.items())) for s in passes}
         if len(environments) > 1:
             raise ValueError(

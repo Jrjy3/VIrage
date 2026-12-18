@@ -1,5 +1,5 @@
-"""Check the tools prepare_tools.py built: virage.dll x64, loadable, with the ports' entry
-points, and BenchFlightRunner.exe able to sample the load; neither needs the Visual C++
+"""Check the tools prepare_tools.py built: virage.dll and virage-scout.dll x64, loadable,
+with the ports' entry points, and BenchFlightRunner.exe able to sample the load; neither needs the Visual C++
 runtime, which a player's PC may not have.
 
 Run after prepare_tools.py: python tests/check_tools.py [local/tools]
@@ -52,19 +52,25 @@ def imports(data):
 
 
 def main(tools):
-    path = tools.resolve() / "virage.dll"
     errors = []
-    try:
-        needed = imports(path.read_bytes())
-        if runtime := [dll for dll in needed if RUNTIME.fullmatch(dll)]:
-            errors.append(f"virage.dll: needs {', '.join(runtime)}")
-        library = ctypes.WinDLL(str(path))
-        print(f"virage.dll: {', '.join(needed)}")
-        for entry in ("victory_on_title_mapped", "kelvaroq_on_title_mapped"):
-            if not hasattr(library, entry):
-                errors.append(f"virage.dll: the port's entry point {entry} is missing")
-    except (OSError, ValueError, struct.error) as error:
-        errors.append(f"virage.dll: {error}")
+    # The VIrage DLL, and the v0.7 DLL the route scout still uses.
+    for name in ("virage.dll", "virage-scout.dll"):
+        path = tools.resolve() / name
+        try:
+            needed = imports(path.read_bytes())
+            if runtime := [dll for dll in needed if RUNTIME.fullmatch(dll)]:
+                errors.append(f"{name}: needs {', '.join(runtime)}")
+            if name == "virage.dll" and (
+                ui := {"user32.dll", "gdi32.dll"} & set(map(str.lower, needed))
+            ):
+                errors.append(f"{name}: the headless DLL imports {', '.join(sorted(ui))}")
+            library = ctypes.WinDLL(str(path))
+            print(f"{name}: {', '.join(needed)}")
+            for entry in ("victory_on_title_mapped", "kelvaroq_on_title_mapped"):
+                if not hasattr(library, entry):
+                    errors.append(f"{name}: the port's entry point {entry} is missing")
+        except (OSError, ValueError, struct.error) as error:
+            errors.append(f"{name}: {error}")
     runner = tools.resolve() / "BenchFlightRunner.exe"
     try:
         needed = imports(runner.read_bytes())
