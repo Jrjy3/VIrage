@@ -832,8 +832,6 @@ def record(args, passes):
         # reads the DLL list loads the same file earlier, from the same path, so the two
         # are one module; with --mods-dir the port loads its own copy instead.
         inject_dll = not args.no_inject and not mods_dir
-        if inject_dll:
-            environment["BENCHMARK_BOOT_FALLBACK"] = "1"
         report["launch"]["inject"] = inject_dll
         if mods_dir:
             # The DLL writes its log next to it: brought into the run at the end, unless the
@@ -842,7 +840,6 @@ def record(args, passes):
             add_loader(boot_dll, mods_dir, report)
             report["launch"]["mods_dir"]["added"].extend(added)
             added = report["launch"]["mods_dir"]["added"]
-            environment["BENCHMARK_BOOT_FALLBACK"] = "1"
         with (
             (run / "load.jsonl").open("w", encoding="utf-8") as load_log,
             (run / "load.stderr.log").open("wb") as load_errors,

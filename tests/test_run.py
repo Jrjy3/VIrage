@@ -259,7 +259,7 @@ def test_default_port_settings(launch):
     assert environment["VICTORY_DATA_DIR"] == environment["KELVAROQ_DATA_DIR"]
     assert report["launch"]["load_dlls_env"] == ["VICTORY_LOAD_DLLS", "KELVAROQ_LOAD_DLLS"]
     assert report["launch"]["env_prefix"] == ["VICTORY_", "KELVAROQ_"]
-    assert environment["BENCHMARK_BOOT_FALLBACK"] == "1"
+    assert "BENCHMARK_BOOT_FALLBACK" not in environment
 
 
 def test_other_port_variables(launch):
@@ -281,7 +281,7 @@ def test_mods_dir_holds_the_loader_for_the_run_only(launch, tmp_path, monkeypatc
     code, report = launch(mode, "--mods-dir", str(mods))
     assert code == number, report.get("reason")
     [environment] = launch.environments
-    assert environment["BENCHMARK_BOOT_FALLBACK"] == "1"
+    assert "BENCHMARK_BOOT_FALLBACK" not in environment
     assert report["launch"]["mods_dir"] == {
         "path": str(mods.resolve()),
         "present": ["trainer.dll"],
@@ -334,7 +334,7 @@ def test_inject_loads_virage_dll_when_the_port_does_not(launch, monkeypatch, tmp
     [environment] = launch.environments
     # By default the runner loads virage.dll itself, the same file as in the port's list.
     assert environment["VICTORY_LOAD_DLLS"].endswith("virage.dll")
-    assert environment["BENCHMARK_BOOT_FALLBACK"] == "1"
+    assert "BENCHMARK_BOOT_FALLBACK" not in environment
     assert report["launch"]["inject"] == "injected"
     [(pid, dll)] = calls
     assert pid > 0 and dll == environment["VICTORY_LOAD_DLLS"]
