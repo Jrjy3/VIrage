@@ -65,7 +65,14 @@ def main(tools):
                 errors.append(f"{name}: the headless DLL imports {', '.join(sorted(ui))}")
             library = ctypes.WinDLL(str(path))
             print(f"{name}: {', '.join(needed)}")
-            for entry in ("victory_on_title_mapped", "kelvaroq_on_title_mapped"):
+            for entry in (
+                "victory_on_title_mapped",
+                "kelvaroq_on_title_mapped",
+                # The neutral exports of sdk/virage.h (#97, #98).
+                "virage_on_title_mapped",
+                "virage_expect_title_mapped",
+                "virage_set_pre_exit_callback",
+            ):
                 if not hasattr(library, entry):
                     errors.append(f"{name}: the port's entry point {entry} is missing")
         except (OSError, ValueError, struct.error) as error:
