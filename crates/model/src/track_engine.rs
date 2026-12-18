@@ -78,10 +78,12 @@ impl ResolvedPass {
         }
 
         let mut flight = String::new();
-        let name = format!("{}-{}", word(&self.part), word(&self.pass_name));
+        // A route name is at most 64 characters.
+        let name: String = format!("{}-{}", word(&self.part), word(&self.pass_name)).chars().take(64).collect();
         let _ = writeln!(flight, "# Generated from VIrage track {} ({}), pass {}.", self.track, self.track_sha256, shown);
         let _ = writeln!(flight, "name {name}");
-        let _ = writeln!(flight, "mode {}", if self.flight_motion == "actor" { "player_flight" } else { "camera" });
+        // track.rs normalises `actor` to `camera`: every track pass flies the camera.
+        let _ = writeln!(flight, "mode camera");
         let _ = writeln!(flight, "warmup_s {TRACK_WARMUP_S:.1}");
         let _ = writeln!(flight, "duration_s {}.0", self.seconds);
         let _ = writeln!(flight, "speed_kmh auto");
