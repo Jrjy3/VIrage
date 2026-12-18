@@ -144,11 +144,41 @@ class _Region(ctypes.Structure):
     ]
 
 
+# CONTEXT for x64: 1232 bytes, 16-byte aligned; Rip at 0xF8. CONTEXT_CONTROL_AMD64.
+_CONTEXT_SIZE = 1232
+_CONTEXT_FLAGS_OFFSET = 0x30
+_CONTEXT_RIP_OFFSET = 0xF8
+_CONTEXT_CONTROL = 0x100001
+
+
+def _thread_rip(kernel32, thread_id):
+    """Where a thread executes right now: suspended only for the context read."""
+    thread = kernel32.OpenThread(0x0002 | 0x0008, False, thread_id)  # suspend, get context
+    if not thread:
+        return None
+    try:
+        raw = ctypes.create_string_buffer(_CONTEXT_SIZE + 16)
+        address = (ctypes.addressof(raw) + 15) & ~15
+        ctypes.c_uint32.from_address(address + _CONTEXT_FLAGS_OFFSET).value = _CONTEXT_CONTROL
+        if kernel32.SuspendThread(thread) == 0xFFFFFFFF:
+            return None
+        try:
+            if not kernel32.GetThreadContext(thread, ctypes.c_void_p(address)):
+                return None
+        finally:
+            kernel32.ResumeThread(thread)
+        return ctypes.c_uint64.from_address(address + _CONTEXT_RIP_OFFSET).value or None
+    finally:
+        kernel32.CloseHandle(thread)
+
+
 def title_code_running(pid: int, identity) -> bool:
-    """True once a thread of `pid` starts inside the title's image (its PE identity).
+    """True once a thread of `pid` runs inside the title's image (its PE identity).
 
     A port that loads virage.dll from its DLL list and calls victory_on_title_mapped does
     so before the title's code runs, so this is when the runner knows the port will not.
+    A thread counts when it started in the image, or, for ports that run the title on
+    threads of their own (VODKA and other LARP-style loaders), when it executes there now.
     """
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     ntdll = ctypes.WinDLL("ntdll")
@@ -169,6 +199,10 @@ def title_code_running(pid: int, identity) -> bool:
         ctypes.POINTER(ctypes.c_size_t),
     )
     kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.SuspendThread.restype = wintypes.DWORD
+    kernel32.SuspendThread.argtypes = (wintypes.HANDLE,)
+    kernel32.ResumeThread.argtypes = (wintypes.HANDLE,)
+    kernel32.GetThreadContext.argtypes = (wintypes.HANDLE, ctypes.c_void_p)
     ntdll.NtQueryInformationThread.argtypes = (
         wintypes.HANDLE,
         ctypes.c_int,
@@ -181,40 +215,50 @@ def title_code_running(pid: int, identity) -> bool:
         return False
     snapshot = kernel32.CreateToolhelp32Snapshot(0x4, 0)  # TH32CS_SNAPTHREAD
     seen = set()
+
+    def in_title(address):
+        """Whether `address` lies in an image whose PE identity is the title's."""
+        region = _Region()
+        if not (
+            address
+            and kernel32.VirtualQueryEx(
+                process, address, ctypes.byref(region), ctypes.sizeof(region)
+            )
+            and region.AllocationBase
+            and region.AllocationBase not in seen
+        ):
+            return False
+        seen.add(region.AllocationBase)
+        page = ctypes.create_string_buffer(0x1000)
+        got = ctypes.c_size_t()
+        return bool(
+            kernel32.ReadProcessMemory(
+                process, region.AllocationBase, page, 0x1000, ctypes.byref(got)
+            )
+            and pe_identity(page.raw[: got.value]) == identity
+        )
+
     try:
+        threads = []
         entry = _ThreadEntry(dwSize=ctypes.sizeof(_ThreadEntry))
         more = kernel32.Thread32First(snapshot, ctypes.byref(entry))
         while more:
             if entry.th32OwnerProcessID == pid:
-                thread = kernel32.OpenThread(0x0040, False, entry.th32ThreadID)
-                if thread:
-                    start = ctypes.c_void_p()
-                    status = ntdll.NtQueryInformationThread(
-                        thread, 9, ctypes.byref(start), ctypes.sizeof(start), None
-                    )
-                    kernel32.CloseHandle(thread)
-                    region = _Region()
-                    if (
-                        status >= 0
-                        and start.value
-                        and kernel32.VirtualQueryEx(
-                            process, start.value, ctypes.byref(region), ctypes.sizeof(region)
-                        )
-                        and region.AllocationBase
-                        and region.AllocationBase not in seen
-                    ):
-                        seen.add(region.AllocationBase)
-                        page = ctypes.create_string_buffer(0x1000)
-                        got = ctypes.c_size_t()
-                        if (
-                            kernel32.ReadProcessMemory(
-                                process, region.AllocationBase, page, 0x1000, ctypes.byref(got)
-                            )
-                            and pe_identity(page.raw[: got.value]) == identity
-                        ):
-                            return True
+                threads.append(entry.th32ThreadID)
             more = kernel32.Thread32Next(snapshot, ctypes.byref(entry))
-        return False
+        for thread_id in threads:
+            thread = kernel32.OpenThread(0x0040, False, thread_id)  # query information
+            if thread:
+                start = ctypes.c_void_p()
+                status = ntdll.NtQueryInformationThread(
+                    thread, 9, ctypes.byref(start), ctypes.sizeof(start), None
+                )
+                kernel32.CloseHandle(thread)
+                if status >= 0 and in_title(start.value):
+                    return True
+        # No thread started in the title: is one running in it right now?
+        seen.clear()
+        return any(in_title(_thread_rip(kernel32, thread_id)) for thread_id in threads)
     finally:
         kernel32.CloseHandle(snapshot)
         kernel32.CloseHandle(process)

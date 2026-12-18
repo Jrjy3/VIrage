@@ -486,7 +486,10 @@ impl ArcSpline {
             .max(lo + 1)
             .min(self.points.len());
         let mut best = scan(lo, hi);
-        if f64::from(best.1) > window_m {
+        if f64::from(best.1) > window_m
+            || (best.0 == lo && lo > 0)
+            || (best.0 + 1 == hi && hi < self.points.len())
+        {
             best = scan(0, self.points.len());
         }
         // Refine on the two neighbouring chords.
@@ -758,6 +761,36 @@ mod tests {
         assert!((off - 7.0).abs() < 0.05);
         assert!(ArcSpline::build(&wps[..1]).is_err());
         assert!(ArcSpline::build(&[wps[0], wps[0]]).is_err());
+    }
+
+    #[test]
+    fn spline_nearest_falls_back_when_best_hits_window_boundary() {
+        // Reproduces a single valid stutter frame advancing between window_m (60 m)
+        // and 2 * window_m (120 m) along city_30s_smoke at 100 km/h (27.78 m/s):
+        // previously the clamped boundary sample had distance <= 60 m and skipped
+        // the global fallback, producing a false ~54.5 m off-route error.
+        let route = FlightRoute::parse(SHIPPED_ROUTES[3].1).unwrap();
+        let sp = ArcSpline::build(&route.waypoints).unwrap();
+        let s_prev = 200.0;
+        let s_stutter = s_prev + 114.5;
+        let (found_s, dist) = sp.nearest(sp.sample_pos(s_stutter), s_prev, 60.0);
+        assert!(
+            dist < 0.05 && (found_s - s_stutter).abs() < 0.1,
+            "stutter step inside (60 m, 120 m] must not report false off-route: s={found_s} d={dist}"
+        );
+
+        // A backward jump inside (60 m, 120 m] must resolve to the true earlier s
+        // (so the verifier detects a backward step instead of misreporting off-route).
+        let s_back = s_prev - 90.0;
+        let (back_s, back_d) = sp.nearest(sp.sample_pos(s_back), s_prev, 60.0);
+        assert!(
+            back_d < 0.05 && (back_s - s_back).abs() < 0.1,
+            "backward jump must resolve accurately: s={back_s} d={back_d}"
+        );
+
+        // Genuine lateral off-route displacement is still reported accurately.
+        let (_, lateral_d) = sp.nearest(sp.sample_pos(s_prev + 10.0) + Vec3::new(0.0, 0.0, 12.0), s_prev, 60.0);
+        assert!((lateral_d - 12.0).abs() < 0.1, "lateral_d={lateral_d}");
     }
 
     #[test]
