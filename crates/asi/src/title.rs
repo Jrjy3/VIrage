@@ -24,7 +24,7 @@ pub const PE_MACHINE_AMD64: u16 = 0x8664;
 pub const PE_TIMESTAMP: u32 = 0x6AF7_83D4;
 pub const PE_SIZE_OF_IMAGE: u32 = 0x0B06_D000;
 /// `AddressOfEntryPoint` of build 1.0.2.1 (`mainCRTStartup`).
-pub const ENTRY_POINT_RVA: usize = 0x056A_1EC8;
+pub const ENTRY_POINT_RVA: usize = PE_ENTRY_RVA as usize;
 /// First bytes at the entry point: `sub rsp, 0x28; call rel32`. Only these 5
 /// bytes are ever replaced by the one-shot entry gate (#68).
 pub const ENTRY_POINT_BYTES: [u8; 5] = [0x48, 0x83, 0xEC, 0x28, 0xE8];
