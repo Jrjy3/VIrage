@@ -116,11 +116,9 @@ pub struct RunFiles<'a> {
     pub route: Option<&'a [u8]>,
 }
 
-/// A report row from the files of one run: the document, the rows of its
-/// CSV and the verifier's verdict over exactly these bytes. A missing or
-/// unreadable CSV leaves the rows empty (the run then appears in the tables
-/// only) and fails the verifier.
-pub fn report_run(group: &str, f: &RunFiles<'_>) -> Result<ReportRun, String> {
+/// Like [`report_run`], additionally verifying any post-run verification
+/// snapshots listed in `snapshots.items` against files inside `dir`.
+pub fn report_run_in_dir(group: &str, f: &RunFiles<'_>, dir: Option<&Path>) -> Result<ReportRun, String> {
     let doc: Value = serde_json::from_str(f.json).map_err(|e| format!("{}: not JSON: {e}", f.file))?;
     let frames = f
         .csv
@@ -131,6 +129,7 @@ pub fn report_run(group: &str, f: &RunFiles<'_>) -> Result<ReportRun, String> {
         json: f.json,
         csv: f.csv,
         route: f.route,
+        snapshot_dir: dir,
         ..crate::verify::RunInputs::default()
     });
     Ok(ReportRun {
@@ -141,6 +140,14 @@ pub fn report_run(group: &str, f: &RunFiles<'_>) -> Result<ReportRun, String> {
         verified: Some(check.passed()),
         collectors: Vec::new(),
     })
+}
+
+/// A report row from the files of one run: the document, the rows of its
+/// CSV and the verifier's verdict over exactly these bytes. A missing or
+/// unreadable CSV leaves the rows empty (the run then appears in the tables
+/// only) and fails the verifier.
+pub fn report_run(group: &str, f: &RunFiles<'_>) -> Result<ReportRun, String> {
+    report_run_in_dir(group, f, None)
 }
 
 /// JSON text that cannot end the surrounding `<script>` element: `<`, `>`,
@@ -196,6 +203,16 @@ fn run_json(r: &ReportRun, group: usize) -> Value {
             .filter(|b| !b.is_null())
             .map_or_else(|| "not sampled".to_owned(), crate::background::verdict_from_json),
         "story_intro": d.get("story_intro").cloned().unwrap_or(Value::Null),
+        "upscalers": d
+            .get("upscalers")
+            .filter(|u| !u.is_null())
+            .and_then(crate::report::UpscalerRecord::from_json)
+            .map_or(Value::Null, |u| Value::String(u.short())),
+        "snapshots": d
+            .get("snapshots")
+            .filter(|x| !x.is_null())
+            .and_then(crate::report::SnapshotsRecord::from_json)
+            .map_or(Value::Null, |sn| json!({ "status": sn.status, "count": sn.items.len() })),
         "passes": project_passes(d),
         "collectors": r.collectors.iter().map(CollectorMetricSummary::to_json).collect::<Vec<_>>(),
         "seal": d.pointer("/settings/seal").and_then(Value::as_str).unwrap_or("not recorded"),
@@ -1080,5 +1097,19 @@ mod tests {
         let arr = d2["runs"][0]["passes"].as_array().unwrap();
         assert_eq!(arr.len(), 1);
         assert_eq!(arr[0]["name"], json!("ok-pass"));
+
+        // When all runs failed verification, tampered definitions must NOT leak
+        // and malformed non-array `passes` must degrade cleanly to `[]`.
+        let mut only_bad = run("A", 1, 60.0, false, false);
+        only_bad.verified = Some(false);
+        only_bad.doc["definitions"] = json!({ "tampered": "attacker text" });
+        only_bad.doc["passes"] = json!({ "not": "an array" });
+        let fallback_page = render(&[only_bad], "2026-12-15T12:00:00Z").unwrap();
+        let fd = data_of(&fallback_page);
+        assert!(fd["definitions"].get("tampered").is_none());
+        assert!(fd["definitions"]["native_engine_fps"].is_string());
+        assert_eq!(fd["runs"][0]["passes"], json!([]));
+        // Comparison graphic must forward `grp.compare` to `verdictText`.
+        assert!(TEMPLATE.contains("verdictText(grp.compare ? grp.compare.metrics[m[0]] : null, grp.compare)"));
     }
 }

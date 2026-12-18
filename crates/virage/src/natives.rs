@@ -202,7 +202,7 @@ pub mod cam {
     pub fn set_rot(cam: i32, rotation: Vec3, order: i32) {
         call(
             0x3CD67E0,
-            &mut args![[i(cam)], rotation.cells(), [i(order), 1]],
+            &mut args![[i(cam)], rotation.cells(), [i(order), 0]],
         );
     }
     pub fn set_active(cam: i32, active: bool) {

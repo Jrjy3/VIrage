@@ -51,6 +51,28 @@ Compare `complete` runs with the same scene, settings and equivalent initial sta
 
 Exclude runs with `diagnostic: true` from performance comparisons.
 
+## Time windows and large integers
+
+Every capture window is given in QueryPerformanceCounter nanoseconds
+(`*_qpc_ns`), converted from ticks with 128-bit integer arithmetic and
+rounded down. Two rules, one for each kind of data:
+
+| Data | Window | Why |
+| --- | --- | --- |
+| Frames (the DLL's `run_NN.json`, ETW presents) | `(start, end]` | A frame belongs to the interval it ends: the frame presented at `start` closes the warm-up, the one at `end` is the last measured |
+| Frames (`record.py`'s `run.json` summaries and `frames.csv`, until J2) | `[start, end)` | The Python runner still filters `begin <= timestamp < end`; it moves to the DLL's rule when J2 (#45) retires it |
+| Samples (load, collectors in `metrics/*.jsonl`) | `[start, end)` | A sample taken at `start` describes the measured window, one taken at `end` the next one |
+
+So a frame and a sample stamped with the same QPC on a boundary land on
+opposite sides. Filter with the window of the pass the data belongs to;
+never span two passes.
+
+The `*_qpc_ns` and `*_qpc_ticks` values are JSON integers and are never
+written as floats. They exceed 2^53, the largest integer a JavaScript
+`Number` holds exactly: read them as `BigInt` (or with a JSON reader that
+keeps 64-bit integers) before subtracting them. Python, Rust and C# read
+them exactly.
+
 When a run fails, `failure.code` and the process exit code say why
 ([Failure codes](failures.md)); then look up its `reason` in
 [Troubleshooting](troubleshooting.md).
