@@ -116,6 +116,12 @@ checkpoints. Density has compile-time coverage and still needs in-game validatio
 
 ## Author a zone by playing
 
+> **Not in v1.0.** The route scout (`record.py --scout`) came with the DLL of
+> v0.7, which v1.0 removes. It comes back in the unified DLL in v1.1
+> ([#106](https://github.com/VIrage-bench/VIrage/issues/106)). Recordings made
+> with it still turn into tracks with `path_tool.py`, and the tracks made this
+> way still play. This section describes the v0.7 scout.
+
 The route scout helps place a route in the game. Start the game with it
 instead of a benchmark:
 

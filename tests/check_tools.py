@@ -1,5 +1,5 @@
-"""Check the tools prepare_tools.py built: virage.dll and virage-scout.dll x64, loadable,
-with the ports' entry points, and BenchFlightRunner.exe able to sample the load; neither needs the Visual C++
+"""Check the tools prepare_tools.py built: virage.dll x64, headless, loadable, with the
+ports' entry points, and BenchFlightRunner.exe able to sample the load; neither needs the Visual C++
 runtime, which a player's PC may not have.
 
 Run after prepare_tools.py: python tests/check_tools.py [local/tools]
@@ -53,8 +53,7 @@ def imports(data):
 
 def main(tools):
     errors = []
-    # The VIrage DLL, and the v0.7 DLL the route scout still uses.
-    for name in ("virage.dll", "virage-scout.dll"):
+    for name in ("virage.dll",):
         path = tools.resolve() / name
         try:
             needed = imports(path.read_bytes())

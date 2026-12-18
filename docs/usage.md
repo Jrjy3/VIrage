@@ -33,7 +33,7 @@ uv sync --locked
 uv run --locked python record.py --help
 ~~~
 
-Build `virage.dll` (Rust, `crates/virage`):
+Build `virage.dll` (Rust, `crates/asi`) and `BenchFlightRunner.exe`:
 
 ~~~powershell
 uv run --locked python prepare_tools.py
@@ -82,7 +82,7 @@ Set port options through its environment, `--arg=VALUE` or `--victory-arg=VALUE`
 
 | Option | Default | Use |
 | --- | --- | --- |
-| `--track NAME_OR_PATH` | required (optional with `--scout`) | A built-in track (`virage-reference`, `atlantic`, …) or a TOML file. See the [scenario guide](scenarios.md). |
+| `--track NAME_OR_PATH` | required | A built-in track (`virage-reference`, `atlantic`, …) or a TOML file. See the [scenario guide](scenarios.md). |
 | `--executable PATH` (`--victory`) | required | The port that runs the game. |
 | `--game PATH` | required | The game's `game_scarlett_master.exe`; its folder holds the game files. |
 | `--title-settings PATH` | none | A `<data>/<title id>` folder whose game and profile settings the run starts with (`settings.ini`, `storage/settings`, profile settings). Saves next to them are never copied. |
@@ -95,7 +95,6 @@ Set port options through its environment, `--arg=VALUE` or `--victory-arg=VALUE`
 | `--env-prefix PREFIX` | `VICTORY_`, `KELVAROQ_` | The prefix of the port's data, cache and key settings. Repeat it. |
 | `--mods-dir PATH` | none | A folder whose DLLs the port loads by itself. |
 | `--no-inject` | off | Do not load `virage.dll` into the port from the runner; rely on the port's DLL list or `--mods-dir`. (`--inject`, from 0.6, is now the default and still accepted.) |
-| `--scout` | off | Start the game with the route scout instead of a benchmark, to write a track by playing. See [Author a zone by playing](scenarios.md#author-a-zone-by-playing). |
 | `--startup-timeout SECONDS` | 300 | Time allowed to reach the first flight event. |
 | `--idle-timeout SECONDS` | 30 | Time allowed for the PC to become idle before the launch. |
 | `--max-background-cpu PERCENT` | 15 | Total CPU from other programs above which the run waits, or is marked `contaminated` if it happens during the capture. |
@@ -106,7 +105,7 @@ Set port options through its environment, `--arg=VALUE` or `--victory-arg=VALUE`
 
 | Variable | Use |
 | --- | --- |
-| `VIRAGE_FLIGHT`, `VIRAGE_SCOUT`, `BENCHMARK_*` | Set by the runner for each run (mode, track, passes, run folder). Do not set them by hand. |
+| `BENCHFLIGHT_*`, `BENCHMARK_*` | Set by the runner for each run (track, run folder, harness mode). Do not set them by hand; the runner drops any left in the shell. |
 
 
 ## Record with the Kelvaroq engine

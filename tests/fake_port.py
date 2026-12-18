@@ -54,10 +54,6 @@ if mode == "no_hook":
 # that does not, so the runner has to load the DLL into it.
 if os.environ.get("FAKE_PORT_CALLS") != "0":
     (run / "virage-loaded.txt").write_text("mapped-title call\n", encoding="utf-8")
-if mode == "scout":
-    # The player closes the game.
-    assert os.environ["VIRAGE_SCOUT"] == "1"
-    sys.exit(0)
 if "FAKE_MODS_DIR_CHECK" in os.environ:
     # The mods folder holds the loader while the game runs.
     print("loader present:", os.environ["FAKE_MODS_DIR_CHECK"], flush=True)
