@@ -49,6 +49,7 @@ def launch(tmp_path, monkeypatch, write_track):
             "port/victory.exe",
             "game/game.exe",
             "tools/virage.dll",
+            "tools/virage-scout.dll",
             "tools/BenchFlightRunner.exe",
             "title/7952987A/settings.ini",
             "title/7952987A/saves/slot/save.dat",
@@ -109,6 +110,11 @@ def test_complete_run(launch):
     assert report["summary"]["fps_mean"] == pytest.approx(100)
     assert report["summary"]["fps_mean_of_passes"] == pytest.approx(100)
     assert len(report["track"]["sha256"]) == 64
+    # One folder per pass, from the VIrage DLL's own series.
+    assert [entry["document"] for entry in report["passes"]] == [
+        f"{record.SESSION_DIR}/pass_01_one/run_01.json",
+        f"{record.SESSION_DIR}/pass_02_two/run_01.json",
+    ]
 
 
 def test_title_settings_without_the_save(launch, tmp_path):
@@ -130,26 +136,35 @@ def test_run_starts_directly_with_virage_dll(launch, monkeypatch):
     assert report["save_mode"] == "direct"
     assert len(report["boot_dll_sha256"]) == 64
     assert report["build"]["virage_dll_sha256"] == report["boot_dll_sha256"]
-    assert report["frame_source"].startswith("virage.dll")
+    assert report["frame_source"].startswith("VIrage DLL: native engine frames")
     [environment] = launch.environments
     run = Path(environment["BENCHMARK_RUN_DIR"])
-    # virage.dll alone, into an empty data folder of the run's own.
+    # The VIrage DLL alone, into an empty data folder of the run's own.
     assert environment["VICTORY_LOAD_DLLS"] == str(run / "virage.dll")
     assert environment["VICTORY_DATA_DIR"] == environment["KELVAROQ_DATA_DIR"] == str(run / "data")
-    assert environment["BENCHMARK_CAMERA_ONLY"] == "1"
-    assert environment["VIRAGE_FLIGHT"] == "1"
-    assert "VIRAGE_SCOUT" not in environment
+    # It plays the whole track by itself and ends the game.
+    assert Path(environment["BENCHFLIGHT_ROUTE"]).name == "sample.toml"
+    assert environment["BENCHFLIGHT_SERIES_DIR"] == str(run / record.SESSION_DIR)
+    assert environment["BENCHFLIGHT_AUTO"] == environment["BENCHFLIGHT_EXIT"] == "1"
+    assert (environment["BENCHFLIGHT_RUNS"], environment["BENCHFLIGHT_WARMUP_RUNS"]) == ("1", "0")
+    assert environment["BENCHFLIGHT_OVERLAY"] == "off"
+    assert not any(key.startswith(("VIRAGE_", "BENCHMARK_P")) for key in environment)
     # No input of any kind reaches the game.
     assert environment["VICTORY_KEYS"] == environment["KELVAROQ_KEYS"] == ""
     assert "VICTORY_KEYS_FILE" not in environment and "KELVAROQ_KEYS_FILE" not in environment
 
 
-def test_scout_opens_the_game_until_it_closes(launch):
+def test_scout_opens_the_game_until_it_closes(launch, tmp_path):
     code, report = launch("scout", "--scout")
     assert (code, report["status"]) == (0, "complete"), report.get("reason")
     assert report["mode"] == "scout"
     [environment] = launch.environments
     run = Path(environment["BENCHMARK_RUN_DIR"])
+    # The scout still runs on the DLL of v0.7.
+    assert report["build"]["virage_dll_sha256"] == record.digest(
+        tmp_path / "tools/virage-scout.dll"
+    )
+    assert "BENCHFLIGHT_ROUTE" not in environment
     assert environment["VIRAGE_SCOUT"] == "1" and environment["VIRAGE_FLIGHT"] == "0"
     assert environment["BENCHMARK_SCOUT_DIR"] == str(run / "scout")
     assert (run / "scout").is_dir()
@@ -164,11 +179,9 @@ def test_background_load_contaminates_the_run(launch, monkeypatch):
 @pytest.mark.parametrize(
     ("mode", "number", "name"),
     [
-        ("scenario_error", 10, "scenario_error"),
         ("crash", 13, "game_exited"),
         ("dll_invalid", 21, "run_invalid"),
         ("save_failed", 15, "save_failed"),
-        ("skipped_event", 17, "scenario_mismatch"),
         ("no_frames", 18, "frame_data"),
     ],
 )
@@ -176,8 +189,6 @@ def test_failed_run(launch, mode, number, name):
     code, report = launch(mode)
     assert (code, report["status"]) == (number, "failed"), report.get("reason")
     assert report["failure"]["code"] == name
-    if mode == "scenario_error":
-        assert report["failure"]["event"] == "camera_not_on_route"
     if mode == "dll_invalid":
         assert report["failure"]["game_exit_code"] == 21
     if mode == "crash":
@@ -185,16 +196,18 @@ def test_failed_run(launch, mode, number, name):
         assert report["failure"]["game_exit_code"] == 7
         assert report["failure"]["pass"] == 2
         assert [entry["status"] for entry in report["passes"]] == ["complete", "failed"]
-        assert report["passes"][0]["summary"]["fps_mean"] == pytest.approx(100)
+        assert report["passes"][0]["summary"]["avg_fps"] == pytest.approx(100)
 
 
-def test_frozen_game(launch, monkeypatch):
-    speed_up_timeouts(monkeypatch, 10)
+def test_pass_that_never_ends(launch, monkeypatch):
+    speed_up_timeouts(monkeypatch, 100)
     code, report = launch("stall")
-    assert (code, report["failure"]["code"]) == (14, "frames_stalled"), report["reason"]
+    assert (code, report["failure"]["code"]) == (12, "scenario_timeout"), report["reason"]
+    assert [entry["status"] for entry in report["passes"]] == ["complete", "failed"]
 
 
-def test_game_that_never_starts_the_flight(launch):
+def test_game_that_never_starts_the_flight(launch, monkeypatch):
+    speed_up_timeouts(monkeypatch, 100)
     code, report = launch("silent", "--startup-timeout", "1")
     assert (code, report["failure"]["code"]) == (11, "startup_timeout"), report["reason"]
 

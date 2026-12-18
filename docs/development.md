@@ -5,10 +5,10 @@
 | [virage/record.py](../virage/record.py) | CLI, launch, supervision, load monitoring and reports |
 | [virage/track_config.py](../virage/track_config.py) | Read and validate tracks |
 | [record.py](../record.py) | Run `virage` from a checkout |
-| [prepare_tools.py](../prepare_tools.py) | Build `virage.dll` with `cargo` into `local/tools` |
+| [prepare_tools.py](../prepare_tools.py) | Build `virage.dll` (the VIrage DLL, `crates/asi`) and `virage-scout.dll` (`crates/virage`, for `--scout`) with `cargo` into `local/tools` |
 | [tracks/](../tracks/) | Built-in routes, timing and starting conditions |
 | [virage/inject.py](../virage/inject.py) | Load `virage.dll` into the running port |
-| [crates/virage/](../crates/virage/) | `virage.dll` (Rust): boot patches, script tick, flight, route scout, frame capture, counters |
+| [crates/virage/](../crates/virage/) | The v0.7 DLL (Rust), now only for the route scout (`virage-scout.dll`); removed by #45 |
 | [path_tool.py](../path_tool.py) | Clean a route scout recording into a track's `[path]` |
 | [package.py](../package.py) | Build the release files: zip, wheel and sources |
 | [hatch_build.py](../hatch_build.py) | Put the built tools in the wheel |
