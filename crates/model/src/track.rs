@@ -385,15 +385,18 @@ fn read_track(path: &Path, override_: &Table, stack: &[PathBuf]) -> Res<Vec<Reso
             }
         };
         let (flight_weather, flight_weather_after_half) = (weather("weather")?, weather("weather_after_half")?);
-        let (seconds, requested_speed) = if let Some(ps) = path_seconds {
-            if entry.contains_key("seconds") || entry.contains_key("speed_mps") {
-                return Err(format!("{name}: a recorded path sets its own duration"));
-            }
+        // A recorded path keeps its own duration unless the pass sets seconds
+        // or speed_mps: the replay is then stretched to fit (same path).
+        let own_duration = path_seconds.filter(|_| !entry.contains_key("seconds") && !entry.contains_key("speed_mps"));
+        let (seconds, requested_speed) = if let Some(ps) = own_duration {
             let s = number(Some(&Toml::Integer(round_half_even(ps) as i64)), 8.0, 3600.0, "[path] duration", false)?;
             (s, None)
         } else if entry.contains_key("speed_mps") {
             if entry.contains_key("seconds") {
                 return Err(format!("{name}: choose either seconds or speed_mps"));
+            }
+            if route_length <= 0.0 {
+                return Err(format!("{name}: speed_mps needs a route or path that moves"));
             }
             let label = format!("{name}.speed_mps");
             let speed = number(entry.get("speed_mps"), route_length / 3600.0, route_length / 8.0, &label, false)?;
@@ -620,6 +623,14 @@ mod tests {
         assert_eq!(t.sha256, hex(Sha256::digest(text.as_bytes())));
         assert_eq!(t.passes[0].seconds, 12);
         assert_eq!(t.passes[0].flight_hour, 22);
+    }
+
+    #[test]
+    fn speed_on_a_stationary_path_is_refused() {
+        let d = tmp("still");
+        let text = "[route]\nmotion = \"camera\"\n[[passes]]\nname = \"a\"\nspeed_mps = 0\n[path]\nsamples = [[0, 1, 2, 3, 0, 0], [5, 1, 2, 3, 0, 90]]\n";
+        let e = resolve_track(&write(&d, "t.toml", text)).unwrap_err();
+        assert!(e.contains("moves"), "{e}");
     }
 
     #[test]

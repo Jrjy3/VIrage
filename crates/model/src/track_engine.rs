@@ -50,11 +50,6 @@ impl ResolvedPass {
     /// The route text and environment schedule of this pass.
     pub fn to_engine_pass(&self) -> Result<EnginePass, String> {
         let shown = format!("{}/{}", self.part, self.pass_name);
-        if self.flight_path.is_some() {
-            return Err(format!(
-                "{shown}: recorded camera paths ([path]) cannot be flown by the in-game engine yet (#70)"
-            ));
-        }
         if !self.densities.is_empty() {
             let keys: Vec<&str> = self.densities.keys().map(String::as_str).collect();
             return Err(format!(
@@ -94,10 +89,23 @@ impl ResolvedPass {
         if let Some(w) = &self.flight_weather {
             let _ = writeln!(flight, "weather {w}");
         }
-        let _ = writeln!(flight, "disable_dof false");
-        let points = std::iter::once(&self.flight_start).chain(&self.flight_via).chain(std::iter::once(&self.flight_end));
-        for p in points {
-            let _ = writeln!(flight, "wp {:.3} {:.3} {:.3}", p[0], p[1], p[2] + f64::from(VIRAGE_EYE_Z_OFFSET_M));
+        // The title's depth of field blurs the screen as its focus moves; the
+        // shipped routes switch it off, so do track passes.
+        let _ = writeln!(flight, "disable_dof true");
+        if let Some(path) = &self.flight_path {
+            // Replayed as recorded (no eye offset), its time stretched to
+            // the pass's seconds as VIrage does.
+            let (t0, t1) = (path[0][0], path[path.len() - 1][0]);
+            let scale = f64::from(self.seconds) / (t1 - t0);
+            for (i, r) in path.iter().enumerate() {
+                let t = if i + 1 == path.len() { f64::from(self.seconds) } else { (r[0] - t0) * scale };
+                let _ = writeln!(flight, "cam {t:.6} {:.3} {:.3} {:.3} {:.3} {:.3}", r[1], r[2], r[3], r[4], r[5]);
+            }
+        } else {
+            let points = std::iter::once(&self.flight_start).chain(&self.flight_via).chain(std::iter::once(&self.flight_end));
+            for p in points {
+                let _ = writeln!(flight, "wp {:.3} {:.3} {:.3}", p[0], p[1], p[2] + f64::from(VIRAGE_EYE_Z_OFFSET_M));
+            }
         }
         // The engine checks the text it will fly.
         FlightRoute::parse(&flight).map_err(|e| format!("{shown}: generated route: {e}"))?;
@@ -164,6 +172,7 @@ mod tests {
         assert_eq!(p.env_changes[0].time, Some((22, 0)));
         assert!(EnvSchedule::new(EnvState::default(), p.env_changes.clone(), r.duration_s).is_ok());
         assert_eq!(p.file_name, "abismo-key-road-day-night.flight");
+        assert!(r.disable_dof, "depth of field off, as on the shipped routes");
     }
 
     #[test]
@@ -191,12 +200,24 @@ mod tests {
         let mut e = base.clone();
         e.port_environment.insert("VICTORY_X".into(), "1".into());
         assert!(e.to_engine_pass().is_err());
-        let path = resolve_track(&tracks().join("zones/jason-house.toml")).unwrap().passes.remove(0);
-        assert!(path.to_engine_pass().unwrap_err().contains("recorded camera paths"));
     }
 
     #[test]
-    fn the_reference_track_flies_its_waypoint_zones() {
+    fn a_recorded_path_becomes_cam_samples_over_the_pass() {
+        let pass = resolve_track(&tracks().join("zones/jason-house.toml")).unwrap().passes.remove(0);
+        let p = pass.to_engine_pass().unwrap();
+        let r = FlightRoute::parse(&p.flight).unwrap();
+        let path = pass.flight_path.as_ref().unwrap();
+        assert_eq!(r.camera_path.len(), path.len());
+        assert_eq!(r.camera_path[0][0], 0.0);
+        assert!((r.camera_path.last().unwrap()[0] - r.duration_s).abs() < 1e-9);
+        assert!((r.camera_path[0][1] - path[0][1]).abs() < 1e-3, "no eye offset on recorded paths");
+        assert!(r.waypoints.len() >= 2);
+        assert_eq!(p.env_changes.len(), 1);
+    }
+
+    #[test]
+    fn the_reference_track_flies_every_pass() {
         let t = resolve_track(&tracks().join("virage-reference.toml")).unwrap();
         let ok: Vec<&str> = t
             .passes
@@ -204,7 +225,7 @@ mod tests {
             .filter(|p| p.to_engine_pass().is_ok())
             .map(|p| p.part.as_str())
             .collect();
-        assert_eq!(ok, ["abismo-key-road", "vice-city-downtown-1", "atlantic-coast", "port-gellhorn-road"]);
+        assert_eq!(ok.len(), t.passes.len(), "every pass of the reference flies: {ok:?}");
         let first = t.passes[0].to_engine_pass().unwrap();
         assert_eq!(first.notes.len(), 1, "camera_nudge_s is reported");
     }

@@ -648,7 +648,9 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
     // Route coverage: positions on the spline (or fixed static spot), moving
     // forward, reaching the end.
     if let Some(r) = &route {
-        if r.static_camera {
+        if !r.camera_path.is_empty() {
+            check_recorded_path(&mut v, r, &frames, valid, doc["route_time_s"].as_f64().unwrap_or(0.0));
+        } else if r.static_camera {
             match r.waypoints.first().copied() {
                 Some(anchor) => {
                     let worst = frames
@@ -1418,6 +1420,108 @@ pub fn verify_membership(runs: &[(String, Value)], summary_present: bool) -> Ver
         );
     }
     v
+}
+
+/// Route coverage of a recorded camera path (#70): each measured frame is
+/// compared with the path at the route time the engine had reached for it
+/// (the CSV's frame times summed outside streaming waits, as in
+/// `analysis::route_time_s`), so loops, revisits and long hitches cannot
+/// mislead the check, and a run cannot linger and then rush. A valid run
+/// reaches the end of the pass.
+fn check_recorded_path(v: &mut Verification, r: &FlightRoute, frames: &[FrameSample], valid: bool, route_time: f64) {
+    use crate::analysis::STREAMING_BIT;
+    use crate::scenario::{PoseSource, RecordedCameraPath};
+    let path = match RecordedCameraPath::from_samples(&r.camera_path) {
+        Ok(p) => p,
+        Err(e) => {
+            v.add("route_path", false, format!("cam: {e}"));
+            return;
+        }
+    };
+    let mut t = 0.0f64;
+    let mut worst = 0.0f32;
+    for f in frames {
+        if f.sys_pause & STREAMING_BIT == 0 {
+            t += f.dt_ms / 1000.0;
+        }
+        let expected = path.sample(t.min(path.duration_s())).pos;
+        worst = worst.max(f.pos.dist(expected));
+    }
+    v.add(
+        "route_path",
+        worst <= ROUTE_TOLERANCE_M,
+        format!("recorded path: max off-path {worst:.3} m"),
+    );
+    if valid {
+        // The same 1 ms tolerance as the route parser on the last `cam` time.
+        v.add(
+            "route_complete",
+            route_time + 1e-3 >= r.duration_s,
+            format!("recorded path: route time {route_time:.3} s of {:.1} s", r.duration_s),
+        );
+    }
+}
+
+#[cfg(test)]
+mod recorded_path_tests {
+    use super::*;
+    use crate::math::Vec3;
+    use crate::scenario::{PoseSource, RecordedCameraPath};
+
+    /// Out 2 m, back to the start, then out 4 m: a path that revisits itself.
+    fn route() -> FlightRoute {
+        FlightRoute::parse(
+            "name revisit\nduration_s 4\ncam 0 0 0 1 0 0\ncam 1 2 0 1 0 0\ncam 2 0 0 1 0 0\ncam 4 4 0 1 0 0\n",
+        )
+        .unwrap()
+    }
+
+    fn frames(r: &FlightRoute, dts: &[f64]) -> Vec<FrameSample> {
+        let path = RecordedCameraPath::from_samples(&r.camera_path).unwrap();
+        let mut t = 0.0;
+        dts.iter()
+            .map(|&dt| {
+                t += dt / 1000.0;
+                FrameSample { elapsed_ms: t * 1000.0, dt_ms: dt, pos: path.sample(t.min(4.0)).pos, sys_pause: 0, live: true }
+            })
+            .collect()
+    }
+
+    fn check(r: &FlightRoute, f: &[FrameSample]) -> Verification {
+        let mut v = Verification::default();
+        check_recorded_path(&mut v, r, f, true, crate::analysis::route_time_s(f));
+        v
+    }
+
+    #[test]
+    fn a_path_that_revisits_itself_passes() {
+        let r = route();
+        let v = check(&r, &frames(&r, &[1000.0 / 30.0; 120]));
+        assert!(v.failures().is_empty(), "{:?}", v.failures());
+    }
+
+    #[test]
+    fn a_long_hitch_passes() {
+        let r = route();
+        let mut dts = vec![100.0; 10];
+        dts.push(2100.0);
+        dts.extend([100.0; 9]);
+        let v = check(&r, &frames(&r, &dts));
+        assert!(v.failures().is_empty(), "{:?}", v.failures());
+    }
+
+    #[test]
+    fn lingering_then_rushing_fails() {
+        let r = route();
+        let honest = frames(&r, &[100.0; 40]);
+        // Same frame times, but the camera stays at the start, then jumps to the end.
+        let forged: Vec<FrameSample> = honest
+            .iter()
+            .enumerate()
+            .map(|(i, f)| FrameSample { pos: if i < 39 { Vec3::new(0.0, 0.0, 1.0) } else { f.pos }, ..*f })
+            .collect();
+        assert!(!check(&r, &forged).failures().is_empty());
+    }
 }
 
 #[cfg(test)]

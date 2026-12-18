@@ -97,5 +97,5 @@ The `name` of an `error` event. Treat an unknown name as a failed scenario.
 | --- | --- |
 | `flight_position_mismatch` | The hidden character is not at the start of the pass |
 | `camera_telemetry_unavailable` | The flight telemetry file cannot be written |
-| `camera_not_on_route` | The rendered view stayed farther from where it was placed than the route covers in 0.25 s (at least 6 m; 12.5 m at 180 km/h) for a whole second, checked every second of the flight and at each quarter (a freeze alone does not count) |
+| `camera_not_on_route` | The rendered view stayed farther from where it was placed than the route covers in 0.25 s (at least 6 m; 15.3 m at 220 km/h) for a whole second, checked every second of the flight and at each quarter (a freeze alone does not count) |
 | `flight_clock_readback_mismatch` | The game clock is not the requested hour |
