@@ -252,7 +252,10 @@ pub fn load_routes(root: &Path, config: &Config) -> Result<Vec<LoadedRoute>, Str
     }
     let shown = config.route.display();
     let path = config.resolve(root, &config.route);
-    let track = benchflight_model::track::resolve_track(&path).map_err(|e| format!("track {shown}: {e}"))?;
+    // The resolver's errors carry canonical absolute paths: redact them, they
+    // reach the overlay and the logs.
+    let track = benchflight_model::track::resolve_track(&path)
+        .map_err(|e| format!("track {shown}: {}", benchflight_model::privacy::redact_paths(&e)))?;
     let count = track.passes.len();
     let mut out = Vec::with_capacity(count);
     let mut refused = Vec::new();
@@ -1475,11 +1478,16 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
 /// Flies every pass of the session, one series each, in order. A track
 /// pass's note goes into the documents of its own series only.
 fn run_passes(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> bool {
-    if ctx.passes.len() <= 1 {
+    // A one-pass track still goes through the loop: its pass note (track and
+    // part hashes) belongs in its documents.
+    if ctx.passes.len() <= 1 && !is_track(&ctx.config) {
         return run_series(ctx, rt, hotkey);
     }
     let mut ok = true;
     let count = ctx.passes.len();
+    // A launcher-named series folder (BENCHFLIGHT_SERIES_DIR) gets one
+    // subfolder per pass, so a pass never overwrites another's documents.
+    let base_dir = ctx.config.series_dir.clone().filter(|_| count > 1);
     for i in 0..count {
         if STOP.load(Ordering::Relaxed) || runtime_fault(rt).is_some() {
             return false;
@@ -1491,14 +1499,20 @@ fn run_passes(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) 
             info!("{n}");
             ctx.notes.push(n.clone());
         }
+        if let Some(base) = &base_dir {
+            ctx.config.series_dir = Some(base.join(format!("pass_{:02}_{}", i + 1, pass.route.name)));
+        }
         ctx.route = pass;
+        ui::set_session_view(ctx, &ctx.config);
         ok &= run_series(ctx, rt, hotkey);
         ctx.notes.truncate(kept);
-        if !ok && ctx.config.exit_after_run {
-            warn!("track: pass {}/{count} failed; the remaining passes are not flown", i + 1);
+        // A failed or cancelled pass ends the track, interactive mode included.
+        if !ok {
+            warn!("track: pass {}/{count} failed or was cancelled; the remaining passes are not flown", i + 1);
             break;
         }
     }
+    ctx.config.series_dir = base_dir.or(ctx.config.series_dir.take());
     ok
 }
 
