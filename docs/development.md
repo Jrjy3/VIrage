@@ -5,11 +5,10 @@
 | [virage/record.py](../virage/record.py) | CLI, launch, supervision, load monitoring and reports |
 | [virage/track_config.py](../virage/track_config.py) | Read and validate tracks |
 | [record.py](../record.py) | Run `virage` from a checkout |
-| [prepare_tools.py](../prepare_tools.py) | Build `virage.dll` (the VIrage DLL, `crates/asi`) and `virage-scout.dll` (`crates/virage`, for `--scout`) with `cargo` into `local/tools` |
+| [prepare_tools.py](../prepare_tools.py) | Build `virage.dll` (the VIrage DLL, `crates/asi`, headless) and `BenchFlightRunner.exe` with `cargo` into `local/tools` |
 | [tracks/](../tracks/) | Built-in routes, timing and starting conditions |
 | [virage/inject.py](../virage/inject.py) | Load `virage.dll` into the running port |
-| [crates/virage/](../crates/virage/) | The v0.7 DLL (Rust), now only for the route scout (`virage-scout.dll`); removed by #45 |
-| [path_tool.py](../path_tool.py) | Clean a route scout recording into a track's `[path]` |
+| [path_tool.py](../path_tool.py) | Clean a camera recording into a track's `[path]` (recordings of v0.7's route scout; the recorder comes back in v1.1, #106) |
 | [package.py](../package.py) | Build the release files: zip, wheel and sources |
 | [hatch_build.py](../hatch_build.py) | Put the built tools in the wheel |
 | [tests/](../tests/) | Tests that run without the game, and the check of built binaries |
@@ -54,19 +53,6 @@ that Ruff can fix safely and then format the Python code, run:
 uv run --locked ruff check --fix
 uv run --locked ruff format
 ~~~
-
-`crates/virage/src`, one module per job:
-
-| Module | Job |
-| --- | --- |
-| `lib.rs` | Entry points (`victory_on_title_mapped`, `kelvaroq_on_title_mapped`, the load-time thread) |
-| `title.rs`, `memory.rs`, `hook.rs` | Find the game in memory, check and write bytes, hook a function |
-| `boot.rs` | The startup patches: screens, saves, prologue, fade-outs, HUD |
-| `tick.rs`, `script.rs` | Run our code on the game's script thread, as a fiber that can wait |
-| `natives.rs` | Call the game's script functions (addresses from ScriptHook VI's native table, credited in [CREDITS.md](../CREDITS.md)) |
-| `flight.rs` | The camera flight of each pass, `scenario.jsonl`, `p<pass>-flight-camera.csv` |
-| `scout.rs` | The route scout (`--scout`): marks, camera recordings, commands |
-| `present.rs`, `stats.rs` | `presents.csv`, `metrics/virage.jsonl` |
 
 Run `cargo test` and `cargo clippy --release` for the Rust side. After changing the DLL, use `uv run --locked python prepare_tools.py` to rebuild without launching the game, then `uv run --locked python tests/check_tools.py` to check that it loads, exports the ports' entry points and needs no Visual C++ runtime. See [build prerequisites](usage.md#install-from-a-checkout).
 

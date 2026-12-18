@@ -49,7 +49,6 @@ def launch(tmp_path, monkeypatch, write_track):
             "port/victory.exe",
             "game/game.exe",
             "tools/virage.dll",
-            "tools/virage-scout.dll",
             "tools/BenchFlightRunner.exe",
             "title/7952987A/settings.ini",
             "title/7952987A/saves/slot/save.dat",
@@ -154,22 +153,6 @@ def test_run_starts_directly_with_virage_dll(launch, monkeypatch):
     # No input of any kind reaches the game.
     assert environment["VICTORY_KEYS"] == environment["KELVAROQ_KEYS"] == ""
     assert "VICTORY_KEYS_FILE" not in environment and "KELVAROQ_KEYS_FILE" not in environment
-
-
-def test_scout_opens_the_game_until_it_closes(launch, tmp_path):
-    code, report = launch("scout", "--scout")
-    assert (code, report["status"]) == (0, "complete"), report.get("reason")
-    assert report["mode"] == "scout"
-    [environment] = launch.environments
-    run = Path(environment["BENCHMARK_RUN_DIR"])
-    # The scout still runs on the DLL of v0.7.
-    assert report["build"]["virage_dll_sha256"] == record.digest(
-        tmp_path / "tools/virage-scout.dll"
-    )
-    assert "BENCHFLIGHT_ROUTE" not in environment
-    assert environment["VIRAGE_SCOUT"] == "1" and environment["VIRAGE_FLIGHT"] == "0"
-    assert environment["BENCHMARK_SCOUT_DIR"] == str(run / "scout")
-    assert (run / "scout").is_dir()
 
 
 def test_background_load_contaminates_the_run(launch, monkeypatch):
