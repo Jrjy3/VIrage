@@ -147,14 +147,27 @@ foreach ($bin in $binaries) {
 # --- 4: imports and exports of the mod --------------------------------------
 
 function Read-PeDirectories([byte[]]$b) {
+    # Every read is checked against the file's length first: a truncated or
+    # malformed image is refused with a reason, never read past its end.
+    $need = {
+        param([int64]$at, [int64]$len, [string]$what)
+        if ($at -lt 0 -or $at + $len -gt $b.Length) { throw ('{0} runs past the end of the file' -f $what) }
+    }
+    if ($b.Length -lt 0x40 -or [BitConverter]::ToUInt16($b, 0) -ne 0x5A4D) { throw 'not a PE file (no MZ header)' }
     $pe = [BitConverter]::ToInt32($b, 0x3C)
-    if ($pe -lt 0 -or $pe + 24 -gt $b.Length -or [BitConverter]::ToUInt32($b, $pe) -ne 0x4550) { throw 'not a PE file' }
+    & $need $pe 24 'the PE header'
+    if ([BitConverter]::ToUInt32($b, $pe) -ne 0x4550) { throw 'not a PE file' }
     if ([BitConverter]::ToUInt16($b, $pe + 4) -ne 0x8664) { throw 'COFF machine is not x64 (0x8664)' }
     $sections = [BitConverter]::ToUInt16($b, $pe + 6)
     $optSize = [BitConverter]::ToUInt16($b, $pe + 20)
     $opt = $pe + 24
+    if ($optSize -lt 112) { throw 'optional header too small for PE32+' }
+    & $need $opt $optSize 'the optional header'
     if ([BitConverter]::ToUInt16($b, $opt) -ne 0x20B) { throw 'not a PE32+ (x64) image' }
+    $dirCount = [BitConverter]::ToUInt32($b, $opt + 108)
+    if (112 + 8 * [int64]$dirCount -gt $optSize) { throw 'data directories run past the optional header' }
     $table = $opt + $optSize
+    & $need $table (40 * $sections) 'the section table'
     $secs = for ($i = 0; $i -lt $sections; $i++) {
         $s = $table + 40 * $i
         $sec = [pscustomobject]@{
@@ -170,9 +183,10 @@ function Read-PeDirectories([byte[]]$b) {
         param([uint32]$rva)
         # Only bytes stored in the file: inside the section's virtual size and
         # its raw data. Anything else is zero-filled memory, not file content.
+        # A virtual size of 0 means the raw size (PE/COFF).
         foreach ($s in $secs) {
-            $size = [Math]::Min($s.Virtual, $s.RawSize)
-            if ($rva -ge $s.Va -and $rva -lt $s.Va + $size) { return [int]($rva - $s.Va + $s.Raw) }
+            $size = if ($s.Virtual -gt 0) { [Math]::Min($s.Virtual, $s.RawSize) } else { $s.RawSize }
+            if ($rva -ge $s.Va -and $rva -lt [uint64]$s.Va + $size) { return [int]($rva - $s.Va + $s.Raw) }
         }
         throw ('RVA 0x{0:X} outside every section' -f $rva)
     }
@@ -184,32 +198,40 @@ function Read-PeDirectories([byte[]]$b) {
         return [Text.Encoding]::ASCII.GetString($b, $at, $end - $at)
     }
     $dir = $opt + 112 # PE32+: data directories
+    $dirRva = { param([int]$n) if ($n -lt $dirCount) { [BitConverter]::ToUInt32($b, $dir + 8 * $n) } else { [uint32]0 } }
     $imports = @()
-    $impRva = [BitConverter]::ToUInt32($b, $dir + 8)
+    $impRva = & $dirRva 1
     if ($impRva -ne 0) {
         $d = & $toOffset $impRva
+        & $need $d 20 'the import directory'
         while ([BitConverter]::ToUInt32($b, $d + 12) -ne 0) {
             $imports += (& $cString (& $toOffset ([BitConverter]::ToUInt32($b, $d + 12)))).ToLowerInvariant()
             $d += 20
+            & $need $d 20 'the import directory'
         }
     }
-    # Delay-load imports count as imports too.
-    $delayRva = [BitConverter]::ToUInt32($b, $dir + 13 * 8)
+    # Delay-load imports count as imports too (RVA-based descriptors only:
+    # attribute bit 0 set; an old VA-based one is refused).
+    $delayRva = & $dirRva 13
     if ($delayRva -ne 0) {
         $d = & $toOffset $delayRva
+        & $need $d 32 'the delay-import directory'
         while ([BitConverter]::ToUInt32($b, $d + 4) -ne 0) {
+            if (([BitConverter]::ToUInt32($b, $d) -band 1) -ne 1) { throw 'delay-import descriptor is not RVA-based' }
             $imports += (& $cString (& $toOffset ([BitConverter]::ToUInt32($b, $d + 4)))).ToLowerInvariant()
             $d += 32
+            & $need $d 32 'the delay-import directory'
         }
     }
     $exports = @()
-    $expRva = [BitConverter]::ToUInt32($b, $dir)
+    $expRva = & $dirRva 0
     if ($expRva -ne 0) {
         $expSize = [BitConverter]::ToUInt32($b, $dir + 4)
         $e = & $toOffset $expRva
+        & $need $e 40 'the export directory'
+        $base = [BitConverter]::ToUInt32($b, $e + 16)
         $functions = [BitConverter]::ToUInt32($b, $e + 20)
         $count = [BitConverter]::ToUInt32($b, $e + 24)
-        $eat = & $toOffset ([BitConverter]::ToUInt32($b, $e + 28))
         # The whole export address table: an entry no name points to is an
         # ordinal-only export, and an address inside the export directory is
         # a forwarder to another DLL. The mod has neither.
@@ -217,16 +239,24 @@ function Read-PeDirectories([byte[]]$b) {
         if ($count -gt 0) {
             $names = & $toOffset ([BitConverter]::ToUInt32($b, $e + 32))
             $ordinals = & $toOffset ([BitConverter]::ToUInt32($b, $e + 36))
+            & $need $names (4 * [int64]$count) 'the export name table'
+            & $need $ordinals (2 * [int64]$count) 'the export ordinal table'
             for ($i = 0; $i -lt $count; $i++) {
                 $exports += & $cString (& $toOffset ([BitConverter]::ToUInt32($b, $names + 4 * $i)))
-                $named[[int][BitConverter]::ToUInt16($b, $ordinals + 2 * $i)] = $true
+                $index = [int][BitConverter]::ToUInt16($b, $ordinals + 2 * $i)
+                if ($index -ge $functions) { throw ('export name {0} points past the export address table' -f $i) }
+                $named[$index] = $true
             }
         }
-        for ($i = 0; $i -lt $functions; $i++) {
-            $fn = [BitConverter]::ToUInt32($b, $eat + 4 * $i)
-            if ($fn -eq 0) { continue }
-            if (-not $named.ContainsKey($i)) { $exports += ('#ordinal{0}' -f $i) }
-            if ($fn -ge $expRva -and $fn -lt $expRva + $expSize) { $exports += ('#forwarder{0}' -f $i) }
+        if ($functions -gt 0) {
+            $eat = & $toOffset ([BitConverter]::ToUInt32($b, $e + 28))
+            & $need $eat (4 * [int64]$functions) 'the export address table'
+            for ($i = 0; $i -lt $functions; $i++) {
+                $fn = [BitConverter]::ToUInt32($b, $eat + 4 * $i)
+                if ($fn -eq 0) { continue }
+                if (-not $named.ContainsKey($i)) { $exports += ('#ordinal{0}' -f ($base + $i)) }
+                if ($fn -ge $expRva -and $fn -lt $expRva + $expSize) { $exports += ('#forwarder{0}' -f ($base + $i)) }
+            }
         }
     }
     return [pscustomobject]@{ Imports = $imports; Exports = $exports }
@@ -236,13 +266,13 @@ $mod = Read-PeDirectories ([IO.File]::ReadAllBytes($binaries[0]))
 Write-Host "BenchFlight.asi imports: $($mod.Imports -join ', ')"
 Write-Host "BenchFlight.asi exports: $($mod.Exports -join ', ')"
 $forbidden = $mod.Imports | Where-Object {
-    $_ -match '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt-)' -or
+    $_ -match '^(vcruntime|msvcp|ucrtbase|concrt|vcomp|api-ms-win-crt-)' -or
     $_ -match '^(dxgi|d3d1[012]|d3d9|dcomp|gameinput|dbghelp|pdh)\.dll$' -or
     ($Headless -and $_ -match '^(user32|gdi32)\.dll$')
 }
 if ($forbidden) { throw "BenchFlight.asi must not import: $($forbidden -join ', ')" }
 $expected = @('DllMain', 'InitializeASI', 'kelvaroq_on_title_mapped', 'victory_on_title_mapped')
-if (Compare-Object -CaseSensitive ($mod.Exports | Sort-Object) ($expected | Sort-Object)) {
+if (-not $mod.Exports -or (Compare-Object -CaseSensitive @($mod.Exports | Sort-Object) @($expected | Sort-Object))) {
     throw "BenchFlight.asi exports $($mod.Exports -join ', '); expected exactly $($expected -join ', ')"
 }
 
@@ -250,7 +280,7 @@ if (Compare-Object -CaseSensitive ($mod.Exports | Sort-Object) ($expected | Sort
 if (-not $SkipRunner) {
     $runner = Read-PeDirectories ([IO.File]::ReadAllBytes($binaries[1]))
     Write-Host "BenchFlightRunner.exe imports: $($runner.Imports -join ', ')"
-    $forbidden = $runner.Imports | Where-Object { $_ -match '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt-)' }
+    $forbidden = $runner.Imports | Where-Object { $_ -match '^(vcruntime|msvcp|ucrtbase|concrt|vcomp|api-ms-win-crt-)' }
     if ($forbidden) { throw "BenchFlightRunner.exe must not import: $($forbidden -join ', ')" }
     if ($runner.Exports) { throw "BenchFlightRunner.exe must export nothing: $($runner.Exports -join ', ')" }
 }
@@ -277,7 +307,12 @@ $commit = $null
 $dirty = $false
 try {
     $commit = (& git -C $repo rev-parse HEAD) | Select-Object -First 1
-    $dirty = [bool]((& git -C $repo status --porcelain --untracked-files=no) | Select-Object -First 1)
+    if ($LASTEXITCODE -ne 0) { throw 'git rev-parse failed' }
+    # Tracked changes anywhere, and untracked routes or tracks: both are copied
+    # into the package, and no public commit holds them.
+    $changes = @(& git -C $repo status --porcelain --untracked-files=no) + @(& git -C $repo status --porcelain --untracked-files=all -- routes tracks)
+    if ($LASTEXITCODE -ne 0) { throw 'git status failed' }
+    $dirty = [bool]($changes | Where-Object { $_ } | Select-Object -First 1)
 } catch {
     $commit = $null
 }
