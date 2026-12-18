@@ -200,6 +200,8 @@ def title_code_running(pid: int, identity) -> bool:
     )
     kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
     kernel32.SuspendThread.restype = wintypes.DWORD
+    kernel32.SuspendThread.argtypes = (wintypes.HANDLE,)
+    kernel32.ResumeThread.argtypes = (wintypes.HANDLE,)
     kernel32.GetThreadContext.argtypes = (wintypes.HANDLE, ctypes.c_void_p)
     ntdll.NtQueryInformationThread.argtypes = (
         wintypes.HANDLE,
