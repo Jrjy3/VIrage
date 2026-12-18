@@ -67,9 +67,13 @@ unsafe extern "system" fn on_entry(_regs: *mut hook::Regs) {
     let first = !FIRED.swap(true, Ordering::AcqRel);
     if !first {
         // Another thread reached the entry while the first one prepares: it
-        // jumps back to the entry and comes through here again until the
-        // original bytes are back.
-        std::thread::yield_now();
+        // waits here, off the patched bytes, so the restore can succeed, then
+        // jumps back to the original entry. Bounded: after 5 s it goes back
+        // through the gate as before.
+        let start = std::time::Instant::now();
+        while !DONE.load(Ordering::Acquire) && start.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         return;
     }
     let _ = std::panic::catch_unwind(|| {
@@ -90,7 +94,10 @@ unsafe extern "system" fn on_entry(_regs: *mut hook::Regs) {
     if !DONE.load(Ordering::Acquire) {
         // A panic before the restore: put the bytes back anyway, or the jump
         // back would loop through the gate forever.
-        if let Some(g) = *GATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        // Copy out first: the lock must not be held while restore() suspends
+        // the other threads.
+        let gate = *GATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(g) = gate {
             restore(&g);
         }
     }
