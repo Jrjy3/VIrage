@@ -23,7 +23,7 @@ keeps its meaning once published; new causes get new numbers.
 | 14 | `frames_stalled` | v0.7 only: no frame presented for 12 s during a capture |
 | 15 | `save_failed` | The port could not write a game save |
 | 16 | `host_busy` | Background load stayed above the limits before the launch |
-| 17 | `scenario_mismatch` | v0.7 only: the events do not match the track: order, timing or start position |
+| 17 | `scenario_mismatch` | A run document is not the pass it stands for: its pass note names another pass, another track hash, or no track (v0.7: the events did not match the track) |
 | 18 | `frame_data` | The game ended normally without a run document for every pass, or one is unreadable |
 | 19 | `tooling` | Load counters, Windows Performance Recorder or process cleanup failed |
 | 20 | `hook_not_loaded` | `virage.dll` is not in the game: no `virage-loaded.txt` in the run folder 90 s after launch, or the runner could not load it into the port. Check that the port runs the game, then try `--load-dlls-env` or `--mods-dir` (see [Other ports](usage.md#other-ports)) |

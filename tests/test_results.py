@@ -10,10 +10,14 @@ import pytest
 
 from virage import record
 
+TRACK_SHA256 = "ab" * 32
 
-def write_document(path, start, end, valid=True, fps=100.0, frames=800):
+
+def write_document(path, start, end, valid=True, fps=100.0, frames=800, note=(1, 1)):
     path.parent.mkdir(parents=True, exist_ok=True)
+    index, count = note
     document = {
+        "notes": [f"pass {index}/{count} of track t (track_sha256 {TRACK_SHA256}): t/p"],
         "valid": valid,
         "invalid_reason": None if valid else "camera left the route",
         "run": {"capture_start_qpc_ns": start, "capture_end_qpc_ns": end},
@@ -25,15 +29,19 @@ def write_document(path, start, end, valid=True, fps=100.0, frames=800):
 
 
 def passes(count):
-    return {"passes": [{"index": n, "status": "not_run"} for n in range(1, count + 1)]}
+    return {
+        "track": {"sha256": TRACK_SHA256},
+        "passes": [{"index": n, "status": "not_run"} for n in range(1, count + 1)],
+    }
 
 
 def test_run_documents_fill_the_passes_in_order(tmp_path):
     series = tmp_path / record.SESSION_DIR
     second = 1_000_000_000
     # Written out of order: pass folders sort by their number.
-    write_document(series / "pass_02_b/run_01.json", 20 * second, 28 * second, fps=50.0, frames=400)
-    write_document(series / "pass_01_a/run_01.json", 10 * second, 18 * second)
+    late = series / "pass_02_b/run_01.json"
+    write_document(late, 20 * second, 28 * second, fps=50.0, frames=400, note=(2, 2))
+    write_document(series / "pass_01_a/run_01.json", 10 * second, 18 * second, note=(1, 2))
     report = passes(2)
     # Load above the limits only between the two passes: no pass is contaminated.
     record.read_documents(tmp_path, report, [{"qpc_ns": 19 * second, "overloaded": True}])
@@ -64,6 +72,28 @@ def test_an_invalid_document_fails_its_pass(tmp_path):
     record.read_documents(tmp_path, report, [])
     assert report["passes"][0]["status"] == "failed"
     assert report["passes"][0]["invalid_reason"] == "camera left the route"
+
+
+@pytest.mark.parametrize("note", [(2, 2), (1, 3)])
+def test_a_document_of_another_pass_is_a_mismatch(tmp_path, note):
+    # Pass 2 of the track in pass 1's place, or pass 1 of a track of three passes.
+    write_document(tmp_path / record.SESSION_DIR / "pass_01_a/run_01.json", 1, 2, note=note)
+    report = passes(2)
+    record.read_documents(tmp_path, report, [])
+    assert report["passes"][0]["status"] == "failed"
+    assert "expected pass 1/2" in report["passes"][0]["mismatch"]
+
+
+def test_a_document_without_a_track_note_is_a_mismatch(tmp_path):
+    # The DLL flew its own default route instead of the track.
+    path = tmp_path / record.SESSION_DIR / "run_01.json"
+    write_document(path, 1, 2)
+    document = json.loads(path.read_text(encoding="utf-8"))
+    del document["notes"]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    report = passes(1)
+    record.read_documents(tmp_path, report, [])
+    assert "no track pass" in report["passes"][0]["mismatch"]
 
 
 def test_no_documents_give_no_summary(tmp_path):

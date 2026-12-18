@@ -143,7 +143,9 @@ def test_run_starts_directly_with_virage_dll(launch, monkeypatch):
     assert environment["VICTORY_LOAD_DLLS"] == str(run / "virage.dll")
     assert environment["VICTORY_DATA_DIR"] == environment["KELVAROQ_DATA_DIR"] == str(run / "data")
     # It plays the whole track by itself and ends the game.
-    assert Path(environment["BENCHFLIGHT_ROUTE"]).name == "sample.toml"
+    # A copy of the track next to the DLL, which reads tracks only below its own folder.
+    assert environment["BENCHFLIGHT_ROUTE"] == "virage-track/sample.toml"
+    assert (run / "virage-track/sample.toml").is_file()
     assert environment["BENCHFLIGHT_SERIES_DIR"] == str(run / record.SESSION_DIR)
     assert environment["BENCHFLIGHT_AUTO"] == environment["BENCHFLIGHT_EXIT"] == "1"
     assert (environment["BENCHFLIGHT_RUNS"], environment["BENCHFLIGHT_WARMUP_RUNS"]) == ("1", "0")
@@ -183,6 +185,7 @@ def test_background_load_contaminates_the_run(launch, monkeypatch):
         ("dll_invalid", 21, "run_invalid"),
         ("save_failed", 15, "save_failed"),
         ("no_frames", 18, "frame_data"),
+        ("wrong_route", 17, "scenario_mismatch"),
     ],
 )
 def test_failed_run(launch, mode, number, name):
@@ -252,7 +255,7 @@ def test_mods_dir_holds_the_loader_for_the_run_only(launch, tmp_path, monkeypatc
     assert report["launch"]["mods_dir"] == {
         "path": str(mods.resolve()),
         "present": ["trainer.dll"],
-        "added": ["virage.dll"],
+        "added": ["virage.dll", "virage-track"],
     }
     assert sorted(path.name for path in mods.iterdir()) == ["trainer.dll"]
     assert (mods / "trainer.dll").read_text(encoding="utf-8") == "theirs"

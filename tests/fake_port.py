@@ -5,6 +5,7 @@ Durations come from the documents' windows, so an 8 s pass is written at once.
 """
 
 import ctypes
+import hashlib
 import json
 import os
 import sys
@@ -25,7 +26,7 @@ def wait_to_be_stopped():
     sys.exit("the runner did not stop the game")
 
 
-def document(path, start, valid=True):
+def document(path, start, note, valid=True):
     """A run document as the DLL writes it, with the fields the runner reads."""
     path.parent.mkdir(parents=True, exist_ok=True)
     frames = PASS_SECONDS * FPS
@@ -41,6 +42,7 @@ def document(path, start, valid=True):
         "duration_s": float(PASS_SECONDS),
         "avg_fps": float(FPS),
         "p50_ms": 1000 / FPS,
+        "notes": ["config: virage.ini not found next to the .asi", note],
     }
     path.write_text(json.dumps(data), encoding="utf-8")
 
@@ -72,7 +74,12 @@ if secondary := os.environ.get("FAKE_PORT_LOG_FILE"):
     print(f"MiniXS | Log: {secondary_path}", flush=True)
 
 assert os.environ["BENCHFLIGHT_AUTO"] == os.environ["BENCHFLIGHT_EXIT"] == "1"
-track = tomllib.loads(Path(os.environ["BENCHFLIGHT_ROUTE"]).read_text(encoding="utf-8"))
+# The DLL reads the track relative to its own folder: the run, or the mods folder.
+root = Path(os.environ.get("FAKE_MODS_DIR_CHECK", run / "virage.dll")).parent
+track_bytes = (root / os.environ["BENCHFLIGHT_ROUTE"]).read_bytes()
+track = tomllib.loads(track_bytes.decode("utf-8"))
+# A plain track's hash is the hash of its bytes; wrong_route plays a DLL that flew another.
+sha256 = hashlib.sha256(b"other" if mode == "wrong_route" else track_bytes).hexdigest()
 names = [entry["name"] for entry in track.get("passes", [])] or ["route"]
 series = Path(os.environ["BENCHFLIGHT_SERIES_DIR"])
 start = time.perf_counter_ns()
@@ -84,7 +91,8 @@ for index, name in enumerate(names, 1):
     folder = series / f"pass_{index:02}_{name}" if len(names) > 1 else series
     invalid = mode == "dll_invalid" and index == 2
     if mode != "no_frames":
-        document(folder / "run_01.json", start, valid=not invalid)
+        note = f"pass {index}/{len(names)} of track sample (track_sha256 {sha256}): sample/{name}"
+        document(folder / "run_01.json", start, note, valid=not invalid)
     if invalid:
         sys.exit(21)
     if mode == "stall":

@@ -13,13 +13,14 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
 from uuid import uuid4
 
 from virage.inject import inject, pe_identity, title_code_running
-from virage.track_config import camera_path_csv, read_track
+from virage.track_config import camera_path_csv, include_path, read_track
 
 # True in virage.exe, the runner packaged with its own Python.
 PACKAGED = getattr(sys, "frozen", False)
@@ -352,6 +353,12 @@ class SaveWatch:
 
 # The series folder the VIrage DLL writes the run documents into, inside the run.
 SESSION_DIR = "virage"
+# The copy of the track the DLL reads, next to the DLL.
+TRACK_COPY = "virage-track"
+# The note a track's run document carries: which pass of which track it measured.
+PASS_NOTE = re.compile(
+    r"pass (?P<index>\d+)/(?P<count>\d+) of track .* \(track_sha256 (?P<sha256>[0-9a-f]{64})\)"
+)
 # Run document values copied into each pass's summary in run.json.
 SUMMARY_FIELDS = (
     "frames",
@@ -367,6 +374,32 @@ SUMMARY_FIELDS = (
     "hitches_100ms",
     "hitches_250ms",
 )
+
+
+def track_files(track):
+    """The track and every track it includes, as absolute paths."""
+    files, pending = [], [track.resolve()]
+    while pending:
+        path = pending.pop()
+        if path in files:
+            continue
+        files.append(path)
+        source = tomllib.loads(path.read_text(encoding="utf-8"))
+        for entry in source.get("include", []):
+            pending.append(include_path(path, entry.get("track")))
+    return files
+
+
+def copy_track(track, folder):
+    """Copy the track and what it includes into `folder`, keeping their relative places:
+    the VIrage DLL reads a track only below its own folder. Returns the copy of `track`."""
+    files = track_files(track)
+    base = Path(os.path.commonpath([file.parent for file in files]))
+    for file in files:
+        target = folder / file.relative_to(base)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(file, target)
+    return folder / track.resolve().relative_to(base)
 
 
 def run_documents(series):
@@ -438,11 +471,31 @@ def wait_for_session(game, run, args, passes, monitor, report):
         samples.append(monitor.sample("session" if seen else "startup", args))
 
 
+def document_pass(document):
+    """(pass, passes, track SHA-256) from the pass note the VIrage DLL writes in a track's
+    run documents, or None when the document is not from a track."""
+    for note in document.get("notes") or []:
+        if match := PASS_NOTE.match(note):
+            return int(match["index"]), int(match["count"]), match["sha256"]
+    return None
+
+
 def read_documents(run, report, samples):
     """Fill each pass of `report` from its run document: window, summary and status. A pass
-    with background load in its window is contaminated."""
+    with background load in its window is contaminated; one whose document is not that pass
+    of the track fails with `mismatch`."""
+    count = len(report["passes"])
     for entry, path in zip(report["passes"], run_documents(run / SESSION_DIR), strict=False):
         document = json.loads(path.read_text(encoding="utf-8"))
+        expected = (entry["index"], count, report["track"]["sha256"])
+        if (found := document_pass(document)) != expected:
+            entry.update(
+                status="failed",
+                document=path.relative_to(run).as_posix(),
+                mismatch=f"expected pass {expected[0]}/{count} of track sha256 {expected[2]}, "
+                f"the run document has {found or 'no track pass'}",
+            )
+            continue
         window = document["run"]
         begin, end = window["capture_start_qpc_ns"], window["capture_end_qpc_ns"]
         entry.update(
@@ -636,7 +689,8 @@ def pass_environment(index, settings, run):
 
 def add_loader(dll, mods_dir, report):
     """Puts virage.dll in the port's mods folder for this run; nothing else changes."""
-    present = sorted(path.name for path in mods_dir.iterdir())
+    # The track copy is the runner's own: a leftover one stops the run before this.
+    present = sorted(path.name for path in mods_dir.iterdir() if path.name != TRACK_COPY)
     target = mods_dir / "virage.dll"
     report["launch"]["mods_dir"] = {"path": str(mods_dir), "present": present, "added": []}
     if present:
@@ -653,7 +707,10 @@ def add_loader(dll, mods_dir, report):
 def remove_loader(mods_dir, added, report):
     for name in added:
         try:
-            (mods_dir / name).unlink(missing_ok=True)
+            if (mods_dir / name).is_dir():
+                shutil.rmtree(mods_dir / name)
+            else:
+                (mods_dir / name).unlink(missing_ok=True)
         except OSError as error:
             message = f"Cannot remove {mods_dir / name}: {error}"
             report.setdefault("cleanup_errors", []).append(message)
@@ -689,7 +746,11 @@ def record(args, passes):
     mods_dir = args.mods_dir.resolve(strict=True) if args.mods_dir else None
     if mods_dir and not mods_dir.is_dir():
         raise ValueError(f"--mods-dir: not a folder: {mods_dir}")
-    if mods_dir and (left := sorted(p.name for p in mods_dir.glob("virage*.dll"))):
+    if mods_dir and (
+        left := sorted(
+            p.name for p in [*mods_dir.glob("virage*.dll"), *mods_dir.glob("virage-track")]
+        )
+    ):
         raise ValueError(
             f"--mods-dir: {', '.join(left)} left by an earlier run in {mods_dir}; "
             "delete it, with the port closed, then start again"
@@ -793,8 +854,14 @@ def record(args, passes):
         else:
             # The VIrage DLL reads the track itself, flies every pass in this one game, writes
             # a run document per pass into the run and ends the game with the run's exit code.
+            # The DLL reads a track only below its own folder: the run's, or the mods folder.
+            dll_root = mods_dir or run
+            track = copy_track(args.track_path, dll_root / TRACK_COPY)
+            if mods_dir:
+                # Removed at the end, whatever happens from here on.
+                added.append(TRACK_COPY)
             environment.update(
-                BENCHFLIGHT_ROUTE=str(args.track_path),
+                BENCHFLIGHT_ROUTE=track.relative_to(dll_root).as_posix(),
                 BENCHFLIGHT_SERIES_DIR=str(run / SESSION_DIR),
                 BENCHFLIGHT_AUTO="1",
                 BENCHFLIGHT_EXIT="1",
@@ -839,6 +906,7 @@ def record(args, passes):
         report["launch"]["inject"] = inject_dll
         if mods_dir:
             add_loader(boot_dll, mods_dir, report)
+            report["launch"]["mods_dir"]["added"].extend(added)
             added = report["launch"]["mods_dir"]["added"]
             environment["BENCHMARK_BOOT_FALLBACK"] = "1"
         with (
@@ -938,7 +1006,15 @@ def record(args, passes):
                     report.get("failure", {}).setdefault("pass", entry["index"])
             if report["status"] == "complete":
                 statuses = [entry["status"] for entry in report["passes"]]
-                if "not_run" in statuses:
+                if mismatch := next(
+                    (entry for entry in report["passes"] if "mismatch" in entry), None
+                ):
+                    report.update(
+                        status="failed",
+                        reason=f"Pass {mismatch['index']}: {mismatch['mismatch']}",
+                        failure={"code": "scenario_mismatch", "pass": mismatch["index"]},
+                    )
+                elif "not_run" in statuses:
                     report.update(
                         status="failed",
                         reason=f"The VIrage DLL wrote {len(statuses) - statuses.count('not_run')} "
