@@ -1498,7 +1498,7 @@
         "object",
         "null"
       ],
-      "description": "The port's own settings for the run (docs/port-settings.md). source: manifest (the port published port.json), environment (the values of the variables of the known ports VICTORY_*, KELVAROQ_*, LARP_*, VODKA_*) or unknown. Values that look like a path, an address, a user name or a secret are <redacted>; variables that name files, folders, DLLs or secrets are left out. fingerprint: port_cfg# + 12 hex digits of SHA-256 over the port name and the sorted key=value lines; null when unknown. Two series whose fingerprints differ compare as PORT SETTINGS MISMATCH. null when not recorded.",
+      "description": "The port's own settings for the run (docs/port-settings.md). port: the port running the game, from its executable or its manifest. source: manifest (the port published port.json), environment (the values of that port's own variables: VICTORY_*, KELVAROQ_*, VODKA_* and LARP_*, LARP_*, XEL_*; none set = its defaults, settings {}) or unknown. Settings whose value looks like a path, an address, a user or an environment reference, and variables that name files, folders, DLLs, the user, the machine or secrets, are left out. settings are compared; info (manifest only: build ids, live budgets) is recorded, never compared. fingerprint: port_cfg# + 12 hex digits of SHA-256 over virage.port_settings.v1, the port name and the sorted key=value settings; null when unknown. Two series of the same port whose fingerprints differ compare as PORT SETTINGS MISMATCH; two ports are compared and named. null when not recorded.",
       "required": [
         "source",
         "port",
@@ -1534,6 +1534,12 @@
           ]
         },
         "settings": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "info": {
           "type": "object",
           "additionalProperties": {
             "type": "string"

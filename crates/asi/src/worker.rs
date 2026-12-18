@@ -540,21 +540,40 @@ impl Context {
 /// collector folder), else the variables of the known ports in this process.
 fn port_settings(dir: &Path) -> benchflight_model::port_settings::PortSettings {
     use benchflight_model::port_settings::PortSettings;
+    use benchflight_model::port_settings::port_of_executable;
     let inherited = INHERITED_METRICS_DIR.get().and_then(|d| d.as_deref());
+    // An empty BENCHMARK_PORT_MANIFEST falls back to the collector folder.
     let manifest = std::env::var_os("BENCHMARK_PORT_MANIFEST")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| metrics_dir_for(dir, inherited).0.join("port.json"));
-    if let Ok(meta) = std::fs::metadata(&manifest)
+    // Never log the path itself (privacy). A link is not followed.
+    if let Ok(meta) = std::fs::symlink_metadata(&manifest)
         && meta.is_file()
-        && meta.len() <= 64 * 1024
     {
-        match std::fs::read_to_string(&manifest).map_err(|e| e.to_string()).and_then(|t| PortSettings::from_manifest(&t)) {
-            Ok(p) => return p,
-            // Never log the path itself (privacy).
-            Err(e) => warn!("port manifest ignored, using the port's variables: {}", benchflight_model::privacy::redact_paths(&e)),
+        if meta.len() > 64 * 1024 {
+            warn!("port manifest ignored: larger than 64 KiB; using the port's variables");
+        } else {
+            match std::fs::read_to_string(&manifest)
+                .map_err(|e| e.to_string())
+                .and_then(|t| PortSettings::from_manifest(&t))
+            {
+                Ok(p) => return p,
+                Err(e) => warn!(
+                    "port manifest ignored, using the port's variables: {}",
+                    benchflight_model::privacy::redact_paths(&e)
+                ),
+            }
         }
     }
+    // The port is this process's executable: its name is matched against the
+    // known ports, never recorded.
+    let port = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .and_then(|n| port_of_executable(&n));
     PortSettings::from_environment(
+        port,
         std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())),
     )
 }
