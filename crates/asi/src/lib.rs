@@ -38,9 +38,11 @@ mod privacy;
 pub mod runtime;
 pub mod script;
 pub mod settings;
+pub mod snapshot;
 pub mod startup;
 pub mod sysinfo;
 pub mod telemetry;
+pub mod upscaler;
 pub mod worker;
 
 static STARTED: AtomicBool = AtomicBool::new(false);

@@ -376,14 +376,25 @@ fn flying(v: &View, st: &Status, index: usize, out: &mut Vec<Line>) {
             out.push(line(next_text(v, index), Tone::Dim));
             out.push(line(format!("Series ≈ {} left", mmss(series_left_s(v, index, st))), Tone::Dim));
         }
+        Phase::Snapshots => {
+            let idx = st.snapshot_index.unwrap_or(0) + 1;
+            let total = st.snapshot_total.max(1);
+            out.push(line(
+                format!("Verifying snapshots · pose {idx} / {total} (post-measurement)"),
+                Tone::Text,
+            ));
+        }
         Phase::Restoring | Phase::Releasing => out.push(line("Restoring player & writing CSV / JSON…", Tone::Text)),
         Phase::Idle | Phase::Done => out.push(line(format!("{name} · starting"), Tone::Text)),
     }
 }
 
-/// A run measures, or its measurement starts within [`QUIET_BEFORE_S`].
+/// A run measures, its measurement starts within [`QUIET_BEFORE_S`], or it is
+/// capturing post-run verification snapshots (keep the overlay out of proof PNGs).
 pub fn quiet(st: &Status) -> bool {
-    st.phase == Phase::Measuring || (st.phase == Phase::Warmup && st.warmup_s - st.warmup_t_s < QUIET_BEFORE_S)
+    st.phase == Phase::Measuring
+        || st.phase == Phase::Snapshots
+        || (st.phase == Phase::Warmup && st.warmup_s - st.warmup_t_s < QUIET_BEFORE_S)
 }
 
 /// Whether the overlay should be on screen (before the foreground check).
@@ -399,7 +410,7 @@ pub fn wanted(mode: OverlayMode, v: &View, st: &Status, now: Instant) -> bool {
     };
     match mode {
         OverlayMode::Off => false,
-        OverlayMode::On => stage || notice,
+        OverlayMode::On => (stage || notice) && st.phase != Phase::Snapshots,
         OverlayMode::BetweenRuns => (stage || notice) && !quiet(st),
     }
 }
@@ -419,6 +430,10 @@ fn idle_status() -> Status {
         measure_start_qpc: None,
         restore_pending: false,
         result_ready: false,
+        snapshot_index: None,
+        snapshot_total: 0,
+        snapshot_t_s: 0.0,
+        snapshot_ready: false,
     }
 }
 
@@ -450,12 +465,19 @@ pub fn start(mode: OverlayMode) -> Result<(), String> {
     up
 }
 
+/// Wakes the overlay thread and waits briefly until the topmost overlay window
+/// is confirmed hidden (used before capturing non-invasive verification
+/// snapshots so the overlay can never bleed into a `BitBlt` fallback).
+pub fn ensure_hidden() {
+    window::ensure_hidden();
+}
+
 /// The window: a layered popup of this module, drawn with GDI.
 mod window {
     use std::cell::RefCell;
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc::Sender;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use benchflight_model::config::OverlayMode;
     use windows_sys::Win32::Foundation::{COLORREF, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -474,11 +496,30 @@ mod window {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GA_ROOT, GetAncestor, GetClientRect,
         GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HTTRANSPARENT, HWND_TOPMOST, IsIconic,
-        KillTimer, LWA_ALPHA, MA_NOACTIVATE, MSG, PostQuitMessage, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE,
-        SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow,
-        WM_DESTROY, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_TIMER, WNDCLASSEXW,
-        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        KillTimer, LWA_ALPHA, MA_NOACTIVATE, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE,
+        SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
+        ShowWindow, WM_APP, WM_DESTROY, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_TIMER,
+        WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
+
+    const WM_SYNC_VISIBILITY: u32 = WM_APP + 1;
+    static OVERLAY_HWND: AtomicUsize = AtomicUsize::new(0);
+    static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn ensure_hidden() {
+        let raw = OVERLAY_HWND.load(Ordering::Acquire);
+        if raw == 0 && !OVERLAY_VISIBLE.load(Ordering::Acquire) {
+            return;
+        }
+        if raw != 0 {
+            // SAFETY: posts a user message to our own overlay window thread.
+            unsafe { PostMessageW(raw as HWND, WM_SYNC_VISIBILITY, 0, 0) };
+        }
+        let deadline = Instant::now() + Duration::from_millis(400);
+        while OVERLAY_VISIBLE.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     use super::{Line, Tone};
     use crate::sysinfo::wide;
@@ -780,13 +821,17 @@ mod window {
                         InvalidateRect(hwnd, std::ptr::null(), 0);
                     }
                     state.visible = true;
+                    OVERLAY_VISIBLE.store(true, Ordering::Release);
                 }
                 None if state.visible => {
                     // SAFETY: our own window.
                     unsafe { ShowWindow(hwnd, SW_HIDE) };
                     state.visible = false;
+                    OVERLAY_VISIBLE.store(false, Ordering::Release);
                 }
-                None => {}
+                None => {
+                    OVERLAY_VISIBLE.store(false, Ordering::Release);
+                }
             }
         });
     }
@@ -819,6 +864,7 @@ mod window {
                 ShowWindow(hwnd, SW_HIDE);
                 ValidateRect(hwnd, std::ptr::null());
             }
+            OVERLAY_VISIBLE.store(false, Ordering::Release);
         }
     }
 
@@ -827,7 +873,7 @@ mod window {
             WM_NCHITTEST => HTTRANSPARENT as LRESULT,
             WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
             WM_ERASEBKGND => 1,
-            WM_TIMER => {
+            WM_TIMER | WM_SYNC_VISIBILITY => {
                 guarded(hwnd, || tick(hwnd));
                 0
             }
@@ -923,6 +969,7 @@ mod window {
             let _ = ready.send(Err("cannot start the overlay timer".into()));
             return;
         }
+        OVERLAY_HWND.store(hwnd as usize, Ordering::Release);
         let _ = ready.send(Ok(()));
         // SAFETY: POD out-parameter of the message loop.
         let mut msg: MSG = unsafe { std::mem::zeroed() };
@@ -931,6 +978,8 @@ mod window {
             // SAFETY: a message GetMessageW returned.
             unsafe { DispatchMessageW(&msg) };
         }
+        OVERLAY_HWND.store(0, Ordering::Release);
+        OVERLAY_VISIBLE.store(false, Ordering::Release);
         STATE.with(|s| *s.borrow_mut() = None);
     }
 
