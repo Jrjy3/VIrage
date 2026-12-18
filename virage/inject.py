@@ -231,6 +231,8 @@ class _ProcessEntry(ctypes.Structure):
         ("th32ParentProcessID", wintypes.DWORD),
         ("pcPriClassBase", ctypes.c_long),
         ("dwFlags", wintypes.DWORD),
+        # Part of the struct layout only: never read, store or log it (process names
+        # are private); the runner uses PIDs and parent PIDs alone.
         ("szExeFile", ctypes.c_wchar * 260),
     ]
 
