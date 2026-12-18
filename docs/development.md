@@ -5,10 +5,10 @@
 | [virage/record.py](../virage/record.py) | CLI, launch, supervision, load monitoring and reports |
 | [virage/track_config.py](../virage/track_config.py) | Read and validate tracks |
 | [record.py](../record.py) | Run `virage` from a checkout |
-| [prepare_tools.py](../prepare_tools.py) | Build `virage.dll` with `cargo` into `local/tools` |
+| [prepare_tools.py](../prepare_tools.py) | Build `virage.dll` (the VIrage DLL, `crates/asi`) and `virage-scout.dll` (`crates/virage`, for `--scout`) with `cargo` into `local/tools` |
 | [tracks/](../tracks/) | Built-in routes, timing and starting conditions |
 | [virage/inject.py](../virage/inject.py) | Load `virage.dll` into the running port |
-| [crates/virage/](../crates/virage/) | `virage.dll` (Rust): boot patches, script tick, flight, route scout, frame capture, counters |
+| [crates/virage/](../crates/virage/) | The v0.7 DLL (Rust), now only for the route scout (`virage-scout.dll`); removed by #45 |
 | [path_tool.py](../path_tool.py) | Clean a route scout recording into a track's `[path]` |
 | [package.py](../package.py) | Build the release files: zip, wheel and sources |
 | [hatch_build.py](../hatch_build.py) | Put the built tools in the wheel |
@@ -71,6 +71,20 @@ uv run --locked ruff format
 Run `cargo test` and `cargo clippy --release` for the Rust side. After changing the DLL, use `uv run --locked python prepare_tools.py` to rebuild without launching the game, then `uv run --locked python tests/check_tools.py` to check that it loads, exports the ports' entry points and needs no Visual C++ runtime. See [build prerequisites](usage.md#install-from-a-checkout).
 
 For collection changes, check the raw format, timestamps and whether partial data remains readable after an interruption. Changes to the in-game measurement path require a reference run under the [project constitution](../.specify/memory/constitution.md). [Spec Kit](https://github.com/github/spec-kit) manages project specifications.
+
+## How the VIrage DLL boots on each port
+
+The direct boot (no save, no front end, no prologue) must patch the title after the port maps it and before its first instruction. The VIrage DLL (built from `crates/asi`, still shipped as `BenchFlight.asi` until #49) gets there in one of two ways, and logs which one as `boot (<timing>)`:
+
+| Port | How it loads the VIrage DLL | Boot timing |
+| --- | --- | --- |
+| Victory | `VICTORY_LOAD_DLLS`, then calls `victory_on_title_mapped` | `port_callback` |
+| Kelvaroq | Its launcher's script hooks, then calls `kelvaroq_on_title_mapped` | `port_callback` |
+| VODKA and other LARP-style ports | `LoadLibrary` of every DLL in the mods folder (`LARP_MODS_DIR`), before mapping the title, with no callback | `entry_gate` |
+
+`entry_gate` (`crates/asi/src/entry_gate.rs`): the worker scans for the title every 10 ms during its first 10 s. While no title code runs yet, it replaces the 5 first bytes of the title's entry point (`sub rsp, 0x28; call`) with a jump to a thunk. The first thread to get there applies the same preparation as a port callback, restores the 5 bytes, and continues into the title's own code. On VODKA 0.7.6 the image appears about 2.8 s before the title's first instruction, while VODKA is still rewriting it, so the direct-boot sites are only patched from the gate.
+
+The callback always wins: when a port also calls `*_on_title_mapped`, the gate finds the title already prepared, logs it and removes itself. The gate is not set when the entry bytes differ or a thread already runs title code; the worker then waits for title code (by thread start address or current instruction pointer) and keeps the save-based path.
 
 ## Publish a release
 

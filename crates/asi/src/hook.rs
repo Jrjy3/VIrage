@@ -222,15 +222,36 @@ pub fn unwind_info() -> [u8; 24] {
 /// `stolen` prologue instructions at the tail of the thunk (`THUNK_OFF +
 /// THUNK_HEAD .. THUNK_OFF + code.len()`), so stack walkers have valid unwind
 /// records across every byte of the thunk.
+///
+/// Windows x64 SEH measures `UWOP_SAVE_NONVOL` / `UWOP_SAVE_NONVOL_FAR`
+/// offsets relative to the RSP established at the end of the prolog (or
+/// relative to the frame register when `UWOP_SET_FPREG` is present with
+/// `FrameOffset == 0`). Each save is therefore offset by any subsequent stack
+/// growth up to that reference point and emitted at `max(end, ref_end)` so
+/// mid-prolog unwinds never read through an unestablished frame base, with
+/// `UWOP_SET_FPREG` ordered ahead of promoted saves so saving `RBP` before
+/// `mov rbp, rsp` unwinds cleanly at every instruction boundary.
 pub fn stolen_unwind_info(stolen: &[u8]) -> Option<Vec<u8>> {
     const PUSH: u8 = 0; // UWOP_PUSH_NONVOL
     const ALLOC_LARGE: u8 = 1; // UWOP_ALLOC_LARGE
     const ALLOC_SMALL: u8 = 2; // UWOP_ALLOC_SMALL
     const SET_FPREG: u8 = 3; // UWOP_SET_FPREG
     const SAVE_NONVOL: u8 = 4; // UWOP_SAVE_NONVOL
+    const SAVE_NONVOL_FAR: u8 = 5; // UWOP_SAVE_NONVOL_FAR
 
-    let mut ops: Vec<Vec<[u8; 2]>> = Vec::new();
+    enum ParsedOp {
+        Push { end: u8, reg: u8 },
+        AllocSmall { end: u8, size: u32 },
+        AllocLarge { end: u8, size: u32 },
+        SetFpReg { end: u8 },
+        SaveNonvol { end: u8, reg: u8, disp: u8, growth_before: u64 },
+    }
+
+    let mut parsed: Vec<ParsedOp> = Vec::new();
     let mut frame_reg: u8 = 0;
+    let mut total_growth: u64 = 0;
+    let mut last_sp_end: u8 = 0;
+    let mut fp_state: Option<(u64, u8)> = None;
     let mut off = 0usize;
     while off < stolen.len() {
         let slice = &stolen[off..];
@@ -243,14 +264,18 @@ pub fn stolen_unwind_info(stolen: &[u8]) -> Option<Vec<u8>> {
                 if reg == 4 {
                     return None;
                 }
-                ops.push(vec![[end, PUSH | (reg << 4)]]);
+                total_growth = total_growth.checked_add(8)?;
+                last_sp_end = end;
+                parsed.push(ParsedOp::Push { end, reg });
             }
             [rex @ 0x40..=0x4F, b @ 0x50..=0x57, ..] => {
                 let reg = (b - 0x50) | ((rex & 1) << 3);
                 if reg == 4 {
                     return None;
                 }
-                ops.push(vec![[end, PUSH | (reg << 4)]]);
+                total_growth = total_growth.checked_add(8)?;
+                last_sp_end = end;
+                parsed.push(ParsedOp::Push { end, reg });
             }
             [0x48, 0x83, 0xEC, imm8, ..] => {
                 // x86-64 `0x83 /5 ib` sign-extends `imm8`; negative values add to RSP.
@@ -258,12 +283,13 @@ pub fn stolen_unwind_info(stolen: &[u8]) -> Option<Vec<u8>> {
                 if signed <= 0 {
                     return None;
                 }
-                let size = signed as usize;
+                let size = signed as u32;
                 if !size.is_multiple_of(8) {
                     return None;
                 }
-                let info = ((size / 8) - 1) as u8;
-                ops.push(vec![[end, ALLOC_SMALL | (info << 4)]]);
+                total_growth = total_growth.checked_add(u64::from(size))?;
+                last_sp_end = end;
+                parsed.push(ParsedOp::AllocSmall { end, size });
             }
             [0x48, 0x81, 0xEC, b0, b1, b2, b3, ..] => {
                 // x86-64 `0x81 /5 id` sign-extends `imm32`.
@@ -275,40 +301,128 @@ pub fn stolen_unwind_info(stolen: &[u8]) -> Option<Vec<u8>> {
                 if !size.is_multiple_of(8) {
                     return None;
                 }
+                total_growth = total_growth.checked_add(u64::from(size))?;
+                last_sp_end = end;
                 if (8..=128).contains(&size) {
-                    let info = ((size / 8) - 1) as u8;
-                    ops.push(vec![[end, ALLOC_SMALL | (info << 4)]]);
-                } else if (size / 8) <= u32::from(u16::MAX) {
-                    let scaled = (size / 8) as u16;
-                    ops.push(vec![[end, ALLOC_LARGE], scaled.to_le_bytes()]);
+                    parsed.push(ParsedOp::AllocSmall { end, size });
                 } else {
-                    let lo = (size & 0xFFFF) as u16;
-                    let hi = (size >> 16) as u16;
-                    ops.push(vec![[end, ALLOC_LARGE | (1 << 4)], lo.to_le_bytes(), hi.to_le_bytes()]);
+                    parsed.push(ParsedOp::AllocLarge { end, size });
                 }
             }
             [rex @ (0x48 | 0x4C), 0x89, m, 0x24, d8, ..] if m & 0xC7 == 0x44 => {
                 let reg = ((*rex & 0x04) << 1) | ((m >> 3) & 7);
                 let signed = i8::from_le_bytes([*d8]);
-                if reg == 4 || signed < 0 || !(signed as u8).is_multiple_of(8) {
+                // Forbid RSP (reg 4), negative/unaligned disp8, or saving RBP after SET_FPREG clobbered it.
+                if reg == 4 || signed < 0 || !(signed as u8).is_multiple_of(8) || (reg == 5 && fp_state.is_some()) {
                     return None;
                 }
-                let scaled = u16::from((signed as u8) / 8);
-                ops.push(vec![[end, SAVE_NONVOL | (reg << 4)], scaled.to_le_bytes()]);
+                parsed.push(ParsedOp::SaveNonvol {
+                    end,
+                    reg,
+                    disp: signed as u8,
+                    growth_before: total_growth,
+                });
             }
             [0x48, 0x8B, 0xEC, ..] | [0x48, 0x89, 0xE5, ..] => {
+                // Reject duplicate `SET_FPREG` in the same prolog.
+                if fp_state.is_some() {
+                    return None;
+                }
                 frame_reg = 5; // RBP
-                ops.push(vec![[end, SET_FPREG]]);
+                fp_state = Some((total_growth, end));
+                parsed.push(ParsedOp::SetFpReg { end });
             }
             _ => return None,
         }
         off += len;
     }
 
-    // UNWIND_CODE entries are stored in descending order of code offset.
+    let (ref_growth, ref_end) = fp_state.unwrap_or((total_growth, last_sp_end));
+    struct EmittedOp {
+        effective_end: u8,
+        tie_rank: u8,
+        orig_idx: usize,
+        slots: Vec<[u8; 2]>,
+    }
+    let mut emitted: Vec<EmittedOp> = Vec::with_capacity(parsed.len());
+    for (orig_idx, op) in parsed.into_iter().enumerate() {
+        match op {
+            ParsedOp::Push { end, reg } => {
+                emitted.push(EmittedOp {
+                    effective_end: end,
+                    tie_rank: 1,
+                    orig_idx,
+                    slots: vec![[end, PUSH | (reg << 4)]],
+                });
+            }
+            ParsedOp::AllocSmall { end, size } => {
+                let info = ((size / 8) - 1) as u8;
+                emitted.push(EmittedOp {
+                    effective_end: end,
+                    tie_rank: 1,
+                    orig_idx,
+                    slots: vec![[end, ALLOC_SMALL | (info << 4)]],
+                });
+            }
+            ParsedOp::AllocLarge { end, size } => {
+                let slots = if (size / 8) <= u32::from(u16::MAX) {
+                    let scaled = (size / 8) as u16;
+                    vec![[end, ALLOC_LARGE], scaled.to_le_bytes()]
+                } else {
+                    let lo = (size & 0xFFFF) as u16;
+                    let hi = (size >> 16) as u16;
+                    vec![[end, ALLOC_LARGE | (1 << 4)], lo.to_le_bytes(), hi.to_le_bytes()]
+                };
+                emitted.push(EmittedOp { effective_end: end, tie_rank: 1, orig_idx, slots });
+            }
+            ParsedOp::SetFpReg { end } => {
+                emitted.push(EmittedOp {
+                    effective_end: end,
+                    tie_rank: 0,
+                    orig_idx,
+                    slots: vec![[end, SET_FPREG]],
+                });
+            }
+            ParsedOp::SaveNonvol { end, reg, disp, growth_before } => {
+                // Fails closed if RSP moved below the frame register before this save.
+                let later_growth = ref_growth.checked_sub(growth_before)?;
+                let adjusted = u64::from(disp).checked_add(later_growth)?;
+                if !adjusted.is_multiple_of(8) {
+                    return None;
+                }
+                // Emit at `max(end, ref_end)` so mid-prolog unwinds never apply
+                // the offset before the reference frame base (prolog end or
+                // SET_FPREG) is established.
+                let effective_end = end.max(ref_end);
+                // Without SET_FPREG: SAVE_NONVOL precedes ALLOC/PUSH at equal
+                // CodeOffset (matching MSVC). With SET_FPREG: SET_FPREG (0)
+                // precedes promoted SAVE_NONVOL (2) so saving RBP before
+                // `mov rbp, rsp` sets RSP = RBP before restoring RBP.
+                let tie_rank = if frame_reg != 0 { 2 } else { 0 };
+                let slots = if let Ok(scaled) = u16::try_from(adjusted / 8) {
+                    vec![[effective_end, SAVE_NONVOL | (reg << 4)], scaled.to_le_bytes()]
+                } else if let Ok(unscaled) = u32::try_from(adjusted) {
+                    let lo = (unscaled & 0xFFFF) as u16;
+                    let hi = (unscaled >> 16) as u16;
+                    vec![[effective_end, SAVE_NONVOL_FAR | (reg << 4)], lo.to_le_bytes(), hi.to_le_bytes()]
+                } else {
+                    return None;
+                };
+                emitted.push(EmittedOp { effective_end, tie_rank, orig_idx, slots });
+            }
+        }
+    }
+
+    // UNWIND_CODE entries are stored in descending order of effective code offset.
+    emitted.sort_by(|a, b| {
+        b.effective_end
+            .cmp(&a.effective_end)
+            .then_with(|| a.tie_rank.cmp(&b.tie_rank))
+            .then_with(|| b.orig_idx.cmp(&a.orig_idx))
+    });
     let mut flat: Vec<[u8; 2]> = Vec::new();
-    for op in ops.into_iter().rev() {
-        flat.extend(op);
+    for op in emitted {
+        flat.extend(op.slots);
     }
     let count = u8::try_from(flat.len()).ok()?;
     let prolog_len = u8::try_from(stolen.len()).ok()?;
@@ -836,6 +950,130 @@ pub unsafe fn install(target: usize, expected: &[u8], callback: Callback) -> Res
     })
 }
 
+/// A one-shot entry gate (#68): `target`'s first 5 bytes become `jmp thunk`;
+/// the thunk calls `callback` with every register saved, then jumps back to
+/// `target`. The callback must restore the original bytes
+/// ([`remove_entry_gate`]) before it returns, so the jump back runs the
+/// title's own code. No instruction is relocated, so this works on entries
+/// that start with `call rel32` (which [`install`] cannot move).
+///
+/// Returns the hook and the 5 gate bytes now at `target`.
+///
+/// # Safety
+/// `target` must be code no other thread has started executing yet, and
+/// `callback` must restore `original` at `target` before returning.
+pub unsafe fn install_entry_gate(
+    target: usize,
+    original: &[u8; 5],
+    callback: Callback,
+) -> Result<(Hook, [u8; 5]), HookError> {
+    let mut current = [0u8; 5];
+    if !mem::read_into(target, &mut current) {
+        return Err(HookError::Unreadable);
+    }
+    if &current != original {
+        return Err(HookError::Mismatch);
+    }
+    let tail_unwind = stolen_unwind_info(&[]).ok_or(HookError::Undecodable)?;
+    let block = alloc_near(target, BLOCK_SIZE).ok_or(HookError::NoMemory)?;
+    let thunk = block + THUNK_OFF;
+    let Ok(rel) = i32::try_from((thunk as i64) - (target as i64 + 5)) else {
+        // SAFETY: fresh, unpublished allocation.
+        unsafe { VirtualFree(block as _, 0, MEM_RELEASE) };
+        return Err(HookError::NoMemory);
+    };
+    let code = build_thunk(callback as usize, &[], target);
+    let entries = [
+        IMAGE_RUNTIME_FUNCTION_ENTRY {
+            BeginAddress: THUNK_OFF as u32,
+            EndAddress: (THUNK_OFF + THUNK_HEAD) as u32,
+            Anonymous: IMAGE_RUNTIME_FUNCTION_ENTRY_0 { UnwindData: UNWIND_OFF as u32 },
+        },
+        IMAGE_RUNTIME_FUNCTION_ENTRY {
+            BeginAddress: (THUNK_OFF + THUNK_HEAD) as u32,
+            EndAddress: (THUNK_OFF + code.len()) as u32,
+            Anonymous: IMAGE_RUNTIME_FUNCTION_ENTRY_0 { UnwindData: STOLEN_UNWIND_OFF as u32 },
+        },
+    ];
+    // SAFETY: fresh read-write block of BLOCK_SIZE; table (0x00), unwind
+    // infos (0x20, 0x40) and thunk (0x80..) do not overlap and fit.
+    unsafe {
+        std::ptr::copy_nonoverlapping(entries.as_ptr(), block as *mut IMAGE_RUNTIME_FUNCTION_ENTRY, entries.len());
+        let u = unwind_info();
+        std::ptr::copy_nonoverlapping(u.as_ptr(), (block + UNWIND_OFF) as *mut u8, u.len());
+        std::ptr::copy_nonoverlapping(tail_unwind.as_ptr(), (block + STOLEN_UNWIND_OFF) as *mut u8, tail_unwind.len());
+        std::ptr::copy_nonoverlapping(code.as_ptr(), thunk as *mut u8, code.len());
+    }
+    if protect(block, BLOCK_SIZE, PAGE_EXECUTE_READ).is_none() {
+        // SAFETY: never published.
+        unsafe { VirtualFree(block as _, 0, MEM_RELEASE) };
+        return Err(HookError::Protect);
+    }
+    // SAFETY: flushing our own code block; registering its 2-entry table.
+    let unwind_registered = unsafe {
+        FlushInstructionCache(GetCurrentProcess(), block as _, BLOCK_SIZE);
+        RtlAddFunctionTable(block as *const IMAGE_RUNTIME_FUNCTION_ENTRY, entries.len() as u32, block as u64) != 0
+    };
+    let mut gate = [0xE9u8, 0, 0, 0, 0];
+    gate[1..5].copy_from_slice(&rel.to_le_bytes());
+    // `allow_entry_rip = false`: a thread sitting exactly on the entry would
+    // already be running the title, so the gate is refused (fail-closed).
+    if let Err(err) = patch_code_checked(target, &gate, original, false) {
+        let mut cur = [0u8; 5];
+        if mem::read_into(target, &mut cur) && &cur == original {
+            if unwind_registered {
+                // SAFETY: matches the RtlAddFunctionTable above; never reachable.
+                unsafe { RtlDeleteFunctionTable(block as *const IMAGE_RUNTIME_FUNCTION_ENTRY) };
+            }
+            // SAFETY: never reachable from any thread.
+            unsafe { VirtualFree(block as _, 0, MEM_RELEASE) };
+        }
+        return Err(err);
+    }
+    Ok((Hook { target, thunk, stolen: 5, unwind_registered }, gate))
+}
+
+/// Puts `original` back over the gate bytes at `target` (other threads
+/// suspended, none at `target`). The thunk block stays mapped: a thread may
+/// still be returning through it.
+pub fn remove_entry_gate(target: usize, original: &[u8; 5], gate: &[u8; 5]) -> Result<(), HookError> {
+    patch_code_checked(target, original, gate, false)
+}
+
+/// Whether any other thread of this process currently executes inside
+/// `[base, base + size)`. Threads are suspended one at a time, only for the
+/// context read (nothing allocates while one is suspended).
+pub fn any_thread_rip_in(base: usize, size: usize) -> bool {
+    let Some(end) = base.checked_add(size) else {
+        return false;
+    };
+    let _one = SUSPENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Ok(threads) = other_threads() else {
+        return false;
+    };
+    let mut ctx = Context16::zeroed();
+    let mut hit = false;
+    for &(_, h) in &threads {
+        if !hit {
+            ctx.0.ContextFlags = CONTEXT_CONTROL_AMD64;
+            // SAFETY: valid handle with suspend/context rights; resumed right
+            // after the read, no allocation in between.
+            unsafe {
+                if SuspendThread(h) != u32::MAX {
+                    if GetThreadContext(h, &mut ctx.0) != 0 {
+                        let rip = ctx.0.Rip as usize;
+                        hit = rip >= base && rip < end;
+                    }
+                    ResumeThread(h);
+                }
+            }
+        }
+        // SAFETY: opened by `other_threads`.
+        unsafe { CloseHandle(h) };
+    }
+    hit
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -853,6 +1091,51 @@ mod tests {
             FlushInstructionCache(GetCurrentProcess(), p as _, 0x1000);
             p
         }
+    }
+
+    static GATE_HITS: AtomicU64 = AtomicU64::new(0);
+    static GATE_AT: AtomicU64 = AtomicU64::new(0);
+    static GATE_BYTES: AtomicU64 = AtomicU64::new(0);
+
+    unsafe extern "system" fn gate_cb(_r: *mut Regs) {
+        GATE_HITS.fetch_add(1, Ordering::SeqCst);
+        let mut gate = [0u8; 5];
+        gate.copy_from_slice(&GATE_BYTES.load(Ordering::SeqCst).to_le_bytes()[..5]);
+        let orig = [0x48, 0x83, 0xEC, 0x28, 0xE8];
+        remove_entry_gate(GATE_AT.load(Ordering::SeqCst) as usize, &orig, &gate).unwrap();
+    }
+
+    /// The entry gate fires once on an entry that starts with
+    /// `sub rsp, 0x28; call rel32`, restores it and runs the original code.
+    #[test]
+    fn entry_gate_fires_once_and_restores_the_entry() {
+        // entry: sub rsp,0x28; call +6; add rsp,0x28; ret; (pad) ; f: lea eax,[rcx+rdx]; ret
+        let mut code = vec![0x48, 0x83, 0xEC, 0x28, 0xE8, 0x06, 0x00, 0x00, 0x00, 0x48, 0x83, 0xC4, 0x28, 0xC3];
+        code.extend_from_slice(&[0xCC; 1]);
+        code.extend_from_slice(&[0x8D, 0x04, 0x11, 0xC3]);
+        // The call lands on `f` at offset 9 + 6 = 15.
+        assert_eq!(code[15], 0x8D);
+        let entry = exec(&code);
+        let orig = [0x48, 0x83, 0xEC, 0x28, 0xE8];
+        // SAFETY: test code block; no other thread runs it; the callback restores.
+        let (_hook, gate) = unsafe { install_entry_gate(entry, &orig, gate_cb) }.unwrap();
+        assert_eq!(gate[0], 0xE9);
+        GATE_AT.store(entry as u64, Ordering::SeqCst);
+        let mut g8 = [0u8; 8];
+        g8[..5].copy_from_slice(&gate);
+        GATE_BYTES.store(u64::from_le_bytes(g8), Ordering::SeqCst);
+        // SAFETY: `entry` is the code above with the win64 ABI.
+        let f: extern "system" fn(u32, u32) -> u32 = unsafe { std::mem::transmute(entry) };
+        assert_eq!(f(2, 3), 5);
+        assert_eq!(f(4, 5), 9);
+        assert_eq!(GATE_HITS.load(Ordering::SeqCst), 1, "one shot");
+        let mut now = [0u8; 5];
+        assert!(mem::read_into(entry, &mut now));
+        assert_eq!(now, orig);
+        // A second gate on changed bytes is refused.
+        let wrong = [0x90; 5];
+        // SAFETY: as above; refused before any write.
+        assert!(matches!(unsafe { install_entry_gate(entry, &wrong, gate_cb) }, Err(HookError::Mismatch)));
     }
 
     /// `push rsi; push rdi; sub rsp, 0xF8` (camManager::CommitRenderedFrame),
@@ -1222,5 +1505,189 @@ mod tests {
         // Valid 8-byte aligned positive imm8 and non-RSP mov [rsp+8], rbx still succeed
         assert!(stolen_unwind_info(&[0x48, 0x83, 0xEC, 0x28]).is_some());
         assert!(stolen_unwind_info(&[0x48, 0x89, 0x5C, 0x24, 0x08]).is_some());
+    }
+
+    #[test]
+    fn stolen_unwind_info_adjusts_save_nonvol_for_subsequent_stack_growth() {
+        use windows_sys::Win32::System::Diagnostics::Debug::{RtlVirtualUnwind, UNW_FLAG_NHANDLER};
+
+        // Classic MSVC prolog:
+        //   mov [rsp+0x08], rbx   (5 bytes: 48 89 5C 24 08)
+        //   push rdi              (1 byte:  57)
+        //   sub rsp, 0x20         (4 bytes: 48 83 EC 20)
+        // Post-prolog RSP is 0x28 below entry, so [entry_rsp + 0x08] == [final_rsp + 0x30] (scaled = 6).
+        // SAVE_NONVOL is promoted to CodeOffset = 10 (prolog end) ahead of ALLOC_SMALL so mid-prolog
+        // unwinds skip it while RBX is still unmodified in the register.
+        let prolog = [0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20];
+        let u = stolen_unwind_info(&prolog).unwrap();
+        assert_eq!(u[0], 1); // version 1
+        assert_eq!(u[1], 10); // prolog size
+        assert_eq!(u[2], 4); // SAVE_NONVOL (2) + ALLOC_SMALL (1) + PUSH (1)
+        assert_eq!(u[3], 0); // no frame register
+        // slot 0..1: SAVE_NONVOL rbx (reg 3) promoted to offset 10, scaled = 0x30 / 8 = 6
+        assert_eq!(&u[4..6], &[10, 4 | (3 << 4)]);
+        assert_eq!(u16::from_le_bytes([u[6], u[7]]), 0x30 / 8);
+        // slot 2: sub rsp, 0x20 at offset 10 -> ALLOC_SMALL (2), info = (32/8 - 1) = 3
+        assert_eq!(&u[8..10], &[10, 2 | (3 << 4)]);
+        // slot 3: push rdi (reg 7) at offset 6 -> PUSH_NONVOL (0)
+        assert_eq!(&u[10..12], &[6, 7 << 4]);
+
+        // Save after `push rdi` and before `sub rsp, 0x20`: offset 0x08 + 0x20 = 0x28 (scaled = 5), promoted to 10.
+        let mid = [0x57, 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x83, 0xEC, 0x20];
+        let u_mid = stolen_unwind_info(&mid).unwrap();
+        assert_eq!(&u_mid[4..6], &[10, 4 | (3 << 4)]);
+        assert_eq!(u16::from_le_bytes([u_mid[6], u_mid[7]]), 0x28 / 8);
+
+        // With `mov rbp, rsp` (`SET_FPREG`), SAVE_NONVOL is relative to RBP (not final RSP) and
+        // promoted to SET_FPREG's offset (9) AFTER SET_FPREG:
+        //   mov [rsp+0x08], rbx; push rdi; mov rbp, rsp; sub rsp, 0x20 -> 0x08 + 8 = 0x10 (scaled = 2).
+        let fp = [0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x8B, 0xEC, 0x48, 0x83, 0xEC, 0x20];
+        let u_fp = stolen_unwind_info(&fp).unwrap();
+        assert_eq!(u_fp[3], 5); // FrameRegister = RBP
+        // slots: sub(1) + set_fpreg(1) + save_nonvol(2) + push(1) = 5
+        assert_eq!(u_fp[2], 5);
+        assert_eq!(&u_fp[4..6], &[13, 2 | (3 << 4)]); // sub rsp, 0x20 at 13
+        assert_eq!(&u_fp[6..8], &[9, 3]); // SET_FPREG at 9
+        assert_eq!(&u_fp[8..10], &[9, 4 | (3 << 4)]); // SAVE_NONVOL rbx promoted to 9
+        assert_eq!(u16::from_le_bytes([u_fp[10], u_fp[11]]), 0x10 / 8);
+        assert_eq!(&u_fp[12..14], &[6, 7 << 4]); // PUSH_NONVOL rdi at 6
+
+        // Large stack allocation (> 512 KiB) upgrades SAVE_NONVOL to SAVE_NONVOL_FAR (5) at offset 12.
+        let far = [0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x81, 0xEC, 0x00, 0x00, 0x10, 0x00];
+        let u_far = stolen_unwind_info(&far).unwrap();
+        // SAVE_NONVOL_FAR(3 slots) + ALLOC_LARGE(1MiB -> 3 slots) = 6 slots
+        assert_eq!(u_far[2], 6);
+        assert_eq!(&u_far[4..6], &[12, 5 | (3 << 4)]);
+        let off32 = u32::from_le_bytes([u_far[6], u_far[7], u_far[8], u_far[9]]);
+        assert_eq!(off32, 0x0010_0008);
+
+        // Save after `SET_FPREG` + `push` (`RSP` below `RBP`), saving RBP after `SET_FPREG`,
+        // and duplicate `SET_FPREG` all fail closed.
+        assert!(stolen_unwind_info(&[0x48, 0x8B, 0xEC, 0x57, 0x48, 0x89, 0x5C, 0x24, 0x00]).is_none());
+        assert!(stolen_unwind_info(&[0x48, 0x8B, 0xEC, 0x48, 0x89, 0x6C, 0x24, 0x08]).is_none());
+        assert!(stolen_unwind_info(&[0x48, 0x8B, 0xEC, 0x48, 0x89, 0xE5]).is_none());
+
+        // End-to-end verification against Windows `ntdll!RtlVirtualUnwind` at every
+        // instruction boundary (mid-prolog and post-prolog) for both RSP-based and
+        // RBP-frame-pointer prologs (including saving RBP itself before `mov rbp, rsp`).
+        #[repr(align(16))]
+        struct AlignedBlock([u8; 256]);
+        let run_unwind = |unwind_bytes: &[u8], code_len: u32, rip_off: u64, mut ctx: CONTEXT| -> CONTEXT {
+            let mut blk = AlignedBlock([0u8; 256]);
+            let base = blk.0.as_ptr() as u64;
+            let unwind_rva = 0x80u32;
+            blk.0[unwind_rva as usize..unwind_rva as usize + unwind_bytes.len()]
+                .copy_from_slice(unwind_bytes);
+            let rf = IMAGE_RUNTIME_FUNCTION_ENTRY {
+                BeginAddress: 0x10,
+                EndAddress: 0x10 + code_len + 16,
+                Anonymous: IMAGE_RUNTIME_FUNCTION_ENTRY_0 { UnwindInfoAddress: unwind_rva },
+            };
+            ctx.Rip = base + 0x10 + rip_off;
+            let mut handler_data = std::ptr::null_mut();
+            let mut establisher = 0u64;
+            // SAFETY: synthetic aligned CONTEXT, stack buffer, and UNWIND_INFO in memory.
+            unsafe {
+                RtlVirtualUnwind(
+                    UNW_FLAG_NHANDLER,
+                    base,
+                    ctx.Rip,
+                    &rf,
+                    &mut ctx,
+                    &mut handler_data,
+                    &mut establisher,
+                    std::ptr::null_mut(),
+                );
+            }
+            ctx
+        };
+
+        const CALLER_RIP: u64 = 0x0000_7FF7_1234_5678;
+        const CALLER_RBX: u64 = 0xBBBB_BBBB_1111_2222;
+        const CALLER_RBP: u64 = 0x5555_5555_3333_4444;
+        const CALLER_RDI: u64 = 0xDDDD_DDDD_5555_6666;
+        const CLOBBERED: u64 = 0xDEAD_BEEF_CAFE_BABE;
+
+        // 1) Classic MSVC prolog without SET_FPREG: unwind at rip = 0, 5, 6, 10 (and body +12).
+        let mut stack = [0x9999_9999_9999_9999u64; 32];
+        let entry_idx = 20usize;
+        stack[entry_idx] = CALLER_RIP;
+        let entry_rsp = std::ptr::addr_of!(stack[entry_idx]) as u64;
+        // Simulate step-by-step execution:
+        // rip=0: entry state
+        // rip=5: [entry_rsp+8] = CALLER_RBX
+        // rip=6: [entry_rsp-8] = CALLER_RDI, rsp = entry_rsp - 8
+        // rip=10/12: rsp = entry_rsp - 0x28, live RBX & RDI clobbered in body
+        for &(rip_off, rsp_delta, saved_rbx, pushed_rdi, clobber_body) in &[
+            (0u64, 0u64, false, false, false),
+            (5, 0, true, false, false),
+            (6, 8, true, true, false),
+            (10, 0x28, true, true, true),
+            (12, 0x28, true, true, true),
+        ] {
+            stack.fill(0x9999_9999_9999_9999);
+            stack[entry_idx] = CALLER_RIP;
+            if saved_rbx {
+                stack[entry_idx + 1] = CALLER_RBX;
+            }
+            if pushed_rdi {
+                stack[entry_idx - 1] = CALLER_RDI;
+            }
+            // SAFETY: zeroed CONTEXT with registers set explicitly.
+            let mut ctx: CONTEXT = unsafe { std::mem::zeroed() };
+            ctx.Rsp = entry_rsp - rsp_delta;
+            ctx.Rbx = if clobber_body { CLOBBERED } else { CALLER_RBX };
+            ctx.Rdi = if clobber_body { CLOBBERED } else { CALLER_RDI };
+            let unwound = run_unwind(&u, prolog.len() as u32, rip_off, ctx);
+            assert_eq!(unwound.Rip, CALLER_RIP, "classic rip_off={rip_off}");
+            assert_eq!(unwound.Rsp, entry_rsp + 8, "classic rip_off={rip_off}");
+            assert_eq!(unwound.Rbx, CALLER_RBX, "classic rip_off={rip_off}");
+            assert_eq!(unwound.Rdi, CALLER_RDI, "classic rip_off={rip_off}");
+        }
+
+        // 2) SET_FPREG prolog saving BOTH RBP and RBX before `mov rbp, rsp`:
+        //   0..5:   mov [rsp+0x08], rbp  (48 89 6C 24 08)
+        //   5..10:  mov [rsp+0x10], rbx  (48 89 5C 24 10)
+        //   10..11: push rdi             (57)
+        //   11..14: mov rbp, rsp         (48 8B EC)
+        //   14..18: sub rsp, 0x20        (48 83 EC 20)
+        let fp_rbp = [
+            0x48, 0x89, 0x6C, 0x24, 0x08, 0x48, 0x89, 0x5C, 0x24, 0x10, 0x57, 0x48, 0x8B, 0xEC, 0x48, 0x83,
+            0xEC, 0x20,
+        ];
+        let u_fp_rbp = stolen_unwind_info(&fp_rbp).unwrap();
+        for &(rip_off, rsp_delta, has_fp, saved_rbp, saved_rbx, pushed_rdi, clobber_body) in &[
+            (0u64, 0u64, false, false, false, false, false),
+            (5, 0, false, true, false, false, false),
+            (10, 0, false, true, true, false, false),
+            (11, 8, false, true, true, true, false),
+            (14, 8, true, true, true, true, false),
+            (18, 0x28, true, true, true, true, true),
+            (20, 0x28, true, true, true, true, true),
+        ] {
+            stack.fill(0x9999_9999_9999_9999);
+            stack[entry_idx] = CALLER_RIP;
+            if saved_rbp {
+                stack[entry_idx + 1] = CALLER_RBP;
+            }
+            if saved_rbx {
+                stack[entry_idx + 2] = CALLER_RBX;
+            }
+            if pushed_rdi {
+                stack[entry_idx - 1] = CALLER_RDI;
+            }
+            // SAFETY: zeroed CONTEXT with registers set explicitly.
+            let mut ctx: CONTEXT = unsafe { std::mem::zeroed() };
+            ctx.Rsp = entry_rsp - rsp_delta;
+            ctx.Rbp = if has_fp { entry_rsp - 8 } else { CALLER_RBP };
+            ctx.Rbx = if clobber_body { CLOBBERED } else { CALLER_RBX };
+            ctx.Rdi = if clobber_body { CLOBBERED } else { CALLER_RDI };
+            let unwound = run_unwind(&u_fp_rbp, fp_rbp.len() as u32, rip_off, ctx);
+            assert_eq!(unwound.Rip, CALLER_RIP, "fp_rbp rip_off={rip_off}");
+            assert_eq!(unwound.Rsp, entry_rsp + 8, "fp_rbp rip_off={rip_off}");
+            assert_eq!(unwound.Rbp, CALLER_RBP, "fp_rbp rip_off={rip_off}");
+            assert_eq!(unwound.Rbx, CALLER_RBX, "fp_rbp rip_off={rip_off}");
+            assert_eq!(unwound.Rdi, CALLER_RDI, "fp_rbp rip_off={rip_off}");
+        }
     }
 }

@@ -923,7 +923,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
       el('th', { text: '> 250 ms' }), el('th', { text: 'VRAM peak MB' }), el('th', { class: 'l', text: 'Cold cache' }),
       el('th', { class: 'l', text: 'Story intro' }),
       el('th', { class: 'l', text: 'Frame gen' }), el('th', { class: 'l', text: 'Background' }), el('th', { class: 'l', text: 'Settings' }),
-      el('th', { class: 'l', text: 'Verified' }))));
+      el('th', { class: 'l', text: 'Upscalers' }), el('th', { class: 'l', text: 'Verified' }))));
     const body = el('tbody');
     RUNS.forEach(function (r) {
       const status = r.prewarm ? 'prewarm (not measured)' : (r.valid ? 'valid' : 'invalid: ' + (r.invalid_reason || '?'));
@@ -933,6 +933,8 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
         : (r.story_intro === 'unknown' ? el('td', { class: 'l muted', text: 'unknown' })
         : (r.story_intro === 'not_running' ? el('td', { class: 'l muted', text: 'no' })
         : el('td', { class: 'l muted', text: 'n/a' })));
+      const up = r.upscalers === null ? el('td', { class: 'l muted', text: 'n/a' })
+        : el('td', { class: r.upscalers === 'none' ? 'l muted' : 'l', text: r.upscalers });
       const pick = function () { if (r.dt.length) { STATE.sel[r.group] = r; STATE.xDom = null; buildControls(); renderCharts(); } };
       body.append(el('tr', { class: r.dt.length ? 'click' : null, tabindex: r.dt.length ? 0 : null, onclick: pick, onkeydown: function (e) { if (e.key === 'Enter') pick(); } },
         el('td', { text: sideName(r.group) }), el('td', { class: 'l', text: r.file }), el('td', { class: 'l', text: status }),
@@ -943,6 +945,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
         el('td', { class: r.fg === 'FG:Off' ? 'l muted' : 'l bad', text: r.fg }),
         el('td', { class: r.clean === 'CLEAN' ? 'l muted' : (r.clean === null ? 'l muted' : 'l bad'), text: (r.clean === 'CLEAN' || r.clean === null ? '' : '⚠ ') + r.clean_text }),
         el('td', { class: 'l ' + r.seal_class, title: r.settings_label, text: (r.seal_class === 'good' ? '✔ ' : '') + r.seal }),
+        up,
         verified));
     });
     t.append(body);
@@ -991,7 +994,8 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
       el('th', { class: 'l', text: 'Side' }), el('th', { class: 'l', text: 'File' }),
       el('th', { class: 'l', text: 'Collector' }), el('th', { class: 'l', text: 'Metric' }),
       el('th', { text: 'Samples' }), el('th', { text: 'Min' }), el('th', { text: 'Mean' }),
-      el('th', { text: 'P50' }), el('th', { text: 'P95' }), el('th', { text: 'Max' }))));
+      el('th', { text: 'P50' }), el('th', { text: 'P95' }), el('th', { text: 'Max' }),
+      el('th', { text: 'Last' }), el('th', { text: 'Delta' }))));
     const body = el('tbody');
     rows.forEach(function (it) {
       const c = it.c;
@@ -1000,7 +1004,9 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
         el('td', { class: 'l', text: c.collector }), el('td', { class: 'l', text: c.metric }),
         el('td', { text: fmt(c.samples, 0) }), el('td', { text: fmt(c.min, 3) }),
         el('td', { text: fmt(c.mean, 3) }), el('td', { text: fmt(c.p50, 3) }),
-        el('td', { text: fmt(c.p95, 3) }), el('td', { text: fmt(c.max, 3) })));
+        el('td', { text: fmt(c.p95, 3) }), el('td', { text: fmt(c.max, 3) }),
+        el('td', { text: fmt(c.last, 3) }),
+        el('td', { text: c.delta === null || c.delta === undefined ? 'n/a' : fmt(c.delta, 3) })));
     });
     t.append(body);
     document.getElementById('collectors').replaceChildren(t);

@@ -25,6 +25,7 @@ pub mod mem;
 pub mod title;
 
 pub mod engine;
+pub mod entry_gate;
 pub mod envlock;
 pub mod game;
 pub mod hook;
@@ -37,19 +38,23 @@ mod privacy;
 pub mod runtime;
 pub mod script;
 pub mod settings;
+pub mod snapshot;
 pub mod startup;
 pub mod sysinfo;
 pub mod telemetry;
+pub mod upscaler;
 pub mod worker;
 
 static STARTED: AtomicBool = AtomicBool::new(false);
 /// The module is pinned (it stays mapped until the process exits).
 static PINNED: AtomicBool = AtomicBool::new(false);
+/// Ensures a module-pin failure is logged at most once outside `DllMain`.
+static PIN_FAILURE_LOGGED: AtomicBool = AtomicBool::new(false);
 /// Image base reported by `victory_on_title_mapped` / `kelvaroq_on_title_mapped`
 /// (`0` = none received).
 static PORT_BASE_HINT: AtomicUsize = AtomicUsize::new(0);
 /// Even a rejected callback ends the wait for the port's first attempt.
-static CALLBACK_FINISHED: AtomicBool = AtomicBool::new(false);
+pub(crate) static CALLBACK_FINISHED: AtomicBool = AtomicBool::new(false);
 
 /// Whether `DllMain` (or another entry point) pinned the module: hooks are
 /// only installed if so.
@@ -168,6 +173,27 @@ fn start_worker() -> bool {
     start_worker_if_pinned(&PINNED, &STARTED, spawn_worker_thread)
 }
 
+/// Emits a one-time diagnostic when `pin_module()` failed so an inactive DLL
+/// does not fail silently (#39). Never called from `DllMain`.
+fn note_pin_failure(pinned: &AtomicBool, logged: &AtomicBool, emit: impl FnOnce(&str)) -> bool {
+    if pinned.load(Ordering::SeqCst) || logged.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    emit("module not pinned; BenchFlight disabled (no worker thread or hooks will start)");
+    true
+}
+
+/// Opens the log file (best effort) and writes the one-time unpinned diagnostic
+/// from a non-`DllMain` entry point (`InitializeASI` or `*_on_title_mapped`).
+fn log_pin_failure_if_unpinned() {
+    note_pin_failure(&PINNED, &PIN_FAILURE_LOGGED, |msg| {
+        let paths = worker::Paths::detect();
+        let _ = log::open(&paths.log);
+        crate::error!("{msg}");
+        log::flush();
+    });
+}
+
 /// Keeps the module loaded until the process exits: hooks point into it.
 /// `false` if the loader refused (then no hook is ever installed).
 fn pin_module() -> bool {
@@ -210,7 +236,9 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _reserved:
 pub extern "C" fn InitializeASI() {
     // A loader that calls only this entry point pins the module here.
     record_pin(&PINNED, pin_module());
-    start_worker();
+    if !start_worker() {
+        log_pin_failure_if_unpinned();
+    }
 }
 
 /// Validates a port-supplied [`TitleInfo`] and returns its non-zero image
@@ -289,7 +317,9 @@ unsafe fn on_title_mapped(title: *const TitleInfo) -> i32 {
                 mark_runner_loaded,
                 || {
                     record_pin(&PINNED, pin_module());
-                    start_worker();
+                    if !start_worker() {
+                        log_pin_failure_if_unpinned();
+                    }
                 },
                 |base| PORT_BASE_HINT.store(base, Ordering::Release),
                 |base| {
@@ -390,6 +420,18 @@ mod tests {
             true
         }));
         assert_eq!(count.get(), 1);
+
+        // Pin-failure diagnostic fires once when unpinned and never when pinned.
+        let unpinned = AtomicBool::new(false);
+        let logged = AtomicBool::new(false);
+        let mut msgs = Vec::new();
+        assert!(note_pin_failure(&unpinned, &logged, |m| msgs.push(m.to_owned())));
+        assert!(!note_pin_failure(&unpinned, &logged, |m| msgs.push(m.to_owned())));
+        assert_eq!(msgs.len(), 1);
+        assert!(msgs[0].contains("module not pinned"), "{}", msgs[0]);
+        let already_pinned = AtomicBool::new(true);
+        let logged2 = AtomicBool::new(false);
+        assert!(!note_pin_failure(&already_pinned, &logged2, |_| panic!("must not log when pinned")));
     }
 
     #[test]

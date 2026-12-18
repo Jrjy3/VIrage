@@ -16,18 +16,18 @@ keeps its meaning once published; new causes get new numbers.
 | 2 | `usage` | Invalid command line, track or local files. No run directory, so no `run.json` |
 | 3 | | `status` is `contaminated`: every pass finished, under too much background load |
 | 4 | `cancelled` | Interrupted by the operator |
-| 10 | `scenario_error` | `virage.dll` stopped the flight; `failure.event` is the [scenario error](#scenario-errors) |
-| 11 | `startup_timeout` | No flight started in time |
-| 12 | `scenario_timeout` | A flight had started, then an expected event did not arrive in time |
+| 10 | `scenario_error` | v0.7 only: `virage.dll` stopped the flight; `failure.event` is the [scenario error](#scenario-errors) |
+| 11 | `startup_timeout` | The first pass did not end in time (`--startup-timeout`, plus the pass and 90 s) |
+| 12 | `scenario_timeout` | A later pass did not end in time (the pass and 90 s after the previous one) |
 | 13 | `game_exited` | The game process ended; `failure.game_exit_code` is its exit code |
-| 14 | `frames_stalled` | No frame presented for 12 s during a capture |
+| 14 | `frames_stalled` | v0.7 only: no frame presented for 12 s during a capture |
 | 15 | `save_failed` | The port could not write a game save |
 | 16 | `host_busy` | Background load stayed above the limits before the launch |
-| 17 | `scenario_mismatch` | The events do not match the track: order, timing or start position |
-| 18 | `frame_data` | Frame intervals are missing or unreadable |
+| 17 | `scenario_mismatch` | A run document is not the pass it stands for: its pass note names another pass, another track hash, or no track (v0.7: the events did not match the track) |
+| 18 | `frame_data` | The game ended normally without a run document for every pass, or one is unreadable |
 | 19 | `tooling` | Load counters, Windows Performance Recorder or process cleanup failed |
 | 20 | `hook_not_loaded` | `virage.dll` is not in the game: no `virage-loaded.txt` in the run folder 90 s after launch, or the runner could not load it into the port. Check that the port runs the game, then try `--load-dlls-env` or `--mods-dir` (see [Other ports](usage.md#other-ports)) |
-| 21 | `run_invalid` | The VIrage DLL rejected a measured run (verifier, cancelled series, a result it could not write). `failure.game_exit_code` is 21 |
+| 21 | `run_invalid` | The VIrage DLL rejected a measured run (verifier, cancelled series, a result it could not write). `failure.game_exit_code` is 21, or `failure.pass` names the pass whose run document is not valid |
 | 22 | `setup_failed` | The VIrage DLL could not start: route missing, game build not verified, hooks refused. `failure.game_exit_code` is 22 |
 
 `failure.pass` is the 1-based pass that was running, when there was one.
@@ -53,7 +53,11 @@ passes, 1 when a check fails (a run the verifier rejects, an INI with
 warnings), 2 on a usage error and 3 when it cannot do its work (files,
 counters).
 
-## Hosting virage.dll without `record.py`
+## Hosting the v0.7 virage.dll without `record.py`
+
+Since v1.0 a host starts the game with the VIrage DLL in harness mode and reads
+the game's exit code (above) and the run documents. This section is for the
+DLL of v0.7, which `record.py --scout` still uses.
 
 `virage.dll` runs inside the game and cannot set a process exit code: after an
 error the game keeps running. The host reads `scenario.jsonl`, one JSON object
@@ -97,5 +101,5 @@ The `name` of an `error` event. Treat an unknown name as a failed scenario.
 | --- | --- |
 | `flight_position_mismatch` | The hidden character is not at the start of the pass |
 | `camera_telemetry_unavailable` | The flight telemetry file cannot be written |
-| `camera_not_on_route` | The rendered view stayed farther from where it was placed than the route covers in 0.25 s (at least 6 m; 12.5 m at 180 km/h) for a whole second, checked every second of the flight and at each quarter (a freeze alone does not count) |
+| `camera_not_on_route` | The rendered view stayed farther from where it was placed than the route covers in 0.25 s (at least 6 m; 15.3 m at 220 km/h) for a whole second, checked every second of the flight and at each quarter (a freeze alone does not count) |
 | `flight_clock_readback_mismatch` | The game clock is not the requested hour |

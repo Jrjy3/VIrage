@@ -95,6 +95,9 @@ pub struct Config {
     pub preset: Preset,
     /// The live status overlay (see [`OverlayMode`]).
     pub overlay: OverlayMode,
+    /// Post-run non-invasive verification snapshots at fixed route poses
+    /// (captured after the measured window closes; never hooks DXGI/D3D12).
+    pub proof_screenshots: bool,
     /// Environment only (`BENCHFLIGHT_SERIES_DIR`): write runs straight into
     /// this folder and leave the series summary to the runner (used by the
     /// runner's "fresh process per run" mode).
@@ -132,6 +135,7 @@ impl Default for Config {
             between_runs_pause_s: 5.0,
             preset: Preset::Custom,
             overlay: OverlayMode::On,
+            proof_screenshots: false,
             series_dir: None,
             first_run_index: 1,
             series_runs: None,
@@ -358,6 +362,7 @@ impl Config {
             }
             "preset" => Preset::parse(value).map(|p| self.preset = p),
             "overlay" => OverlayMode::parse(value).map(|m| self.overlay = m),
+            "proof_screenshots" => parse_bool(value).map(|v| self.proof_screenshots = v),
             _ => None,
         }
         .is_some()
@@ -407,6 +412,10 @@ impl Config {
             ("BENCHFLIGHT_LABEL", "label"),
             ("BENCHFLIGHT_PRESET", "preset"),
             ("BENCHFLIGHT_OVERLAY", "overlay"),
+            ("BENCHFLIGHT_SNAPSHOTS", "proof_screenshots"),
+            ("BENCHFLIGHT_STRICT_SYS_PAUSE", "strict_sys_pause"),
+            ("BENCHFLIGHT_MAX_STREAMING_PAUSE_MS", "max_streaming_pause_ms"),
+            ("BENCHFLIGHT_BETWEEN_RUNS_PAUSE_S", "between_runs_pause_s"),
         ] {
             if let Some(v) = get(var).filter(|v| !v.trim().is_empty())
                 && !self.apply(key, v.trim())
@@ -485,6 +494,7 @@ impl Config {
             ("between_runs_pause_s", fmt_num(self.between_runs_pause_s)),
             ("preset", self.preset.key().to_owned()),
             ("overlay", self.overlay.key().to_owned()),
+            ("proof_screenshots", b(self.proof_screenshots).to_owned()),
             ("route", self.route.display().to_string()),
             ("output_dir", self.output_dir.display().to_string()),
             ("label", self.label.clone()),
@@ -514,7 +524,7 @@ pub const MAX_RUNS: u32 = 100;
 
 /// Every key [`Config::apply`] knows (`runs` is the older name of
 /// `measured_runs`).
-pub const KEYS: [&str; 20] = [
+pub const KEYS: [&str; 21] = [
     "hotkey",
     "auto_start",
     "auto_start_delay_s",
@@ -535,6 +545,7 @@ pub const KEYS: [&str; 20] = [
     "between_runs_pause_s",
     "preset",
     "overlay",
+    "proof_screenshots",
 ];
 /// Upper bound for `warmup_runs`.
 pub const MAX_WARMUP_RUNS: u32 = 1;

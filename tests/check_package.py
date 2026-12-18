@@ -65,7 +65,7 @@ def check_runner(work, virage, tools):
         [*command, "--track", "virage-reference"], cwd=work, env=environment, capture_output=True
     )
     assert result.returncode == 2
-    assert b"pass 6/6 fast-drive" in result.stdout, result.stderr
+    assert b"pass 7/7 fast-drive" in result.stdout, result.stderr
     # In a process of its own: Windows cannot delete DLLs this one has loaded.
     subprocess.run([sys.executable, __file__, "--tools", tools], check=True)
 
@@ -87,6 +87,7 @@ def check_headless(dist):
         result = subprocess.run([folder / "BenchFlightRunner.exe", "check-ini", ini])
         assert result.returncode == 0, "the headless INI has warnings"
         assert list((folder / "mods/routes").glob("*.flight")), "no route in the headless zip"
+        assert (folder / "THIRD_PARTY_LICENSES.txt").is_file(), "missing THIRD_PARTY_LICENSES.txt"
     print(f"{archive.name}: OK")
 
 
@@ -124,7 +125,10 @@ def main(dist):
         )
         for tool in ("virage.dll", "BenchFlightRunner.exe"):
             assert digest(package / "tools" / tool) == digest(app / "tools" / tool), tool
-        assert (package / "licenses/windows-sys.txt").is_file()
+        for lic in ("windows-sys.txt", "THIRD_PARTY_LICENSES.txt"):
+            assert (app / "licenses" / lic).is_file(), f"zip missing licenses/{lic}"
+            assert (package / "licenses" / lic).is_file(), f"wheel missing licenses/{lic}"
+            assert digest(package / "licenses" / lic) == digest(app / "licenses" / lic), lic
     print(f"{archive.name}, {wheel.name}: OK")
 
 

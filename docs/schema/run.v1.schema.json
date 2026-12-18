@@ -518,6 +518,10 @@
             "off"
           ],
           "description": "the configured overlay mode (BenchFlight.ini overlay); absent in documents written before it existed"
+        },
+        "proof_screenshots": {
+          "type": "boolean",
+          "description": "whether post-run non-invasive verification snapshots are enabled (BenchFlight.ini proof_screenshots); absent in older documents"
         }
       }
     },
@@ -1493,6 +1497,160 @@
         }
       }
     },
+    "collectors": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "description": "External collector metrics (metrics/<collector>.jsonl, docs/collectors.md) summarized over the run's sample window [capture_start_qpc_ns, capture_end_qpc_ns). first and last are the first and last samples of the window in time order; delta = last minus the metric's last sample at or before the window's start (null without such a sample, or when the value went down: a reset) is the total over the run of a counter that only grows (for example render.dropped_draws), max the peak of a level (for example render.pending_pipelines). null when no collector wrote a sample in the window.",
+      "items": {
+        "type": "object",
+        "required": [
+          "collector",
+          "metric",
+          "samples",
+          "min",
+          "mean",
+          "p50",
+          "p95",
+          "max",
+          "first",
+          "last",
+          "delta"
+        ],
+        "properties": {
+          "collector": {
+            "type": "string",
+            "minLength": 1
+          },
+          "metric": {
+            "type": "string",
+            "minLength": 1
+          },
+          "samples": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "min": {
+            "type": "number"
+          },
+          "mean": {
+            "type": "number"
+          },
+          "p50": {
+            "type": "number"
+          },
+          "p95": {
+            "type": "number"
+          },
+          "max": {
+            "type": "number"
+          },
+          "first": {
+            "type": "number"
+          },
+          "last": {
+            "type": "number"
+          },
+          "delta": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "upscalers": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Upscaler runtimes loaded in the title's own process (fixed DLL whitelist via GetModuleHandleW, no module enumeration); null or absent when not probed.",
+      "required": [
+        "method",
+        "detected",
+        "modules"
+      ],
+      "properties": {
+        "method": {
+          "type": "string"
+        },
+        "detected": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "modules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "snapshots": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Non-invasive post-run verification PNG snapshots captured after the measured window closes (without DXGI/D3D12 hooks); null or absent when not recorded.",
+      "required": [
+        "enabled",
+        "status",
+        "items"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "pose_index",
+              "t_s",
+              "file",
+              "sha256",
+              "width",
+              "height"
+            ],
+            "properties": {
+              "pose_index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "t_s": {
+                "type": "number",
+                "minimum": 0
+              },
+              "file": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        }
+      }
+    },
     "definitions": {
       "type": "object",
       "additionalProperties": {
@@ -1541,6 +1699,68 @@
           "description": " Canonical form: the document without notes and with integrity.report_sha256 = \"\", object keys sorted by their UTF-8 bytes at every level, no whitespace, strings as JSON strings (serde_json escaping), counts as JSON integers (3) and every other number as the shortest decimal that reads back to the same 64-bit float (serde_json / ryu): 60.0, 16.6667, 0.0001, 1e-7, 1e+16; hashed as \"benchflight.run.v1\\n\" followed by that text (report::tests::canonical_numbers_are_written_as_documented)."
         }
       }
+    },
+    "port_settings": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "The port's own settings for the run (docs/port-settings.md). port: the port running the game, from its executable or its manifest. source: manifest (the port published port.json), environment (the values of that port's own variables: VICTORY_*, KELVAROQ_*, VODKA_* and LARP_*, LARP_*, XEL_*; none set = its defaults, settings {}) or unknown. Settings whose value looks like a path, an address, a user or an environment reference, and variables that name files, folders, DLLs, the user, the machine or secrets, are left out. settings are compared; info (manifest only: build ids, live budgets) is recorded, never compared. fingerprint: port_cfg# + 12 hex digits of SHA-256 over virage.port_settings.v1, the port name and the sorted key=value settings; null when unknown. Two series of the same port whose fingerprints differ compare as PORT SETTINGS MISMATCH; two ports are compared and named. null when not recorded.",
+      "required": [
+        "source",
+        "port",
+        "version",
+        "commit",
+        "settings",
+        "fingerprint"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "manifest",
+            "environment",
+            "unknown"
+          ]
+        },
+        "port": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settings": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "info": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^port_cfg#[0-9a-f]{12}$"
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

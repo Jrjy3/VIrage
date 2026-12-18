@@ -108,6 +108,8 @@ pub struct RunInputs<'a> {
     /// Official `BenchFlight.asi` hashes (e.g. from the GitHub release).
     pub official_mod_sha256: &'a [String],
     pub restore_tolerance_m: Option<f64>,
+    /// Optional folder holding post-run verification snapshots named in `snapshots.items`.
+    pub snapshot_dir: Option<&'a std::path::Path>,
 }
 
 /// The `# key: value` lines before the column header of a `run_NN.csv`.
@@ -506,6 +508,8 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
     );
     check_qpc_window(&mut v, &doc, &frames);
     check_passes(&mut v, &doc);
+    check_upscalers(&mut v, &doc);
+    check_snapshots(&mut v, &doc, inp.snapshot_dir);
 
     // Statistics recomputed from the CSV.
     let dts: Vec<f64> = frames.iter().map(|f| f.dt_ms).collect();
@@ -644,7 +648,9 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
     // Route coverage: positions on the spline (or fixed static spot), moving
     // forward, reaching the end.
     if let Some(r) = &route {
-        if r.static_camera {
+        if !r.camera_path.is_empty() {
+            check_recorded_path(&mut v, r, &frames, valid, doc["route_time_s"].as_f64().unwrap_or(0.0));
+        } else if r.static_camera {
             match r.waypoints.first().copied() {
                 Some(anchor) => {
                     let worst = frames
@@ -1015,6 +1021,79 @@ fn check_passes(v: &mut Verification, doc: &Value) {
     );
 }
 
+fn check_upscalers(v: &mut Verification, doc: &Value) {
+    let Some(up) = doc.get("upscalers").filter(|x| !x.is_null()) else {
+        return;
+    };
+    match report::UpscalerRecord::from_json(up) {
+        Some(rec) => v.info("upscalers", format!("{} ({})", rec.short(), rec.method)),
+        None => v.add("upscalers", false, "upscalers member malformed"),
+    }
+}
+
+fn check_snapshots(v: &mut Verification, doc: &Value, dir: Option<&std::path::Path>) {
+    let Some(sn) = doc.get("snapshots").filter(|x| !x.is_null()) else {
+        return;
+    };
+    let Some(rec) = report::SnapshotsRecord::from_json(sn) else {
+        v.add("snapshots", false, "snapshots member malformed");
+        return;
+    };
+    if rec.items.is_empty() {
+        v.info("snapshots", format!("{} (0 images)", rec.status));
+        return;
+    }
+    let Some(dir) = dir else {
+        v.info(
+            "snapshots",
+            format!("{} image(s) listed (folder not provided: SHA-256 check skipped)", rec.items.len()),
+        );
+        return;
+    };
+    // Cap snapshot file reads at 16 MiB and refuse symlinks / non-regular files
+    // (matching `collectors.rs`) so verification cannot be used as a hash oracle
+    // or OOM vector.
+    const MAX_SNAPSHOT_BYTES: u64 = 16 * 1024 * 1024;
+    let mut bad = Vec::new();
+    for item in &rec.items {
+        if !crate::report::valid_snapshot_filename(&item.file) {
+            bad.push(format!("unsafe snapshot filename '{}'", item.file));
+            continue;
+        }
+        let path = dir.join(&item.file);
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            bad.push(format!("{} missing", item.file));
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            bad.push(format!("{} is not a regular file", item.file));
+            continue;
+        }
+        if meta.len() > MAX_SNAPSHOT_BYTES {
+            bad.push(format!("{} exceeds 16 MiB snapshot limit", item.file));
+            continue;
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let got = sha256_hex(&bytes);
+                if !got.eq_ignore_ascii_case(&item.sha256) {
+                    bad.push(format!("{} hash mismatch ({got})", item.file));
+                }
+            }
+            Err(_) => bad.push(format!("{} unreadable", item.file)),
+        }
+    }
+    v.add(
+        "snapshots",
+        bad.is_empty(),
+        if bad.is_empty() {
+            format!("all {} verification snapshot(s) match SHA-256", rec.items.len())
+        } else {
+            bad.join("; ")
+        },
+    );
+}
+
 /// `frame_generation`: the title frames are the CSV rows, and ratio,
 /// multiplier and verdict follow from the stored counts.
 fn check_frame_generation(v: &mut Verification, doc: &Value, rows: u64) {
@@ -1341,6 +1420,108 @@ pub fn verify_membership(runs: &[(String, Value)], summary_present: bool) -> Ver
         );
     }
     v
+}
+
+/// Route coverage of a recorded camera path (#70): each measured frame is
+/// compared with the path at the route time the engine had reached for it
+/// (the CSV's frame times summed outside streaming waits, as in
+/// `analysis::route_time_s`), so loops, revisits and long hitches cannot
+/// mislead the check, and a run cannot linger and then rush. A valid run
+/// reaches the end of the pass.
+fn check_recorded_path(v: &mut Verification, r: &FlightRoute, frames: &[FrameSample], valid: bool, route_time: f64) {
+    use crate::analysis::STREAMING_BIT;
+    use crate::scenario::{PoseSource, RecordedCameraPath};
+    let path = match RecordedCameraPath::from_samples(&r.camera_path) {
+        Ok(p) => p,
+        Err(e) => {
+            v.add("route_path", false, format!("cam: {e}"));
+            return;
+        }
+    };
+    let mut t = 0.0f64;
+    let mut worst = 0.0f32;
+    for f in frames {
+        if f.sys_pause & STREAMING_BIT == 0 {
+            t += f.dt_ms / 1000.0;
+        }
+        let expected = path.sample(t.min(path.duration_s())).pos;
+        worst = worst.max(f.pos.dist(expected));
+    }
+    v.add(
+        "route_path",
+        worst <= ROUTE_TOLERANCE_M,
+        format!("recorded path: max off-path {worst:.3} m"),
+    );
+    if valid {
+        // The same 1 ms tolerance as the route parser on the last `cam` time.
+        v.add(
+            "route_complete",
+            route_time + 1e-3 >= r.duration_s,
+            format!("recorded path: route time {route_time:.3} s of {:.1} s", r.duration_s),
+        );
+    }
+}
+
+#[cfg(test)]
+mod recorded_path_tests {
+    use super::*;
+    use crate::math::Vec3;
+    use crate::scenario::{PoseSource, RecordedCameraPath};
+
+    /// Out 2 m, back to the start, then out 4 m: a path that revisits itself.
+    fn route() -> FlightRoute {
+        FlightRoute::parse(
+            "name revisit\nduration_s 4\ncam 0 0 0 1 0 0\ncam 1 2 0 1 0 0\ncam 2 0 0 1 0 0\ncam 4 4 0 1 0 0\n",
+        )
+        .unwrap()
+    }
+
+    fn frames(r: &FlightRoute, dts: &[f64]) -> Vec<FrameSample> {
+        let path = RecordedCameraPath::from_samples(&r.camera_path).unwrap();
+        let mut t = 0.0;
+        dts.iter()
+            .map(|&dt| {
+                t += dt / 1000.0;
+                FrameSample { elapsed_ms: t * 1000.0, dt_ms: dt, pos: path.sample(t.min(4.0)).pos, sys_pause: 0, live: true }
+            })
+            .collect()
+    }
+
+    fn check(r: &FlightRoute, f: &[FrameSample]) -> Verification {
+        let mut v = Verification::default();
+        check_recorded_path(&mut v, r, f, true, crate::analysis::route_time_s(f));
+        v
+    }
+
+    #[test]
+    fn a_path_that_revisits_itself_passes() {
+        let r = route();
+        let v = check(&r, &frames(&r, &[1000.0 / 30.0; 120]));
+        assert!(v.failures().is_empty(), "{:?}", v.failures());
+    }
+
+    #[test]
+    fn a_long_hitch_passes() {
+        let r = route();
+        let mut dts = vec![100.0; 10];
+        dts.push(2100.0);
+        dts.extend([100.0; 9]);
+        let v = check(&r, &frames(&r, &dts));
+        assert!(v.failures().is_empty(), "{:?}", v.failures());
+    }
+
+    #[test]
+    fn lingering_then_rushing_fails() {
+        let r = route();
+        let honest = frames(&r, &[100.0; 40]);
+        // Same frame times, but the camera stays at the start, then jumps to the end.
+        let forged: Vec<FrameSample> = honest
+            .iter()
+            .enumerate()
+            .map(|(i, f)| FrameSample { pos: if i < 39 { Vec3::new(0.0, 0.0, 1.0) } else { f.pos }, ..*f })
+            .collect();
+        assert!(!check(&r, &forged).failures().is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -2181,5 +2362,42 @@ pub(crate) mod tests {
             ..RunInputs::default()
         });
         assert!(hz_chk.checks.iter().any(|c| c.name == "passes" && c.ok == Some(false)), "{}", hz_chk.to_text());
+    }
+
+    #[test]
+    fn check_snapshots_rejects_non_regular_file_entries() {
+        let dir = std::env::temp_dir().join(format!("bf-snap-nonfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("run_01_snap_01.png")).unwrap();
+
+        let (raw_json, csv, route) = honest_run(0);
+        let mut doc: Value = serde_json::from_str(&raw_json).unwrap();
+        doc["snapshots"] = json!({
+            "enabled": true,
+            "status": "ok",
+            "items": [{
+                "pose_index": 0,
+                "t_s": 0.0,
+                "file": "run_01_snap_01.png",
+                "width": 32,
+                "height": 18,
+                "sha256": "0".repeat(64)
+            }]
+        });
+        doc["integrity"]["report_sha256"] = json!(report::report_sha256(&doc));
+        let json = serde_json::to_string(&doc).unwrap();
+        let chk = verify_run(&RunInputs {
+            json: &json,
+            csv: Some(&csv),
+            route: Some(route.as_bytes()),
+            snapshot_dir: Some(&dir),
+            ..RunInputs::default()
+        });
+        assert!(
+            chk.checks.iter().any(|c| c.name == "snapshots" && c.ok == Some(false) && c.detail.contains("not a regular file")),
+            "{}",
+            chk.to_text()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

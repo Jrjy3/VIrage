@@ -56,10 +56,10 @@ is the common baseline (the camera flies alone over six zones); `atlantic` and
 
 ## How long a run takes
 
-`virage-reference` takes about 11 minutes from launch to the report: about
+`virage-reference` takes about 14 minutes from launch to the report: about
 80 s to load, then for each zone about 20 s to get there and warm up before
 its measured flight. Four zones fly 51 to 60 s each, the walk through Jason's
-house 46 s and the road at 180 km/h 172 s: about 7½ minutes measured. A first
+house 46 s and the road at 150 km/h (206 s) then 220 km/h (140 s): about 10½ minutes measured. A first
 launch that still prepares shaders, a slow disk or the wait for the PC to be
 idle make it longer. `record.py` prints the expected duration of the chosen
 track before it starts the game.
@@ -67,14 +67,14 @@ track before it starts the game.
 ## What a run does
 
 1. The runner waits for the PC to be idle (`--max-background-cpu`, `--max-background-gpu`, `--idle-timeout`), creates the run folder in `runs/` and an empty data folder for the game inside it.
-2. It starts the port with the game and loads `virage.dll` into it. A port that reads a DLL list (`VICTORY_LOAD_DLLS`, `KELVAROQ_LOAD_DLLS` or `--load-dlls-env`) loads the same file a little earlier; with `--mods-dir` the port loads it from its mods folder instead.
+2. It starts the port with the game and loads `virage.dll`, the VIrage DLL, into it. A port that reads a DLL list (`VICTORY_LOAD_DLLS`, `KELVAROQ_LOAD_DLLS` or `--load-dlls-env`) loads the same file a little earlier; with `--mods-dir` the port loads it from its mods folder instead.
 3. Once the game is in memory, `virage.dll` changes it there, never on disk, and only on build 1.0.2.1:
    - the startup screens (legal notices, profile, "press a key", setup) are never created, so no key is sent;
    - the game lists no save, so every run is a new game, even if the port provides a save, and every save it asks to write completes without writing, so no save is ever written;
    - the prologue scripts (opening cinematic, prison scene and its messages) never start, and script fade-outs are off;
    - the gameplay HUD (area names, status bars, radar) is not drawn.
-4. `virage.dll` then flies the track: for each pass, the scripted camera is shown on the route from the first frame, the character hidden, the world streaming around the camera. It writes `scenario.jsonl`, captures every frame in `presents.csv` and writes process counters to `metrics/virage.jsonl`.
-5. The runner follows `scenario.jsonl`, stops the game at the end and writes `run.json` and the summary. See the [results guide](results.md).
+4. `virage.dll` then reads the track and flies it: for each pass, the scripted camera is shown on the route, the world streaming around it. It writes a run document per pass into `virage/` in the run folder, then ends the game with the run's [exit code](failures.md#one-table-for-every-launcher).
+5. The runner samples the background load meanwhile, then writes `run.json` from the run documents. See the [results guide](results.md).
 
 Set port options through its environment, `--arg=VALUE` or `--victory-arg=VALUE`. Use `--title-arg=VALUE` for title arguments and `--cache` for the derived-data cache.
 
