@@ -1,5 +1,25 @@
 # Read and compare results
 
+## Two levels of results
+
+A benchmark writes two kinds of documents, each with its own validator:
+
+| Level | Written by | File | Holds |
+| --- | --- | --- | --- |
+| Launch | The runner (`record.py`) | `runs/<id>/run.json` | One game launch: status and `failure`, executable and DLL hashes, track and its `sha256`, background load, and `passes` with each pass's QPC window |
+| Run | The in-game VIrage DLL | `run_NN.json` (+ `.csv`, `.txt`) in a series folder | One measured run: frame statistics recomputable from its CSV, the game settings and their seal, telemetry, frame generation, the verifier's checks, `collectors`, and `integrity` hashes. Schema: [`docs/schema/run.v1.schema.json`](schema/run.v1.schema.json), checked by `BenchFlightRunner verify` |
+
+A launcher that starts the game with the DLL alone (no runner) gets only the
+run level, plus `series_summary.json` and `report.html` for the series. Read
+the run documents, not the HTML: every figure the report shows is in them.
+Exit codes are one table for both levels: [Failure codes](failures.md).
+
+Both levels follow the same compatibility rule: adding an optional member
+keeps the version; renaming, removing or changing the meaning of one raises
+it (`schema` / `schema_version`).
+
+## Runner launches
+
 Each run (one game launch, all the passes of a track) writes to a separate
 directory under `runs/`.
 

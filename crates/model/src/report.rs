@@ -608,6 +608,9 @@ pub struct RunReport {
     /// The port's own settings for this run (`docs/port-settings.md`);
     /// `None` when not recorded.
     pub port_settings: Option<crate::port_settings::PortSettings>,
+    /// External collector metrics summarized over this run's sample window
+    /// `[capture_start_qpc_ns, capture_end_qpc_ns)` (`docs/collectors.md`).
+    pub collectors: Vec<crate::collectors::CollectorMetricSummary>,
     /// Upscaler runtimes loaded in the title's own process (`None` if not probed).
     pub upscalers: Option<UpscalerRecord>,
     /// Non-invasive post-run verification snapshots (`None` if not recorded).
@@ -846,6 +849,7 @@ pub fn definitions_json() -> Value {
         "story_intro": "Whether the title's story introduction (the start-up script story000 and the script beside it) was running when this run started, read from the title's script list on the run's first script tick, before anything was moved: not_running; running = the title renders a much lighter scene while it runs, so this run is not comparable with runs without it; unknown = the script list could not be read. null = not checked (the run ended before its first script tick).",
         "passes": "Optional ordered per-pass summaries for multi-pass tracks (name, frames, duration_s, avg_fps, percentiles, and each pass's half-open [capture_start_qpc_ns, capture_end_qpc_ns) collector alignment interval). Omitted on single-pass runs.",
         "port_settings": "The port's own settings for the run (docs/port-settings.md): port (from its manifest or the game's executable), source (manifest when the port published port.json, environment when read from that port's own variables, none set = its defaults, unknown), version, commit, settings (compared; paths, addresses, user names, secrets and the variables naming files, folders, DLLs, the user or the machine are left out), info (manifest only, recorded and never compared) and fingerprint port_cfg# + 12 hex digits of SHA-256 over the port and its settings. Two series of the same port whose fingerprints differ compare as PORT SETTINGS MISMATCH with the keys that differ; two ports are compared and named. null when not recorded.",
+        "collectors": "External collector metrics (metrics/<collector>.jsonl) summarized over the run's sample window [capture_start_qpc_ns, capture_end_qpc_ns): collector, metric, samples, min, mean, p50, p95, max, first and last (time order) and delta = last minus the baseline (the last sample at or before capture_start_qpc_ns), the total over the run of a counter that only grows; delta is null when there is no baseline or the counter went backwards. null when no collector wrote a sample in the window.",
         "upscalers": "Upscaler runtimes loaded inside the title's own process, probed strictly by fixed known DLL names (DLSS/Streamline, FSR, XeSS) via GetModuleHandleW with no module enumeration and no foreign process access. Shown next to the settings seal; null when not probed.",
         "snapshots": "Non-invasive post-run verification PNG snapshots captured after the measured window closes (never inside the measured frames and without hooking DXGI/D3D12) at fixed route poses, with SHA-256 hashes verified by BenchFlightRunner verify. null when not recorded.",
         "frame_generation": format!("Present_Start events (IDs 42/55) of the Microsoft-Windows-DXGI ETW provider for this process only, counted in the measured QPC window on the busiest swap chain, divided by the title frames of the window (CSV rows). ratio >= {} = generated pictures (fg_detected), multiplier_est = round(ratio). No hook, no DXGI object of the title is touched. Needs a member of 'Performance Log Users' or an administrator; otherwise status = unavailable.", framegen::FG_RATIO_THRESHOLD),
@@ -1036,6 +1040,11 @@ impl RunReport {
                 Value::Array(self.passes.iter().map(PassSummary::to_json).collect())
             },
             "port_settings": self.port_settings.as_ref().map_or(Value::Null, crate::port_settings::PortSettings::to_json),
+            "collectors": if self.collectors.is_empty() {
+                Value::Null
+            } else {
+                Value::Array(self.collectors.iter().map(crate::collectors::CollectorMetricSummary::to_run_json).collect())
+            },
             "upscalers": self.upscalers.as_ref().map_or(Value::Null, UpscalerRecord::to_json),
             "snapshots": self.snapshots.as_ref().map_or(Value::Null, SnapshotsRecord::to_json),
             "definitions": definitions_json(),
@@ -1545,6 +1554,45 @@ fn is_utc_ms(t: &str) -> bool {
         })
 }
 
+
+/// One `collectors` entry: the schema's members, and figures that agree with
+/// each other (`min <= p50 <= p95 <= max`, `first`/`last`/`mean` within
+/// `[min, max]`, `delta` null or not negative).
+fn collector_summary_ok(c: &Value) -> Result<(), String> {
+    const KEYS: [&str; 11] = ["collector", "metric", "samples", "min", "mean", "p50", "p95", "max", "first", "last", "delta"];
+    let o = c.as_object().ok_or("not an object")?;
+    if o.len() != KEYS.len() || !KEYS.iter().all(|k| o.contains_key(*k)) {
+        return Err(format!("members must be exactly {}", KEYS.join(", ")));
+    }
+    for k in ["collector", "metric"] {
+        if !o[k].as_str().is_some_and(|s| !s.is_empty()) {
+            return Err(format!("`{k}` must be a non-empty string"));
+        }
+    }
+    if !o["samples"].as_u64().is_some_and(|n| n >= 1) {
+        return Err("`samples` must be an integer >= 1".into());
+    }
+    let num = |k: &str| o[k].as_f64().ok_or_else(|| format!("`{k}` must be a number"));
+    let (min, mean, p50, p95, max, first, last) =
+        (num("min")?, num("mean")?, num("p50")?, num("p95")?, num("max")?, num("first")?, num("last")?);
+    // Figures are rounded to 4 decimals.
+    let eps = 1e-3;
+    let le = |a: f64, b: f64| a <= b + eps;
+    if !(le(min, p50) && le(p50, p95) && le(p95, max)) {
+        return Err("min <= p50 <= p95 <= max does not hold".into());
+    }
+    if ![mean, first, last].iter().all(|&v| le(min, v) && le(v, max)) {
+        return Err("mean, first and last must lie within [min, max]".into());
+    }
+    match &o["delta"] {
+        Value::Null => {}
+        d => match d.as_f64() {
+            Some(d) if d >= 0.0 => {}
+            _ => return Err("`delta` must be null or a number >= 0".into()),
+        },
+    }
+    Ok(())
+}
 /// Checks a document against the v1 run schema (members, types, and the
 /// invariants a consumer relies on). Returns every problem found.
 pub fn validate_run(doc: &Value) -> Result<(), Vec<String>> {
@@ -1665,6 +1713,18 @@ pub fn validate_run(doc: &Value) -> Result<(), Vec<String>> {
                 errs.push(format!("port_settings: {e}"));
             }
         }
+    }
+    // Absent or null in documents written before collector summaries existed.
+    match doc.get("collectors") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(list)) => {
+            for (i, c) in list.iter().enumerate() {
+                if let Err(e) = collector_summary_ok(c) {
+                    errs.push(format!("collectors[{i}]: {e}"));
+                }
+            }
+        }
+        Some(_) => errs.push("`collectors` must be null or an array".into()),
     }
     // Absent in documents written before it was recorded.
     match doc.get("story_intro") {
@@ -1969,6 +2029,32 @@ pub(crate) mod tests {
             r.set_frames(&parse_csv(&csv).unwrap());
         }
         r
+    }
+
+    #[test]
+    fn collector_summaries_are_checked() {
+        let c = Config::default();
+        let good = json!({"collector": "vodka", "metric": "render.dropped_draws", "samples": 3,
+            "min": 1.0, "mean": 2.0, "p50": 2.0, "p95": 3.0, "max": 3.0, "first": 1.0, "last": 3.0, "delta": 4.0});
+        let with = |v: Value| {
+            let mut doc = sample_report(1, 60.0, true).to_json(&c);
+            doc["collectors"] = v;
+            validate_run(&doc)
+        };
+        assert!(with(Value::Null).is_ok());
+        assert!(with(json!([good.clone()])).is_ok());
+        let mut null_delta = good.clone();
+        null_delta["delta"] = Value::Null;
+        assert!(with(json!([null_delta])).is_ok());
+        assert!(with(json!("garbage")).is_err());
+        for (k, v) in [("samples", json!(0)), ("p50", json!(9.0)), ("first", json!(0.5)), ("delta", json!(-1.0))] {
+            let mut bad = good.clone();
+            bad[k] = v;
+            assert!(with(json!([bad])).is_err(), "{k}");
+        }
+        let mut missing = good;
+        missing.as_object_mut().unwrap().remove("last");
+        assert!(with(json!([missing])).is_err());
     }
 
     #[test]

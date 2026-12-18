@@ -1067,6 +1067,9 @@ mod tests {
             p50: 81.0,
             p95: 90.0,
             max: 92.0,
+            first: 80.0,
+            last: 84.0,
+            delta: Some(4.0),
             series: vec![[0.0, 80.0], [1.0, 84.0]],
         });
 
