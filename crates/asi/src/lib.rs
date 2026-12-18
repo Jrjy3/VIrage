@@ -50,6 +50,8 @@ pub mod worker;
 static STARTED: AtomicBool = AtomicBool::new(false);
 /// The module is pinned (it stays mapped until the process exits).
 static PINNED: AtomicBool = AtomicBool::new(false);
+/// Ensures a module-pin failure is logged at most once outside `DllMain`.
+static PIN_FAILURE_LOGGED: AtomicBool = AtomicBool::new(false);
 /// Image base reported by `victory_on_title_mapped` / `kelvaroq_on_title_mapped`
 /// (`0` = none received).
 static PORT_BASE_HINT: AtomicUsize = AtomicUsize::new(0);
@@ -179,6 +181,27 @@ fn start_worker() -> bool {
     start_worker_if_pinned(&PINNED, &STARTED, spawn_worker_thread)
 }
 
+/// Emits a one-time diagnostic when `pin_module()` failed so an inactive DLL
+/// does not fail silently (#39). Never called from `DllMain`.
+fn note_pin_failure(pinned: &AtomicBool, logged: &AtomicBool, emit: impl FnOnce(&str)) -> bool {
+    if pinned.load(Ordering::SeqCst) || logged.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    emit("module not pinned; BenchFlight disabled (no worker thread or hooks will start)");
+    true
+}
+
+/// Opens the log file (best effort) and writes the one-time unpinned diagnostic
+/// from a non-`DllMain` entry point (`InitializeASI` or `*_on_title_mapped`).
+fn log_pin_failure_if_unpinned() {
+    note_pin_failure(&PINNED, &PIN_FAILURE_LOGGED, |msg| {
+        let paths = worker::Paths::detect();
+        let _ = log::open(&paths.log);
+        crate::error!("{msg}");
+        log::flush();
+    });
+}
+
 /// Keeps the module loaded until the process exits: hooks point into it.
 /// `false` if the loader refused (then no hook is ever installed).
 fn pin_module() -> bool {
@@ -221,7 +244,9 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _reserved:
 pub extern "C" fn InitializeASI() {
     // A loader that calls only this entry point pins the module here.
     record_pin(&PINNED, pin_module());
-    start_worker();
+    if !start_worker() {
+        log_pin_failure_if_unpinned();
+    }
 }
 
 /// Validates a port-supplied [`TitleInfo`] and returns its non-zero image
@@ -300,7 +325,9 @@ unsafe fn on_title_mapped(title: *const TitleInfo) -> i32 {
                 mark_runner_loaded,
                 || {
                     record_pin(&PINNED, pin_module());
-                    start_worker();
+                    if !start_worker() {
+                        log_pin_failure_if_unpinned();
+                    }
                 },
                 |base| PORT_BASE_HINT.store(base, Ordering::Release),
                 |base| {
@@ -386,17 +413,23 @@ fn expect_title_mapped(header_version: u32, flag: &AtomicBool) -> i32 {
 /// so right after loading the DLL, before it maps the title. The DLL then never
 /// sets its entry gate and waits for the call. Returns 0 if `header_version`
 /// (the port's `VIRAGE_PORT_HEADER_VERSION`) is supported, 1 otherwise (the
-/// mode is then not set).
+/// mode is then not set), 2 on an internal error.
 #[unsafe(no_mangle)]
 pub extern "C" fn virage_expect_title_mapped(header_version: u32) -> i32 {
-    let status = expect_title_mapped(header_version, &PORT_WILL_CALL);
-    if status == 0 {
-        // Never under the loader lock: the port calls this after LoadLibrary.
-        mark_runner_loaded("callback-only mode\n");
-        record_pin(&PINNED, pin_module());
-        start_worker();
-    }
-    status
+    // A panic must not unwind into the port.
+    std::panic::catch_unwind(|| {
+        let status = expect_title_mapped(header_version, &PORT_WILL_CALL);
+        if status == 0 {
+            // Never under the loader lock: the port calls this after LoadLibrary.
+            mark_runner_loaded("callback-only mode\n");
+            record_pin(&PINNED, pin_module());
+            if !start_worker() {
+                log_pin_failure_if_unpinned();
+            }
+        }
+        status
+    })
+    .unwrap_or(2)
 }
 
 /// Registers (or, with a null `callback`, clears) the port's pre-exit
@@ -443,7 +476,9 @@ mod tests {
         for export in ["virage_on_title_mapped", "virage_expect_title_mapped", "virage_set_pre_exit_callback"] {
             assert!(header.contains(export), "{export}");
         }
+        assert!(header.contains("static_assert(sizeof(VirageTitleInfo) == 32"));
         assert!(header.contains("_Static_assert(sizeof(VirageTitleInfo) == 32"));
+        assert!(header.contains("virage_title_info_size_check[(sizeof(VirageTitleInfo) == 32) ? 1 : -1]"));
         let timeout = format!("#define VIRAGE_PRE_EXIT_TIMEOUT_MS {}u", pre_exit::TIMEOUT.as_millis());
         assert!(header.contains(&timeout), "{timeout}");
     }
@@ -480,6 +515,18 @@ mod tests {
             true
         }));
         assert_eq!(count.get(), 1);
+
+        // Pin-failure diagnostic fires once when unpinned and never when pinned.
+        let unpinned = AtomicBool::new(false);
+        let logged = AtomicBool::new(false);
+        let mut msgs = Vec::new();
+        assert!(note_pin_failure(&unpinned, &logged, |m| msgs.push(m.to_owned())));
+        assert!(!note_pin_failure(&unpinned, &logged, |m| msgs.push(m.to_owned())));
+        assert_eq!(msgs.len(), 1);
+        assert!(msgs[0].contains("module not pinned"), "{}", msgs[0]);
+        let already_pinned = AtomicBool::new(true);
+        let logged2 = AtomicBool::new(false);
+        assert!(!note_pin_failure(&already_pinned, &logged2, |_| panic!("must not log when pinned")));
     }
 
     #[test]

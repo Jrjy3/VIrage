@@ -1477,12 +1477,13 @@ impl CompanionApp {
                             match uninstall_mod(&mods_path, game_opt.as_deref(), true) {
                                 Ok(rep) => {
                                     let msg = format!(
-                                        "Uninstalled: asi_removed={}, routes_removed={}, routes_preserved={}, ini_restored={}, ini_removed={}",
+                                        "Uninstalled: asi_removed={}, routes_removed={}, routes_preserved={}, ini_restored={}, ini_removed={}, ini_preserved={}",
                                         rep.removed_asi,
                                         rep.removed_routes,
                                         rep.preserved_modified_routes,
                                         rep.restored_backup.is_some(),
-                                        rep.removed_ini
+                                        rep.removed_ini,
+                                        rep.preserved_modified_ini
                                     );
                                     self.install_log.push(msg.clone());
                                     self.set_ok(msg);

@@ -36,14 +36,22 @@ typedef struct VirageTitleInfo {
     const uint16_t *exe_path;  /* may be NULL; the DLL never reads it */
 } VirageTitleInfo;
 
+/* A size check that C++, C11 and older C (MSVC without /std:c11) accept. */
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+static_assert(sizeof(VirageTitleInfo) == 32, "VirageTitleInfo is 32 bytes");
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(VirageTitleInfo) == 32, "VirageTitleInfo is 32 bytes");
+#else
+typedef char virage_title_info_size_check[(sizeof(VirageTitleInfo) == 32) ? 1 : -1];
+#endif
 
 /* Status of virage_on_title_mapped. */
 #define VIRAGE_TITLE_READY 0      /* title prepared (direct boot if requested) */
 #define VIRAGE_TITLE_NOT_READY 1  /* invalid descriptor or image not ready */
 #define VIRAGE_TITLE_FAILED 2     /* preparation failed; the title runs unpatched */
 
-/* Returns 0 if header_version is supported (mode set), 1 otherwise. */
+/* Returns 0 if header_version is supported (mode set), 1 if not, 2 on an
+ * internal error (the mode may be set; call virage_on_title_mapped anyway). */
 typedef int32_t (*virage_expect_title_mapped_fn)(uint32_t header_version);
 
 /* Returns one of the VIRAGE_TITLE_* statuses above. */

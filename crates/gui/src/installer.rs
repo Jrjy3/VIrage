@@ -19,6 +19,19 @@ const READONLY_TITLE_EXE: &str = "game_scarlett_master.exe";
 /// generated INI for a pre-existing user configuration.
 const MANAGED_INI_MARKER: &str = "; BenchFlightRunner-managed BenchFlight.ini";
 
+/// Second-line SHA-256 stamp covering the body of a `BenchFlightRunner`-managed
+/// `BenchFlight.ini`, so manual user edits to a managed INI are detected and
+/// preserved instead of silently overwritten or deleted on uninstall.
+const MANAGED_INI_HASH_PREFIX: &str = "; BenchFlightRunner-SHA256: ";
+
+/// Shipped default INI templates (`BenchFlight.ini` and `BenchFlight.headless.ini`)
+/// embedded at compile time so uninstall removes unmodified shipped INIs and
+/// preserves user-edited ones even when no `.bak` exists.
+const SHIPPED_INIS: &[&str] = &[
+    include_str!("../../../BenchFlight.ini"),
+    include_str!("../../../BenchFlight.headless.ini"),
+];
+
 /// Dedicated backup file holding the user's pre-install `BenchFlight.ini`
 /// before `BenchFlightRunner` ever touched it. Never overwritten by updates.
 const ORIGINAL_INI_BACKUP: &str = "BenchFlight.ini.bak.orig";
@@ -41,6 +54,7 @@ pub struct UninstallReport {
     pub preserved_modified_routes: usize,
     pub restored_backup: Option<PathBuf>,
     pub removed_ini: bool,
+    pub preserved_modified_ini: bool,
 }
 
 /// Parses a Windows drive-rooted path (`X:\...`, `X:/...`, or `\\?\X:\...`)
@@ -304,15 +318,43 @@ fn write_atomic_file(dst: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn is_managed_ini(path: &Path) -> bool {
-    std::fs::read_to_string(path)
-        .map(|s| {
-            s.trim_start_matches('\u{feff}')
-                .lines()
-                .next()
-                .is_some_and(|line| line.trim_end() == MANAGED_INI_MARKER)
-        })
-        .unwrap_or(false)
+fn normalize_ini_lf(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    Some(text.trim_start_matches('\u{feff}').replace("\r\n", "\n"))
+}
+
+/// True when `bytes` is a `BenchFlightRunner`-managed `BenchFlight.ini` whose
+/// body still matches its recorded SHA-256 (i.e. not hand-edited by the user).
+fn is_unmodified_managed_ini_bytes(bytes: &[u8]) -> bool {
+    let Some(lf) = normalize_ini_lf(bytes) else {
+        return false;
+    };
+    let Some((first, rest)) = lf.split_once('\n') else {
+        return false;
+    };
+    if first.trim_end() != MANAGED_INI_MARKER {
+        return false;
+    }
+    let Some((second, body)) = rest.split_once('\n') else {
+        return false;
+    };
+    let Some(expected_hash) = second.trim_end().strip_prefix(MANAGED_INI_HASH_PREFIX) else {
+        return false;
+    };
+    !expected_hash.is_empty() && sha256_hex(body.as_bytes()) == expected_hash
+}
+
+/// True when `bytes` matches one of the unmodified shipped INI templates
+/// (`BenchFlight.ini` or `BenchFlight.headless.ini`, LF or CRLF).
+fn is_unmodified_shipped_ini_bytes(bytes: &[u8]) -> bool {
+    let Some(lf) = normalize_ini_lf(bytes) else {
+        return false;
+    };
+    SHIPPED_INIS.iter().any(|shipped| shipped.replace("\r\n", "\n") == lf)
+}
+
+fn is_unmodified_managed_ini(path: &Path) -> bool {
+    std::fs::read(path).map(|b| is_unmodified_managed_ini_bytes(&b)).unwrap_or(false)
 }
 
 fn unique_backup_path(mods_dir: &Path, timestamp_tag: &str) -> Result<PathBuf, String> {
@@ -357,13 +399,15 @@ pub fn install_mod(
         .map_err(|e| format!("cannot read {}: {e}", source_asi.display()))?;
     let asi_sha256 = sha256_hex(&asi_bytes);
 
-    let ini_lf = format!("{MANAGED_INI_MARKER}\n{}", config.to_ini());
+    let body_lf = config.to_ini().replace("\r\n", "\n");
+    let body_hash = sha256_hex(body_lf.as_bytes());
+    let ini_lf = format!("{MANAGED_INI_MARKER}\n{MANAGED_INI_HASH_PREFIX}{body_hash}\n{body_lf}");
     let mut warnings = Vec::new();
     let _ = Config::parse(&ini_lf, &mut warnings);
     if !warnings.is_empty() {
         return Err(format!("rendered BenchFlight.ini failed validation: {}", warnings.join("; ")));
     }
-    let ini_crlf = ini_lf.replace("\r\n", "\n").replace('\n', "\r\n");
+    let ini_crlf = ini_lf.replace('\n', "\r\n");
 
     let routes_dir = mods_dir.join("routes");
     std::fs::create_dir_all(&routes_dir)
@@ -383,7 +427,7 @@ pub fn install_mod(
 
     let ini_path = mods_dir.join("BenchFlight.ini");
     let orig_bak = mods_dir.join(ORIGINAL_INI_BACKUP);
-    let backup_path = if ini_path.is_file() && !is_managed_ini(&ini_path) {
+    let backup_path = if ini_path.is_file() && !is_unmodified_managed_ini(&ini_path) {
         let existing_bytes = std::fs::read(&ini_path)
             .map_err(|e| format!("cannot read existing {}: {e}", ini_path.display()))?;
         let bak = if !orig_bak.exists() {
@@ -420,9 +464,10 @@ pub fn restore_latest_ini_backup(mods_dir: &Path, game_dir: Option<&Path>) -> Re
     Ok(latest)
 }
 
-/// Removes `BenchFlight.asi` and unmodified shipped route files from `mods_dir`,
-/// leaving user-edited shipped routes, custom routes, and all `BenchFlight\results\`
-/// folders untouched.
+/// Removes `BenchFlight.asi`, unmodified shipped route files, and an unmodified
+/// managed/shipped `BenchFlight.ini` from `mods_dir`, leaving user-edited routes,
+/// user-edited `BenchFlight.ini` (when no backup is restored), custom routes,
+/// and all `BenchFlight\results\` folders untouched.
 pub fn uninstall_mod(
     mods_dir: &Path,
     game_dir: Option<&Path>,
@@ -458,26 +503,36 @@ pub fn uninstall_mod(
     }
 
     let ini_path = mods_dir.join("BenchFlight.ini");
-    let (restored_backup, removed_ini) = if restore_backup {
+    let remove_ini_if_unmodified = |p: &Path| -> Result<(bool, bool), String> {
+        if !p.is_file() {
+            return Ok((false, false));
+        }
+        let on_disk = std::fs::read(p)
+            .map_err(|e| format!("cannot read {} before uninstall: {e}", p.display()))?;
+        if is_unmodified_managed_ini_bytes(&on_disk) || is_unmodified_shipped_ini_bytes(&on_disk) {
+            std::fs::remove_file(p)
+                .map_err(|e| format!("cannot remove {}: {e}", p.display()))?;
+            Ok((true, false))
+        } else {
+            // Preserve user-edited BenchFlight.ini when no backup is being restored.
+            Ok((false, true))
+        }
+    };
+    let (restored_backup, removed_ini, preserved_modified_ini) = if restore_backup {
         match list_ini_backups(mods_dir).into_iter().next() {
             Some(bak) => {
                 std::fs::copy(&bak, &ini_path)
                     .map_err(|e| format!("cannot restore {}: {e}", bak.display()))?;
-                (Some(bak), false)
+                (Some(bak), false, false)
             }
-            None if ini_path.is_file() => {
-                std::fs::remove_file(&ini_path)
-                    .map_err(|e| format!("cannot remove {}: {e}", ini_path.display()))?;
-                (None, true)
+            None => {
+                let (removed, preserved) = remove_ini_if_unmodified(&ini_path)?;
+                (None, removed, preserved)
             }
-            None => (None, false),
         }
-    } else if ini_path.is_file() {
-        std::fs::remove_file(&ini_path)
-            .map_err(|e| format!("cannot remove {}: {e}", ini_path.display()))?;
-        (None, true)
     } else {
-        (None, false)
+        let (removed, preserved) = remove_ini_if_unmodified(&ini_path)?;
+        (None, removed, preserved)
     };
 
     Ok(UninstallReport {
@@ -486,6 +541,7 @@ pub fn uninstall_mod(
         preserved_modified_routes,
         restored_backup,
         removed_ini,
+        preserved_modified_ini,
     })
 }
 
@@ -621,11 +677,39 @@ mod tests {
         let edited_route = fresh_mods.join("routes").join(SHIPPED_ROUTES[0].0);
         std::fs::write(&edited_route, "# user customized route\nname custom\n").unwrap();
         let un_fresh = uninstall_mod(&fresh_mods, Some(&game_dir), true).unwrap();
-        assert!(un_fresh.removed_ini && un_fresh.restored_backup.is_none());
+        assert!(un_fresh.removed_ini && !un_fresh.preserved_modified_ini && un_fresh.restored_backup.is_none());
         assert_eq!(un_fresh.removed_routes, SHIPPED_ROUTES.len() - 1);
         assert_eq!(un_fresh.preserved_modified_routes, 1);
         assert!(edited_route.is_file(), "edited shipped route must be preserved on uninstall");
         assert!(!fresh_mods.join("BenchFlight.ini").exists());
+
+        // Without any backup: unmodified shipped INI is removed, while a
+        // user-edited shipped or managed INI is preserved on uninstall.
+        let manual_mods = root.join("manual_port").join("mods");
+        std::fs::create_dir_all(&manual_mods).unwrap();
+        std::fs::write(manual_mods.join("BenchFlight.ini"), SHIPPED_INIS[0]).unwrap();
+        let un_shipped = uninstall_mod(&manual_mods, Some(&game_dir), true).unwrap();
+        assert!(un_shipped.removed_ini && !un_shipped.preserved_modified_ini);
+        assert!(!manual_mods.join("BenchFlight.ini").exists());
+
+        let edited_shipped = format!("{}\n; custom tweak\n", SHIPPED_INIS[0]);
+        std::fs::write(manual_mods.join("BenchFlight.ini"), &edited_shipped).unwrap();
+        let un_edited_shipped = uninstall_mod(&manual_mods, Some(&game_dir), true).unwrap();
+        assert!(!un_edited_shipped.removed_ini && un_edited_shipped.preserved_modified_ini);
+        assert_eq!(std::fs::read_to_string(manual_mods.join("BenchFlight.ini")).unwrap(), edited_shipped);
+
+        let edited_managed_mods = root.join("edited_managed_port").join("mods");
+        std::fs::create_dir_all(&edited_managed_mods).unwrap();
+        let _ = install_mod(&fake_asi, &edited_managed_mods, Some(&game_dir), &cfg, "20261215-120000").unwrap();
+        let mut managed_text = std::fs::read_to_string(edited_managed_mods.join("BenchFlight.ini")).unwrap();
+        managed_text.push_str("; user hand edit\r\n");
+        std::fs::write(edited_managed_mods.join("BenchFlight.ini"), &managed_text).unwrap();
+        let un_edited_managed = uninstall_mod(&edited_managed_mods, Some(&game_dir), true).unwrap();
+        assert!(!un_edited_managed.removed_ini && un_edited_managed.preserved_modified_ini);
+        assert_eq!(std::fs::read_to_string(edited_managed_mods.join("BenchFlight.ini")).unwrap(), managed_text);
+        // Re-installing over a hand-edited managed INI backs up the user's edits.
+        let rep_backup = install_mod(&fake_asi, &edited_managed_mods, Some(&game_dir), &cfg, "20261215-120005").unwrap();
+        assert!(rep_backup.backup_path.is_some(), "hand-edited managed INI must be backed up on reinstall");
 
         let _ = std::fs::remove_dir_all(&root);
     }
