@@ -118,6 +118,18 @@ function Find-Needle([string]$bytes, [string]$needle) {
     }
     return $false
 }
+# The account name alone counts only as a whole word: "zoe" must not match a
+# public handle such as "zoedev" in the credits. Letters and digits on
+# either side (in UTF-8, or in UTF-16LE with its zero byte) make it a part.
+function Find-Word([string]$bytes, [string]$word) {
+    foreach ($form in (Get-ByteForms $word)) {
+        $wide = $form.Length -ge 2 -and $form[1] -eq [char]0
+        $edge = if ($wide) { '[A-Za-z0-9]\x00' } else { '[A-Za-z0-9]' }
+        $rx = '(?<!' + $edge + ')' + [regex]::Escape($form) + '(?!' + $edge + ')'
+        if ([regex]::IsMatch($bytes, $rx, 'IgnoreCase')) { return $true }
+    }
+    return $false
+}
 # Self-check of the search: a non-ASCII account name in UTF-8 and in UTF-16LE.
 foreach ($enc in @([Text.Encoding]::UTF8, [Text.Encoding]::Unicode)) {
     $probe = $latin1.GetString($enc.GetBytes("x C:/Users/Zo$([char]0xEB)/y"))
@@ -127,17 +139,23 @@ foreach ($enc in @([Text.Encoding]::UTF8, [Text.Encoding]::Unicode)) {
 }
 # Any Windows profile path counts, whoever's it is.
 $needles = @($cargoHome, $repo, ':\Users\')
+$words = @()
 if ($env:USERPROFILE) { $needles += [IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\') }
 # The account name alone only when it cannot be an ordinary word of a binary
 # ("user" is part of user32.dll); the profile path above always counts.
 $generic = @('admin', 'administrator', 'owner', 'guest', 'public', 'default', 'users')
 if ($env:USERNAME -and $env:USERNAME.Length -ge 5 -and $generic -notcontains $env:USERNAME.ToLowerInvariant()) {
-    $needles += $env:USERNAME
+    $words += $env:USERNAME
 }
 foreach ($bin in $binaries) {
     $bytes = $latin1.GetString([IO.File]::ReadAllBytes($bin))
     foreach ($n in $needles) {
         if (Find-Needle $bytes $n) {
+            throw "$([IO.Path]::GetFileName($bin)) contains a personal path, a profile path or the account name: not packaged"
+        }
+    }
+    foreach ($w in $words) {
+        if (Find-Word $bytes $w) {
             throw "$([IO.Path]::GetFileName($bin)) contains a personal path, a profile path or the account name: not packaged"
         }
     }
