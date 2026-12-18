@@ -26,6 +26,7 @@ pub mod series;
 pub mod settings;
 pub mod stats;
 pub mod track;
+pub mod track_engine;
 pub mod verify;
 
 #[cfg(test)]

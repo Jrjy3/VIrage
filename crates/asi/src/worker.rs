@@ -23,7 +23,7 @@
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use benchflight_model::scenario::{EnvSchedule, FlightPass, ScenarioPass, StaticCameraPass};
+use benchflight_model::scenario::{EnvKeyframe, EnvSchedule, FlightPass, ScenarioPass, StaticCameraPass};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -190,6 +190,8 @@ pub struct LoadedRoute {
     pub file_name: String,
     pub sha256: String,
     pub note: Option<String>,
+    /// Hour and weather changes during the measured pass (track passes).
+    pub env_changes: Vec<EnvKeyframe>,
 }
 
 pub fn load_route(root: &Path, config: &Config) -> Result<LoadedRoute, String> {
@@ -236,7 +238,75 @@ pub fn load_route(root: &Path, config: &Config) -> Result<LoadedRoute, String> {
         bytes,
         file_name,
         note,
+        env_changes: Vec::new(),
     })
+}
+
+/// Whether `route =` names a VIrage TOML track instead of a `.flight` route.
+pub fn is_track(config: &Config) -> bool {
+    config.route.extension().is_some_and(|e| e.eq_ignore_ascii_case("toml"))
+}
+
+/// The passes to fly: one `.flight` route, or every pass of a VIrage TOML
+/// track in order (#70). A track pass the engine cannot fly fails the whole
+/// track, with the reason.
+pub fn load_routes(root: &Path, config: &Config) -> Result<Vec<LoadedRoute>, String> {
+    if !is_track(config) {
+        return load_route(root, config).map(|r| vec![r]);
+    }
+    let shown = config.route.display();
+    let path = config.resolve(root, &config.route);
+    // The resolver's errors carry canonical absolute paths: redact them, they
+    // reach the overlay and the logs.
+    let track = benchflight_model::track::resolve_track(&path)
+        .map_err(|e| format!("track {shown}: {}", benchflight_model::privacy::redact_paths(&e)))?;
+    let count = track.passes.len();
+    let mut out = Vec::with_capacity(count);
+    let mut refused = Vec::new();
+    for (i, pass) in track.passes.iter().enumerate() {
+        let engine = match pass.to_engine_pass() {
+            Ok(e) => e,
+            Err(e) => {
+                refused.push(e);
+                continue;
+            }
+        };
+        let route = FlightRoute::parse(&engine.flight).map_err(|e| format!("track {shown}: {e}"))?;
+        let spline = ArcSpline::build(&route.waypoints).map_err(|e| format!("track {shown}, pass {}: {e}", i + 1))?;
+        EnvSchedule::new(Default::default(), engine.env_changes.clone(), route.duration_s)
+            .map_err(|e| format!("track {shown}, pass {}: {e}", i + 1))?;
+        let mut note = format!(
+            "pass {}/{count} of track {} (track_sha256 {}): {}/{} (part_sha256 {})",
+            i + 1,
+            track.name,
+            track.sha256,
+            pass.part,
+            pass.pass_name,
+            pass.part_sha256
+        );
+        for n in &engine.notes {
+            note.push_str("; ");
+            note.push_str(n);
+        }
+        let bytes = engine.flight.into_bytes();
+        out.push(LoadedRoute {
+            sha256: sha256_hex(&bytes),
+            length_m: spline.total_len(),
+            spline: Some(spline),
+            route,
+            bytes,
+            file_name: engine.file_name,
+            note: Some(note),
+            env_changes: engine.env_changes,
+        });
+    }
+    if !refused.is_empty() {
+        return Err(format!("track {shown}: {}", refused.join("; ")));
+    }
+    if out.is_empty() {
+        return Err(format!("track {shown} has no pass"));
+    }
+    Ok(out)
 }
 
 /// Time, weather and DoF after INI overrides.
@@ -390,6 +460,9 @@ pub struct Context {
     pub config: Config,
     pub paths: Paths,
     pub route: LoadedRoute,
+    /// Every pass of the session in flight order (one for a `.flight`
+    /// route); `route` is the one flying.
+    pub passes: Vec<LoadedRoute>,
     pub env: EnvTarget,
     pub build: BuildInfo,
     pub system: SystemInfo,
@@ -430,7 +503,8 @@ pub struct Extras {
 impl Context {
     pub fn plan(&self, kind: RunKind) -> Plan {
         let route = self.route.route.clone();
-        let env = EnvSchedule::constant(self.env.to_env_state());
+        let env = EnvSchedule::new(self.env.to_env_state(), self.route.env_changes.clone(), route.duration_s)
+            .unwrap_or_else(|_| EnvSchedule::constant(self.env.to_env_state()));
         let max_frames = Plan::frame_capacity(&route, self.config.max_streaming_pause_ms);
         let pass: Arc<dyn ScenarioPass> = if route.static_camera {
             Arc::new(
@@ -1085,8 +1159,11 @@ fn setup(
     hotkey: &mut ui::Hotkey,
 ) -> Result<(Context, &'static Runtime), String> {
     let mut notes: Vec<String> = warnings.iter().map(|w| format!("config: {w}")).collect();
-    let route = load_route(&paths.root, &config)?;
-    if let Some(n) = &route.note {
+    let passes = load_routes(&paths.root, &config)?;
+    let route = passes[0].clone();
+    if passes.len() > 1 || is_track(&config) {
+        info!("track {}: {} pass(es)", config.route.display(), passes.len());
+    } else if let Some(n) = &route.note {
         warn!("{n}");
         notes.push(n.clone());
     }
@@ -1285,6 +1362,7 @@ fn setup(
         config,
         paths,
         route,
+        passes,
         env,
         build,
         system,
@@ -1372,7 +1450,7 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
                 ctx.notes.push(o.note());
             }
         }
-        let ok = run_series(ctx, rt, hotkey);
+        let ok = run_passes(ctx, rt, hotkey);
         if c.exit_after_run {
             exit_process(if ok { EXIT_OK } else { EXIT_INVALID_RUN });
         }
@@ -1397,7 +1475,7 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
                     ));
                     ui::beep_fail(c.beep);
                 } else if rt.title.live().world_live() {
-                    run_series(ctx, rt, hotkey);
+                    run_passes(ctx, rt, hotkey);
                 } else {
                     warn!("{} ignored: the world is not live (menu, pause or loading)", c.hotkey_name);
                     ui::notice(format!("{} ignored: not in the game world (menu, pause or loading)", c.hotkey_name));
@@ -1407,6 +1485,47 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
             sleep(Duration::from_millis(50));
         }
     }
+}
+
+/// Flies every pass of the session, one series each, in order. A track
+/// pass's note goes into the documents of its own series only.
+fn run_passes(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> bool {
+    // A one-pass track still goes through the loop: its pass note (track and
+    // part hashes) belongs in its documents.
+    if ctx.passes.len() <= 1 && !is_track(&ctx.config) {
+        return run_series(ctx, rt, hotkey);
+    }
+    let mut ok = true;
+    let count = ctx.passes.len();
+    // A launcher-named series folder (BENCHFLIGHT_SERIES_DIR) gets one
+    // subfolder per pass, so a pass never overwrites another's documents.
+    let base_dir = ctx.config.series_dir.clone().filter(|_| count > 1);
+    for i in 0..count {
+        if STOP.load(Ordering::Relaxed) || runtime_fault(rt).is_some() {
+            return false;
+        }
+        let pass = ctx.passes[i].clone();
+        ctx.env = effective_env(&ctx.config, &pass.route);
+        let kept = ctx.notes.len();
+        if let Some(n) = &pass.note {
+            info!("{n}");
+            ctx.notes.push(n.clone());
+        }
+        if let Some(base) = &base_dir {
+            ctx.config.series_dir = Some(base.join(format!("pass_{:02}_{}", i + 1, pass.route.name)));
+        }
+        ctx.route = pass;
+        ui::set_session_view(ctx, &ctx.config);
+        ok &= run_series(ctx, rt, hotkey);
+        ctx.notes.truncate(kept);
+        // A failed or cancelled pass ends the track, interactive mode included.
+        if !ok {
+            warn!("track: pass {}/{count} failed or was cancelled; the remaining passes are not flown", i + 1);
+            break;
+        }
+    }
+    ctx.config.series_dir = base_dir.or(ctx.config.series_dir.take());
+    ok
 }
 
 /// Why no new run may start in this session (a hook was disabled after an
@@ -2198,11 +2317,33 @@ mod tests {
         d
     }
 
+    #[test]
+    fn a_toml_track_loads_as_ordered_passes_and_unsupported_ones_fail_it() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut c = Config {
+            route: PathBuf::from(r"tracks\atlantic-day-night.toml"),
+            ..Config::default()
+        };
+        let passes = load_routes(&repo, &c).unwrap();
+        assert!(!passes.is_empty());
+        for p in &passes {
+            assert!(p.file_name.ends_with(".flight"));
+            assert!(p.note.as_deref().unwrap().contains("track_sha256"));
+            assert_eq!(p.sha256, sha256_hex(&p.bytes));
+            assert!(p.spline.is_some());
+        }
+        c.route = PathBuf::from(r"tracks\virage-reference.toml");
+        let err = load_routes(&repo, &c).unwrap_err();
+        assert!(err.contains("recorded camera paths"), "{err}");
+        assert!(err.contains("jason-house") && err.contains("fast-drive"), "{err}");
+    }
+
     fn context(root: &Path, config: Config) -> Context {
         let route = load_route(root, &config).unwrap();
         Context {
             env: effective_env(&config, &route.route),
             paths: Paths::for_module(root.join("BenchFlight.asi"), root.join("Port.exe")),
+            passes: vec![route.clone()],
             route,
             build: BuildInfo {
                 title_build: title::BUILD_NAME.into(),

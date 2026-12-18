@@ -18,6 +18,14 @@ starts a new game in an empty data folder, and only the first pass's
 or a check fails, the pass in progress fails and the run stops there. Passes
 that finished before keep their results.
 
+## Fly a track with the VIrage DLL alone
+
+The in-game DLL can also fly a track without the runner: set `route = tracks\<name>.toml` in its ini (a path below the mod folder; included zones are read from the track's folder). Each pass becomes its own series folder, in order, with a generated `<part>-<pass>.flight` that the verifier checks like any route. The pass keeps VIrage's framing: the same points, 0.6 m eye height, -0.12 rad pitch, a 50° field of view, and the speed that fills the pass. Hour and weather changes (`hour_after_half`, `weather_after_half`, `hour_changes`) apply during the measured pass and are logged as `environment change during the pass`.
+
+The DLL refuses the whole track, and names the passes, when a pass needs what it cannot do yet: recorded camera paths (`[path]`, so `virage-reference` for now), pedestrian or vehicle density, `[environment]` variables (the runner sets them before the game starts) and player anchors. `camera_nudge_s` is not needed, since the DLL drives the camera every frame; the report notes it.
+
+A failed or cancelled pass ends the track. When a launcher names the series folder (`BENCHFLIGHT_SERIES_DIR`), each pass of a multi-pass track writes to its own subfolder, `pass_NN_<name>`. A pass lasts at most 600 s in the DLL, the limit of a `.flight` route, although track files accept up to 3600 s. Without a launcher-set `BENCHMARK_METRICS_DIR`, each pass points it at its own series folder: a collector inside the game that keeps the first folder it read only lands in the first pass, so launchers should set it once for the whole track.
+
 ## Route
 
 ~~~toml
