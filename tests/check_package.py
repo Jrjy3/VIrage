@@ -91,6 +91,8 @@ def check_headless(dist):
             assert (folder / "mods/tracks" / track).is_file(), (
                 f"no tracks/{track} in the headless zip"
             )
+        for name in ("virage.h", "virage-patched-ranges.txt"):
+            assert (folder / "sdk" / name).is_file(), f"no sdk/{name} in the headless zip"
         assert (folder / "THIRD_PARTY_LICENSES.txt").is_file(), "missing THIRD_PARTY_LICENSES.txt"
     print(f"{archive.name}: OK")
 
@@ -114,6 +116,8 @@ def main(dist):
             assert digest(app / name) == expected, f"{name} does not match the manifest"
 
         check_runner(work, app / "virage.exe", app / "tools")
+        for name in ("virage.h", "virage-patched-ranges.txt"):
+            assert (app / "sdk" / name).is_file(), f"no sdk/{name} in the zip"
 
         # The wheel, installed in an environment of its own.
         [wheel] = dist.glob("*.whl")

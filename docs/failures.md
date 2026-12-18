@@ -57,7 +57,7 @@ counters).
 
 Since v1.0 a host starts the game with the VIrage DLL in harness mode and reads
 the game's exit code (above) and the run documents. This section is for the
-DLL of v0.7, which `record.py --scout` still uses.
+DLL of v0.7 (VIrage 0.7.x releases).
 
 `virage.dll` runs inside the game and cannot set a process exit code: after an
 error the game keeps running. The host reads `scenario.jsonl`, one JSON object

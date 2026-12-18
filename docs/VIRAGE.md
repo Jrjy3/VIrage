@@ -79,7 +79,7 @@ the `virage` command instead, use `uv tool install virage-bench`, or
 | --- | --- | --- |
 | [Git](https://git-scm.com/) | Gets the sources | `winget install --id Git.Git -e` |
 | [uv](https://docs.astral.sh/uv/) | Installs Python 3.12 and the locked dependencies | `winget install --id astral-sh.uv -e` |
-| [Rust](https://rustup.rs/) (`x86_64-pc-windows-msvc`) | Builds `virage.dll`, the in-game DLL (`crates/virage`) | `winget install --id Rustlang.Rustup -e` |
+| [Rust](https://rustup.rs/) (`x86_64-pc-windows-msvc`) | Builds `virage.dll`, the in-game DLL (`crates/asi`) | `winget install --id Rustlang.Rustup -e` |
 | Visual Studio 2022 Build Tools: **Desktop development with C++** (MSVC x64, Windows SDK) | The linker and Windows libraries Rust's MSVC target uses | see below |
 
 Install the tools in one go from a PowerShell window. Accept the UAC prompt

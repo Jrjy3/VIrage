@@ -32,7 +32,7 @@ checklist to ship **v1.0** (Discussion #33).
 | `crates/sys` | `benchflight-sys` | System32-only DLL loader (`system_dll_path`, `system_library`), QPC clock (`qpc_frequency`, `qpc_now`, `qpc_ticks_to_ns`, `qpc_now_ns`), privacy-preserving PDH/Win32 background sampler (`Sampler`, `HostSampler`, `gpu_split_excluding`) | Windows |
 | `crates/asi` | `benchflight-asi` | Port-independent in-game benchmark DLL (`BenchFlight.asi`) with `interactive` default feature vs `--no-default-features` headless build | Windows |
 | `crates/gui` | `benchflight-gui` | Companion CLI `BenchFlightRunner` (`verify`, `report`, `check-ini`, `check-idle`) | Windows + Linux |
-| `crates/virage` | `virage` | VIrage v0.7 in-game DLL (`virage.dll`: boot patches, script tick, multi-pass flyover, present capture, process stats, scout) | Windows |
+| ~~`crates/virage`~~ | ~~`virage`~~ | Removed in v1.0 (#45): the unified DLL (`crates/asi`) does its work; the route scout returns in v1.1 (#106) | |
 
 ### Core v1.0 Architectural Seams Built on `dev-v1`
 - **Headless vs. interactive feature builds (`crates/asi`)**:

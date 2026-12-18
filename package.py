@@ -39,7 +39,8 @@ def copy_licenses(output):
     files = {
         "VIrage": ROOT / "LICENSE",
         "Python": Path(sys.base_prefix) / "LICENSE.txt",
-        # Compiled into virage.dll (Cargo.lock): windows-sys and windows-link, MIT.
+        # Compiled into virage.dll (Cargo.lock), MIT. Every Rust crate of virage.dll
+        # and BenchFlightRunner.exe is also listed in THIRD_PARTY_LICENSES.txt (#104).
         "windows-sys": ROOT / "packaging/windows-sys-LICENSE.txt",
         # Compiled into BenchFlightRunner.exe (Cargo.lock): linked Rust crate notices.
         "THIRD_PARTY_LICENSES": ROOT / "THIRD_PARTY_LICENSES.txt",
@@ -98,6 +99,8 @@ def package(output):
         (work / "dist/virage").rename(app)
         shutil.copytree(work / "tools", app / "tools")
         shutil.copytree(ROOT / "tracks", app / "tracks")
+        # For port developers: the hand-off header and the title ranges the DLL writes.
+        shutil.copytree(ROOT / "sdk", app / "sdk")
         fill("README.txt", app / "README.txt", VERSION=version)
         copy_licenses(app / "licenses")
         manifest = {
