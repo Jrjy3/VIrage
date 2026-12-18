@@ -1165,6 +1165,9 @@ fn exit_process(code: u32) -> ! {
         ),
         crate::pre_exit::Outcome::AlreadyCalled => {}
         crate::pre_exit::Outcome::NoThread => warn!("pre-exit: no thread for the port's callback"),
+        crate::pre_exit::Outcome::Failed => {
+            warn!("pre-exit: the port's callback did not return normally; ending the game anyway")
+        }
     }
     info!("exiting the process with code {code}");
     log::flush();
@@ -1341,9 +1344,12 @@ fn setup(
             // Ports without a mapped-title callback (#68): gate the entry
             // point while the title has not started, so the direct boot still
             // runs before its first instruction.
+            let called = crate::CALLBACK_FINISHED.load(Ordering::Acquire) || boot::prepared().is_some();
             if port_will_call {
-                info!("boot (entry_gate): not set: callback-only mode, waiting for the port's call");
-            } else if !crate::CALLBACK_FINISHED.load(Ordering::Acquire) && boot::prepared().is_none() {
+                if !called {
+                    info!("boot (entry_gate): not set: callback-only mode, waiting for the port's call");
+                }
+            } else if !called {
                 if title_running() {
                     info!("boot (entry_gate): not set: title code already running");
                 } else {
@@ -1360,14 +1366,16 @@ fn setup(
                 && !(!port_will_call && polls.is_multiple_of(10) && title_running())
             {
                 polls = polls.wrapping_add(1);
+                let waiting_for =
+                    if port_will_call { "the port's virage_on_title_mapped call" } else { "title code to start" };
                 if STOP.load(Ordering::Relaxed) {
-                    return Err("stopped while waiting for title code to start".to_owned());
+                    return Err(format!("stopped while waiting for {waiting_for}"));
                 }
                 if config.image_wait_s > 0.0
                     && started.elapsed().as_secs_f64() >= config.image_wait_s
                 {
                     return Err(format!(
-                        "timed out after {} s waiting for title code to start",
+                        "timed out after {} s waiting for {waiting_for}",
                         config.image_wait_s
                     ));
                 }

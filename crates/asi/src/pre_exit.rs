@@ -8,6 +8,11 @@
 //! process the DLL calls it once, on a thread of its own, and waits at most
 //! [`TIMEOUT`]. A stuck port never blocks the exit, and the exit code does
 //! not change.
+//!
+//! It runs **after** `run_NN.json`, the series summary and `report.html` are
+//! written: what the port flushes here stays on disk (for its own tools or a
+//! later `BenchFlightRunner report`) but is not in those files. Samples meant
+//! for them must still be flushed when each pass ends (`docs/collectors.md`).
 
 use std::ffi::c_void;
 use std::sync::Mutex;
@@ -31,7 +36,11 @@ static REGISTERED: Mutex<Option<Registered>> = Mutex::new(None);
 static CALLED: AtomicBool = AtomicBool::new(false);
 
 /// Sets (or, with `None`, clears) the port's callback. The last call wins.
-pub fn register(callback: Option<Callback>, context: *mut c_void) {
+///
+/// # Safety
+/// `callback` must be safe to call once, from a thread the DLL owns, with
+/// `context`, until it is cleared or the process exits.
+pub unsafe fn register(callback: Option<Callback>, context: *mut c_void) {
     let entry = callback.map(|callback| Registered { callback, context: context as usize });
     *REGISTERED.lock().unwrap_or_else(|e| e.into_inner()) = entry;
 }
@@ -49,6 +58,8 @@ pub enum Outcome {
     TimedOut,
     /// The thread for it could not be started.
     NoThread,
+    /// Its thread ended without returning normally (a panic in it).
+    Failed,
 }
 
 fn run_with(entry: Option<Registered>, called: &AtomicBool, exit_code: u32, timeout: Duration) -> Outcome {
@@ -72,7 +83,8 @@ fn run_with(entry: Option<Registered>, called: &AtomicBool, exit_code: u32, time
     }
     match finished.recv_timeout(timeout) {
         Ok(()) => Outcome::Returned(started.elapsed()),
-        Err(_) => Outcome::TimedOut,
+        Err(mpsc::RecvTimeoutError::Timeout) => Outcome::TimedOut,
+        Err(mpsc::RecvTimeoutError::Disconnected) => Outcome::Failed,
     }
 }
 
@@ -95,8 +107,12 @@ mod tests {
         unsafe { &*(context as *const AtomicU32) }.store(code, Ordering::SeqCst);
     }
 
+    static RELEASE: AtomicBool = AtomicBool::new(false);
+
     unsafe extern "C" fn stuck(_code: u32, _context: *mut c_void) {
-        std::thread::sleep(Duration::from_secs(3));
+        while !RELEASE.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]
@@ -117,6 +133,21 @@ mod tests {
         let outcome = run_with(entry, &AtomicBool::new(false), 0, Duration::from_millis(200));
         assert_eq!(outcome, Outcome::TimedOut);
         assert!(started.elapsed() < Duration::from_secs(2));
+        RELEASE.store(true, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn register_sets_replaces_and_clears() {
+        let current = || REGISTERED.lock().unwrap_or_else(|e| e.into_inner()).map(|r| r.context);
+        // SAFETY: the callbacks are never called here.
+        unsafe { register(Some(quick), std::ptr::without_provenance_mut(1)) };
+        assert_eq!(current(), Some(1));
+        // SAFETY: as above.
+        unsafe { register(Some(stuck), std::ptr::without_provenance_mut(2)) };
+        assert_eq!(current(), Some(2));
+        // SAFETY: clearing calls nothing.
+        unsafe { register(None, std::ptr::null_mut()) };
+        assert_eq!(current(), None);
     }
 
     #[test]

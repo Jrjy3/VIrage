@@ -49,6 +49,9 @@ typedef char virage_title_info_size_check[(sizeof(VirageTitleInfo) == 32) ? 1 : 
 #define VIRAGE_TITLE_READY 0      /* title prepared (direct boot if requested) */
 #define VIRAGE_TITLE_NOT_READY 1  /* invalid descriptor or image not ready */
 #define VIRAGE_TITLE_FAILED 2     /* preparation failed; the title runs unpatched */
+/* Any call to virage_on_title_mapped, whatever it returns, ends the DLL's
+ * wait in callback-only mode: after VIRAGE_TITLE_NOT_READY the DLL does not
+ * wait for another call (it then finds the title on its own). */
 
 /* Returns 0 if header_version is supported (mode set), 1 if not, 2 on an
  * internal error (the mode may be set; call virage_on_title_mapped anyway). */
@@ -61,7 +64,10 @@ typedef int32_t (*virage_on_title_mapped_fn)(const VirageTitleInfo *info);
  * ends the game after an unattended run (TerminateProcess, exit code 0, 21
  * or 22), it first calls this once, on a thread of its own, and waits at
  * most VIRAGE_PRE_EXIT_TIMEOUT_MS for it to return: flush the port's own
- * files there. A NULL callback clears it. Returns 0. */
+ * files there. It runs after run_NN.json and report.html are written, so what
+ * is flushed here is not in them. callback and context must stay valid until
+ * cleared or the process exits. A NULL callback clears it. Returns 0, or 2 on
+ * an internal error. */
 #define VIRAGE_PRE_EXIT_TIMEOUT_MS 5000u
 typedef void (*virage_pre_exit_callback)(uint32_t exit_code, void *context);
 typedef int32_t (*virage_set_pre_exit_callback_fn)(virage_pre_exit_callback callback,

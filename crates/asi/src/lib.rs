@@ -435,17 +435,25 @@ pub extern "C" fn virage_expect_title_mapped(header_version: u32) -> i32 {
 /// Registers (or, with a null `callback`, clears) the port's pre-exit
 /// callback (#98, `sdk/virage.h`). When the DLL ends the game after a run it
 /// first calls it once, on a thread of its own, with the exit code and
-/// `context`, and waits at most 5 s for it to return. Returns 0.
+/// `context`, and waits at most 5 s for it to return. Returns 0, or 2 on an
+/// internal error.
 ///
 /// # Safety
-/// `callback` must stay callable with `context` until the process exits.
+/// `callback` must stay callable with `context`, from a thread the DLL owns,
+/// until it is cleared or the process exits.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn virage_set_pre_exit_callback(
     callback: Option<pre_exit::Callback>,
     context: *mut c_void,
 ) -> i32 {
-    pre_exit::register(callback, context);
-    0
+    // A panic must not unwind into the port.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: this function's contract is the one `register` needs; the
+        // port gives it in `sdk/virage.h`.
+        unsafe { pre_exit::register(callback, context) };
+        0
+    }))
+    .unwrap_or(2)
 }
 
 /// Records a pin: once either entry point pinned the module it stays
