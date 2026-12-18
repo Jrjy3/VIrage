@@ -379,6 +379,26 @@ pub fn series_summary(runs: &[(String, Value)], runs_planned: u32, notes: Vec<St
             warnings.push(format!("run {i}: {text}"));
         }
     }
+    let upscaler_sets: Vec<String> = valid_runs
+        .iter()
+        .filter_map(|(_, d)| {
+            d.get("upscalers")
+                .filter(|u| !u.is_null())
+                .and_then(crate::report::UpscalerRecord::from_json)
+                .map(|u| u.short())
+        })
+        .collect();
+    if upscaler_sets.len() > 1 {
+        let mut distinct = upscaler_sets.clone();
+        distinct.sort();
+        distinct.dedup();
+        if distinct.len() > 1 {
+            warnings.push(format!(
+                "runs differ in loaded upscaler runtimes: {}",
+                distinct.join(" / ")
+            ));
+        }
+    }
     for (_, d) in &sorted {
         if d.get("suspected_cold_cache") == Some(&Value::Bool(true)) {
             warnings.push(format!(

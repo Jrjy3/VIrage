@@ -836,6 +836,130 @@ pub unsafe fn install(target: usize, expected: &[u8], callback: Callback) -> Res
     })
 }
 
+/// A one-shot entry gate (#68): `target`'s first 5 bytes become `jmp thunk`;
+/// the thunk calls `callback` with every register saved, then jumps back to
+/// `target`. The callback must restore the original bytes
+/// ([`remove_entry_gate`]) before it returns, so the jump back runs the
+/// title's own code. No instruction is relocated, so this works on entries
+/// that start with `call rel32` (which [`install`] cannot move).
+///
+/// Returns the hook and the 5 gate bytes now at `target`.
+///
+/// # Safety
+/// `target` must be code no other thread has started executing yet, and
+/// `callback` must restore `original` at `target` before returning.
+pub unsafe fn install_entry_gate(
+    target: usize,
+    original: &[u8; 5],
+    callback: Callback,
+) -> Result<(Hook, [u8; 5]), HookError> {
+    let mut current = [0u8; 5];
+    if !mem::read_into(target, &mut current) {
+        return Err(HookError::Unreadable);
+    }
+    if &current != original {
+        return Err(HookError::Mismatch);
+    }
+    let tail_unwind = stolen_unwind_info(&[]).ok_or(HookError::Undecodable)?;
+    let block = alloc_near(target, BLOCK_SIZE).ok_or(HookError::NoMemory)?;
+    let thunk = block + THUNK_OFF;
+    let Ok(rel) = i32::try_from((thunk as i64) - (target as i64 + 5)) else {
+        // SAFETY: fresh, unpublished allocation.
+        unsafe { VirtualFree(block as _, 0, MEM_RELEASE) };
+        return Err(HookError::NoMemory);
+    };
+    let code = build_thunk(callback as usize, &[], target);
+    let entries = [
+        IMAGE_RUNTIME_FUNCTION_ENTRY {
+            BeginAddress: THUNK_OFF as u32,
+            EndAddress: (THUNK_OFF + THUNK_HEAD) as u32,
+            Anonymous: IMAGE_RUNTIME_FUNCTION_ENTRY_0 { UnwindData: UNWIND_OFF as u32 },
+        },
+        IMAGE_RUNTIME_FUNCTION_ENTRY {
+            BeginAddress: (THUNK_OFF + THUNK_HEAD) as u32,
+            EndAddress: (THUNK_OFF + code.len()) as u32,
+            Anonymous: IMAGE_RUNTIME_FUNCTION_ENTRY_0 { UnwindData: STOLEN_UNWIND_OFF as u32 },
+        },
+    ];
+    // SAFETY: fresh read-write block of BLOCK_SIZE; table (0x00), unwind
+    // infos (0x20, 0x40) and thunk (0x80..) do not overlap and fit.
+    unsafe {
+        std::ptr::copy_nonoverlapping(entries.as_ptr(), block as *mut IMAGE_RUNTIME_FUNCTION_ENTRY, entries.len());
+        let u = unwind_info();
+        std::ptr::copy_nonoverlapping(u.as_ptr(), (block + UNWIND_OFF) as *mut u8, u.len());
+        std::ptr::copy_nonoverlapping(tail_unwind.as_ptr(), (block + STOLEN_UNWIND_OFF) as *mut u8, tail_unwind.len());
+        std::ptr::copy_nonoverlapping(code.as_ptr(), thunk as *mut u8, code.len());
+    }
+    if protect(block, BLOCK_SIZE, PAGE_EXECUTE_READ).is_none() {
+        // SAFETY: never published.
+        unsafe { VirtualFree(block as _, 0, MEM_RELEASE) };
+        return Err(HookError::Protect);
+    }
+    // SAFETY: flushing our own code block; registering its 2-entry table.
+    let unwind_registered = unsafe {
+        FlushInstructionCache(GetCurrentProcess(), block as _, BLOCK_SIZE);
+        RtlAddFunctionTable(block as *const IMAGE_RUNTIME_FUNCTION_ENTRY, entries.len() as u32, block as u64) != 0
+    };
+    let mut gate = [0xE9u8, 0, 0, 0, 0];
+    gate[1..5].copy_from_slice(&rel.to_le_bytes());
+    // `allow_entry_rip = false`: a thread sitting exactly on the entry would
+    // already be running the title, so the gate is refused (fail-closed).
+    if let Err(err) = patch_code_checked(target, &gate, original, false) {
+        let mut cur = [0u8; 5];
+        if mem::read_into(target, &mut cur) && &cur == original {
+            if unwind_registered {
+                // SAFETY: matches the RtlAddFunctionTable above; never reachable.
+                unsafe { RtlDeleteFunctionTable(block as *const IMAGE_RUNTIME_FUNCTION_ENTRY) };
+            }
+            // SAFETY: never reachable from any thread.
+            unsafe { VirtualFree(block as _, 0, MEM_RELEASE) };
+        }
+        return Err(err);
+    }
+    Ok((Hook { target, thunk, stolen: 5, unwind_registered }, gate))
+}
+
+/// Puts `original` back over the gate bytes at `target` (other threads
+/// suspended, none at `target`). The thunk block stays mapped: a thread may
+/// still be returning through it.
+pub fn remove_entry_gate(target: usize, original: &[u8; 5], gate: &[u8; 5]) -> Result<(), HookError> {
+    patch_code_checked(target, original, gate, false)
+}
+
+/// Whether any other thread of this process currently executes inside
+/// `[base, base + size)`. Threads are suspended one at a time, only for the
+/// context read (nothing allocates while one is suspended).
+pub fn any_thread_rip_in(base: usize, size: usize) -> bool {
+    let Some(end) = base.checked_add(size) else {
+        return false;
+    };
+    let _one = SUSPENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Ok(threads) = other_threads() else {
+        return false;
+    };
+    let mut ctx = Context16::zeroed();
+    let mut hit = false;
+    for &(_, h) in &threads {
+        if !hit {
+            ctx.0.ContextFlags = CONTEXT_CONTROL_AMD64;
+            // SAFETY: valid handle with suspend/context rights; resumed right
+            // after the read, no allocation in between.
+            unsafe {
+                if SuspendThread(h) != u32::MAX {
+                    if GetThreadContext(h, &mut ctx.0) != 0 {
+                        let rip = ctx.0.Rip as usize;
+                        hit = rip >= base && rip < end;
+                    }
+                    ResumeThread(h);
+                }
+            }
+        }
+        // SAFETY: opened by `other_threads`.
+        unsafe { CloseHandle(h) };
+    }
+    hit
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -853,6 +977,51 @@ mod tests {
             FlushInstructionCache(GetCurrentProcess(), p as _, 0x1000);
             p
         }
+    }
+
+    static GATE_HITS: AtomicU64 = AtomicU64::new(0);
+    static GATE_AT: AtomicU64 = AtomicU64::new(0);
+    static GATE_BYTES: AtomicU64 = AtomicU64::new(0);
+
+    unsafe extern "system" fn gate_cb(_r: *mut Regs) {
+        GATE_HITS.fetch_add(1, Ordering::SeqCst);
+        let mut gate = [0u8; 5];
+        gate.copy_from_slice(&GATE_BYTES.load(Ordering::SeqCst).to_le_bytes()[..5]);
+        let orig = [0x48, 0x83, 0xEC, 0x28, 0xE8];
+        remove_entry_gate(GATE_AT.load(Ordering::SeqCst) as usize, &orig, &gate).unwrap();
+    }
+
+    /// The entry gate fires once on an entry that starts with
+    /// `sub rsp, 0x28; call rel32`, restores it and runs the original code.
+    #[test]
+    fn entry_gate_fires_once_and_restores_the_entry() {
+        // entry: sub rsp,0x28; call +6; add rsp,0x28; ret; (pad) ; f: lea eax,[rcx+rdx]; ret
+        let mut code = vec![0x48, 0x83, 0xEC, 0x28, 0xE8, 0x06, 0x00, 0x00, 0x00, 0x48, 0x83, 0xC4, 0x28, 0xC3];
+        code.extend_from_slice(&[0xCC; 1]);
+        code.extend_from_slice(&[0x8D, 0x04, 0x11, 0xC3]);
+        // The call lands on `f` at offset 9 + 6 = 15.
+        assert_eq!(code[15], 0x8D);
+        let entry = exec(&code);
+        let orig = [0x48, 0x83, 0xEC, 0x28, 0xE8];
+        // SAFETY: test code block; no other thread runs it; the callback restores.
+        let (_hook, gate) = unsafe { install_entry_gate(entry, &orig, gate_cb) }.unwrap();
+        assert_eq!(gate[0], 0xE9);
+        GATE_AT.store(entry as u64, Ordering::SeqCst);
+        let mut g8 = [0u8; 8];
+        g8[..5].copy_from_slice(&gate);
+        GATE_BYTES.store(u64::from_le_bytes(g8), Ordering::SeqCst);
+        // SAFETY: `entry` is the code above with the win64 ABI.
+        let f: extern "system" fn(u32, u32) -> u32 = unsafe { std::mem::transmute(entry) };
+        assert_eq!(f(2, 3), 5);
+        assert_eq!(f(4, 5), 9);
+        assert_eq!(GATE_HITS.load(Ordering::SeqCst), 1, "one shot");
+        let mut now = [0u8; 5];
+        assert!(mem::read_into(entry, &mut now));
+        assert_eq!(now, orig);
+        // A second gate on changed bytes is refused.
+        let wrong = [0x90; 5];
+        // SAFETY: as above; refused before any write.
+        assert!(matches!(unsafe { install_entry_gate(entry, &wrong, gate_cb) }, Err(HookError::Mismatch)));
     }
 
     /// `push rsi; push rdi; sub rsp, 0xF8` (camManager::CommitRenderedFrame),

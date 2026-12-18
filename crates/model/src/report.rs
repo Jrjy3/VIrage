@@ -318,6 +318,182 @@ impl QpcWindow {
     }
 }
 
+/// Detection method recorded in [`UpscalerRecord`] (ROADMAP F9).
+pub const UPSCALER_METHOD: &str = "GetModuleHandleW(fixed_whitelist)";
+
+/// Upscaler runtimes loaded inside the title's own process (probed strictly by
+/// fixed known DLL names via `GetModuleHandleW`, never enumerating modules or
+/// inspecting foreign processes).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpscalerRecord {
+    pub method: String,
+    /// Deduplicated sorted technology tags (e.g. `["DLSS", "DLSS-G"]`).
+    pub detected: Vec<String>,
+    /// Matched fixed DLL names (e.g. `["nvngx_dlss.dll"]`).
+    pub modules: Vec<String>,
+}
+
+impl UpscalerRecord {
+    pub fn new(mut detected: Vec<String>, mut modules: Vec<String>) -> Self {
+        detected.sort();
+        detected.dedup();
+        modules.sort();
+        modules.dedup();
+        Self {
+            method: UPSCALER_METHOD.to_owned(),
+            detected,
+            modules,
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "method": self.method,
+            "detected": self.detected,
+            "modules": self.modules,
+        })
+    }
+
+    pub fn from_json(v: &Value) -> Option<Self> {
+        let method = v.get("method")?.as_str()?.to_owned();
+        let detected = v
+            .get("detected")?
+            .as_array()?
+            .iter()
+            .map(|x| x.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?;
+        let modules = v
+            .get("modules")?
+            .as_array()?
+            .iter()
+            .map(|x| x.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            method,
+            detected,
+            modules,
+        })
+    }
+
+    /// Short display text shown next to the settings seal (`none` or `DLSS + DLSS-G`).
+    pub fn short(&self) -> String {
+        if self.detected.is_empty() {
+            "none".to_owned()
+        } else {
+            self.detected.join(" + ")
+        }
+    }
+}
+
+/// One post-run verification snapshot captured after the measured window closes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SnapshotEntry {
+    pub pose_index: u32,
+    pub t_s: f64,
+    /// Plain file name next to `run_NN.json` (e.g. `run_01_snap_01.png`).
+    pub file: String,
+    pub sha256: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl SnapshotEntry {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "pose_index": self.pose_index,
+            "t_s": round(self.t_s, 3),
+            "file": self.file,
+            "sha256": self.sha256,
+            "width": self.width,
+            "height": self.height,
+        })
+    }
+
+    pub fn from_json(v: &Value) -> Option<Self> {
+        Some(Self {
+            pose_index: u32::try_from(v.get("pose_index")?.as_u64()?).ok()?,
+            t_s: v.get("t_s")?.as_f64()?,
+            file: v.get("file")?.as_str()?.to_owned(),
+            sha256: v.get("sha256")?.as_str()?.to_owned(),
+            width: u32::try_from(v.get("width")?.as_u64()?).ok()?,
+            height: u32::try_from(v.get("height")?.as_u64()?).ok()?,
+        })
+    }
+}
+
+/// Post-run verification snapshot summary (ROADMAP F6.5).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SnapshotsRecord {
+    pub enabled: bool,
+    /// `"ok"`, `"disabled"`, `"headless_disabled"`, `"unavailable"`, or `"partial"`.
+    pub status: String,
+    pub items: Vec<SnapshotEntry>,
+}
+
+impl SnapshotsRecord {
+    pub fn disabled() -> Self {
+        Self {
+            enabled: false,
+            status: "disabled".to_owned(),
+            items: Vec::new(),
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "enabled": self.enabled,
+            "status": self.status,
+            "items": self.items.iter().map(SnapshotEntry::to_json).collect::<Vec<_>>(),
+        })
+    }
+
+    pub fn from_json(v: &Value) -> Option<Self> {
+        let enabled = v.get("enabled")?.as_bool()?;
+        let status = v.get("status")?.as_str()?.to_owned();
+        let items = v
+            .get("items")?
+            .as_array()?
+            .iter()
+            .map(SnapshotEntry::from_json)
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            enabled,
+            status,
+            items,
+        })
+    }
+}
+
+/// Strict allowlist for a snapshot PNG filename stored in `snapshots.items[].file`:
+/// plain ASCII `[A-Za-z0-9_.-]+`, ending with `.png`, no `:` (blocks drive-relative
+/// `C:foo` and NTFS Alternate Data Streams), no `..`, and never a Windows reserved
+/// device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`).
+pub fn valid_snapshot_filename(name: &str) -> bool {
+    if !(5..=128).contains(&name.len()) || !name.ends_with(".png") {
+        return false;
+    }
+    if name.starts_with('.') || name.contains("..") {
+        return false;
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or("");
+    if stem.is_empty() {
+        return false;
+    }
+    let upper = stem.to_ascii_uppercase();
+    !matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    )
+}
+
 /// Summary of one pass within a multi-pass run (optional; omitted for
 /// single-pass runs).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -432,6 +608,10 @@ pub struct RunReport {
     /// The port's own settings for this run (`docs/port-settings.md`);
     /// `None` when not recorded.
     pub port_settings: Option<crate::port_settings::PortSettings>,
+    /// Upscaler runtimes loaded in the title's own process (`None` if not probed).
+    pub upscalers: Option<UpscalerRecord>,
+    /// Non-invasive post-run verification snapshots (`None` if not recorded).
+    pub snapshots: Option<SnapshotsRecord>,
     pub notes: Vec<String>,
     pub integrity: Integrity,
 }
@@ -618,6 +798,7 @@ pub fn config_json(c: &Config) -> Value {
         "max_streaming_pause_ms": c.max_streaming_pause_ms,
         "preset": c.preset.key(),
         "overlay": c.overlay.key(),
+        "proof_screenshots": c.proof_screenshots,
     })
 }
 
@@ -665,6 +846,8 @@ pub fn definitions_json() -> Value {
         "story_intro": "Whether the title's story introduction (the start-up script story000 and the script beside it) was running when this run started, read from the title's script list on the run's first script tick, before anything was moved: not_running; running = the title renders a much lighter scene while it runs, so this run is not comparable with runs without it; unknown = the script list could not be read. null = not checked (the run ended before its first script tick).",
         "passes": "Optional ordered per-pass summaries for multi-pass tracks (name, frames, duration_s, avg_fps, percentiles, and each pass's half-open [capture_start_qpc_ns, capture_end_qpc_ns) collector alignment interval). Omitted on single-pass runs.",
         "port_settings": "The port's own settings for the run (docs/port-settings.md): port (from its manifest or the game's executable), source (manifest when the port published port.json, environment when read from that port's own variables, none set = its defaults, unknown), version, commit, settings (compared; paths, addresses, user names, secrets and the variables naming files, folders, DLLs, the user or the machine are left out), info (manifest only, recorded and never compared) and fingerprint port_cfg# + 12 hex digits of SHA-256 over the port and its settings. Two series of the same port whose fingerprints differ compare as PORT SETTINGS MISMATCH with the keys that differ; two ports are compared and named. null when not recorded.",
+        "upscalers": "Upscaler runtimes loaded inside the title's own process, probed strictly by fixed known DLL names (DLSS/Streamline, FSR, XeSS) via GetModuleHandleW with no module enumeration and no foreign process access. Shown next to the settings seal; null when not probed.",
+        "snapshots": "Non-invasive post-run verification PNG snapshots captured after the measured window closes (never inside the measured frames and without hooking DXGI/D3D12) at fixed route poses, with SHA-256 hashes verified by BenchFlightRunner verify. null when not recorded.",
         "frame_generation": format!("Present_Start events (IDs 42/55) of the Microsoft-Windows-DXGI ETW provider for this process only, counted in the measured QPC window on the busiest swap chain, divided by the title frames of the window (CSV rows). ratio >= {} = generated pictures (fg_detected), multiplier_est = round(ratio). No hook, no DXGI object of the title is touched. Needs a member of 'Performance Log Users' or an administrator; otherwise status = unavailable.", framegen::FG_RATIO_THRESHOLD),
         "settings": "The title's settings, only read (never written), at the start and at the end of the measurement: the 117 members of the reflected graphics/advanced/video structures of the settings manager's current block, its base profile (Series S / Series X), the applied output size and scaling mode and the final render size. fingerprint = SHA-256 of 'benchflight.settings.v1\\n' + the canonical JSON of the base profile and every member except display calibration (HDR brightness, black level, gamma) and the adapter/monitor choice. seal: VALIDATED \u{b7} <PRESET> when the run meets config.preset (output size, base profile, motion blur off, frame generation measured off, a valid prewarm run with the same fingerprint, settings applied and unchanged during the run, a valid run); CUSTOM (NON-COMPLIANT: <reasons>) when it does not; CUSTOM / UNRANKED without a preset; NOT RATED (prewarm run) for the prewarm run.",
         "background": format!("Every process except the title's, numbers only (no names). Process count: K32EnumProcesses (average and peak). RAM in use by others = installed - available - the title's working set; it therefore includes the kernel, drivers and the file cache in use, and the title's own memory outside its working set (modified pages). CPU of others = system busy time - the title's (GetSystemTimes / GetProcessTimes), as a share of all processors. VRAM of others = PDH 'GPU Process Memory(*)\\Local Usage' of every other process on the title's adapter (MiB = 2^20 bytes). GPU, per engine of the title's adapter, from the summed 'GPU Engine(*)\\Utilization Percentage': gpu_game_pct = the title's busiest engine, gpu_contention_pct = the others' share of that engine, gpu_other_pct = the others' busiest engine; Windows attributes engine time per process and under contention those shares can overlap, so a sample whose gpu_game_pct + gpu_contention_pct exceeds {} % is counted in gpu_overlap_samples and decides nothing. One sample every {} s from the start of the measurement plus a 1 s baseline before the run. ELEVATED_BACKGROUND_LOAD when cpu_other_avg >= {} %, the average gpu_contention_pct of the consistent samples >= {} %, vram_other_avg >= max({} MiB, {} x vram_total) or ram_available_min < {} MiB.", background::GPU_OVERLAP_MAX_PCT, background::INTERVAL_S, background::CPU_OTHER_AVG_MAX_PCT, background::GPU_CONTENTION_AVG_MAX_PCT, background::VRAM_OTHER_AVG_MAX_MIB, background::VRAM_OTHER_AVG_MAX_SHARE, background::RAM_AVAILABLE_MIN_MIB),
@@ -853,6 +1036,8 @@ impl RunReport {
                 Value::Array(self.passes.iter().map(PassSummary::to_json).collect())
             },
             "port_settings": self.port_settings.as_ref().map_or(Value::Null, crate::port_settings::PortSettings::to_json),
+            "upscalers": self.upscalers.as_ref().map_or(Value::Null, UpscalerRecord::to_json),
+            "snapshots": self.snapshots.as_ref().map_or(Value::Null, SnapshotsRecord::to_json),
             "definitions": definitions_json(),
             "notes": self.notes,
             "integrity": {
@@ -1015,6 +1200,18 @@ impl RunReport {
                 .as_str()
                 .map_or_else(|| format!("not read ({})", s["status"].as_str().unwrap_or("?")), str::to_owned)
         );
+        if let Some(u) = &self.upscalers {
+            t += &format!("Upscalers: {}\n", u.short());
+        }
+        if let Some(sn) = &self.snapshots
+            && (sn.enabled || !sn.items.is_empty())
+        {
+            t += &format!(
+                "Verification snapshots: {} ({} image(s))\n",
+                sn.status,
+                sn.items.len()
+            );
+        }
         match &self.background {
             Some(b) => {
                 let s = b.summary();
@@ -1537,6 +1734,40 @@ pub fn validate_run(doc: &Value) -> Result<(), Vec<String>> {
                 }
             }
             None => errs.push("`passes` must be an array or null".into()),
+        }
+    }
+    if let Some(up) = doc.get("upscalers")
+        && !up.is_null()
+        && UpscalerRecord::from_json(up).is_none()
+    {
+        errs.push("`upscalers` must be null or {method: string, detected: [string], modules: [string]}".into());
+    }
+    if let Some(sn) = doc.get("snapshots")
+        && !sn.is_null()
+    {
+        match SnapshotsRecord::from_json(sn) {
+            Some(rec) => {
+                for (i, item) in rec.items.iter().enumerate() {
+                    if !valid_snapshot_filename(&item.file) {
+                        errs.push(format!("`/snapshots/items/{i}/file` must be a safe .png file name"));
+                    }
+                    let hex_ok = item.sha256.len() == 64
+                        && item
+                            .sha256
+                            .bytes()
+                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+                    if !hex_ok {
+                        errs.push(format!("`/snapshots/items/{i}/sha256` must be a lowercase 64-hex SHA-256"));
+                    }
+                    if !item.t_s.is_finite() || item.t_s < 0.0 {
+                        errs.push(format!("`/snapshots/items/{i}/t_s` must be a finite non-negative number"));
+                    }
+                    if item.width == 0 || item.height == 0 {
+                        errs.push(format!("`/snapshots/items/{i}` dimensions must be > 0"));
+                    }
+                }
+            }
+            None => errs.push("`snapshots` must be null or {enabled: bool, status: string, items: [...]}".into()),
         }
     }
     if doc.pointer("/cold_cache/suspected") != doc.get("suspected_cold_cache") {
@@ -2278,5 +2509,66 @@ pub(crate) mod tests {
         let mut bad_mode = back.clone();
         *bad_mode.pointer_mut("/route/mode").unwrap() = json!("bogus_mode");
         assert!(validate_run(&bad_mode).is_err());
+    }
+
+    #[test]
+    fn snapshot_filename_allowlist_and_pass_metric_validation_reject_unsafe_inputs() {
+        assert!(valid_snapshot_filename("run_01_snap_01.png"));
+        for bad in [
+            "C:secret.png",
+            "CON",
+            "CON.png",
+            "aux.png",
+            "COM1.png",
+            "run_01.json:Zone.Identifier.png",
+            "../escape.png",
+            ".hidden.png",
+            "sub/run_01.png",
+            "not_png.jpg",
+        ] {
+            assert!(!valid_snapshot_filename(bad), "must reject `{bad}`");
+        }
+
+        let c = Config::default();
+        let mut rep = sample_report(1, 60.0, true);
+        rep.passes.push(PassSummary {
+            index: 0,
+            name: "p0".into(),
+            frames: 100,
+            duration_s: 2.0,
+            avg_fps: Some(50.0),
+            ..PassSummary::default()
+        });
+        rep.snapshots = Some(SnapshotsRecord {
+            enabled: true,
+            status: "ok".into(),
+            items: vec![SnapshotEntry {
+                pose_index: 0,
+                t_s: 0.0,
+                file: "run_01_snap_01.png".into(),
+                sha256: "a".repeat(64),
+                width: 640,
+                height: 360,
+            }],
+        });
+        let doc = rep.to_json(&c);
+        validate_run(&doc).unwrap();
+
+        // Corrupt pass metric, uppercase snapshot sha256, negative t_s, and Windows device filename.
+        let mut bad_pass = doc.clone();
+        bad_pass["passes"][0]["avg_fps"] = json!("corrupt");
+        assert!(validate_run(&bad_pass).is_err());
+
+        let mut bad_hex = doc.clone();
+        bad_hex["snapshots"]["items"][0]["sha256"] = json!("A".repeat(64));
+        assert!(validate_run(&bad_hex).is_err());
+
+        let mut bad_t = doc.clone();
+        bad_t["snapshots"]["items"][0]["t_s"] = json!(-1.0);
+        assert!(validate_run(&bad_t).is_err());
+
+        let mut bad_file = doc;
+        bad_file["snapshots"]["items"][0]["file"] = json!("C:secret.png");
+        assert!(validate_run(&bad_file).is_err());
     }
 }

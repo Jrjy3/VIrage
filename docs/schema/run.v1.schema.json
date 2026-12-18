@@ -518,6 +518,10 @@
             "off"
           ],
           "description": "the configured overlay mode (BenchFlight.ini overlay); absent in documents written before it existed"
+        },
+        "proof_screenshots": {
+          "type": "boolean",
+          "description": "whether post-run non-invasive verification snapshots are enabled (BenchFlight.ini proof_screenshots); absent in older documents"
         }
       }
     },
@@ -1493,6 +1497,144 @@
         }
       }
     },
+    "upscalers": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Upscaler runtimes loaded in the title's own process (fixed DLL whitelist via GetModuleHandleW, no module enumeration); null or absent when not probed.",
+      "required": [
+        "method",
+        "detected",
+        "modules"
+      ],
+      "properties": {
+        "method": {
+          "type": "string"
+        },
+        "detected": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "modules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "snapshots": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Non-invasive post-run verification PNG snapshots captured after the measured window closes (without DXGI/D3D12 hooks); null or absent when not recorded.",
+      "required": [
+        "enabled",
+        "status",
+        "items"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "pose_index",
+              "t_s",
+              "file",
+              "sha256",
+              "width",
+              "height"
+            ],
+            "properties": {
+              "pose_index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "t_s": {
+                "type": "number",
+                "minimum": 0
+              },
+              "file": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "definitions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "plain-language definitions of the derived numbers"
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "free-form annotations; the only member not covered by report_sha256"
+    },
+    "integrity": {
+      "type": "object",
+      "description": "Transparent SHA-256 values (no secret keys). report_sha256 = SHA-256 of 'benchflight.run.v1\\n' + the whole document without `notes` and without integrity.report_sha256, serialised compactly with object keys sorted by their UTF-8 bytes. Check with `BenchFlightRunner verify`.",
+      "required": [
+        "mod_sha256",
+        "port_binary_sha256",
+        "route_sha256",
+        "csv_sha256",
+        "report_sha256"
+      ],
+      "properties": {
+        "mod_sha256": {
+          "type": "string",
+          "description": "BenchFlight.asi that produced the run (empty if unreadable); compare with the GitHub release hashes"
+        },
+        "port_binary_sha256": {
+          "type": "string",
+          "description": "host port executable (empty if unreadable)"
+        },
+        "route_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "csv_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "exact bytes of run_NN.csv"
+        },
+        "report_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": " Canonical form: the document without notes and with integrity.report_sha256 = \"\", object keys sorted by their UTF-8 bytes at every level, no whitespace, strings as JSON strings (serde_json escaping), counts as JSON integers (3) and every other number as the shortest decimal that reads back to the same 64-bit float (serde_json / ryu): 60.0, 16.6667, 0.0001, 1e-7, 1e+16; hashed as \"benchflight.run.v1\\n\" followed by that text (report::tests::canonical_numbers_are_written_as_documented)."
+        }
+      }
+    },
     "port_settings": {
       "type": [
         "object",
@@ -1554,55 +1696,6 @@
         }
       },
       "additionalProperties": false
-    },
-    "definitions": {
-      "type": "object",
-      "additionalProperties": {
-        "type": "string"
-      },
-      "description": "plain-language definitions of the derived numbers"
-    },
-    "notes": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      },
-      "description": "free-form annotations; the only member not covered by report_sha256"
-    },
-    "integrity": {
-      "type": "object",
-      "description": "Transparent SHA-256 values (no secret keys). report_sha256 = SHA-256 of 'benchflight.run.v1\\n' + the whole document without `notes` and without integrity.report_sha256, serialised compactly with object keys sorted by their UTF-8 bytes. Check with `BenchFlightRunner verify`.",
-      "required": [
-        "mod_sha256",
-        "port_binary_sha256",
-        "route_sha256",
-        "csv_sha256",
-        "report_sha256"
-      ],
-      "properties": {
-        "mod_sha256": {
-          "type": "string",
-          "description": "BenchFlight.asi that produced the run (empty if unreadable); compare with the GitHub release hashes"
-        },
-        "port_binary_sha256": {
-          "type": "string",
-          "description": "host port executable (empty if unreadable)"
-        },
-        "route_sha256": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "csv_sha256": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$",
-          "description": "exact bytes of run_NN.csv"
-        },
-        "report_sha256": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$",
-          "description": " Canonical form: the document without notes and with integrity.report_sha256 = \"\", object keys sorted by their UTF-8 bytes at every level, no whitespace, strings as JSON strings (serde_json escaping), counts as JSON integers (3) and every other number as the shortest decimal that reads back to the same 64-bit float (serde_json / ryu): 60.0, 16.6667, 0.0001, 1e-7, 1e+16; hashed as \"benchflight.run.v1\\n\" followed by that text (report::tests::canonical_numbers_are_written_as_documented)."
-        }
-      }
     }
   }
 }

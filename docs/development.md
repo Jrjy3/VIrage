@@ -72,6 +72,20 @@ Run `cargo test` and `cargo clippy --release` for the Rust side. After changing 
 
 For collection changes, check the raw format, timestamps and whether partial data remains readable after an interruption. Changes to the in-game measurement path require a reference run under the [project constitution](../.specify/memory/constitution.md). [Spec Kit](https://github.com/github/spec-kit) manages project specifications.
 
+## How the VIrage DLL boots on each port
+
+The direct boot (no save, no front end, no prologue) must patch the title after the port maps it and before its first instruction. The VIrage DLL (built from `crates/asi`, still shipped as `BenchFlight.asi` until #49) gets there in one of two ways, and logs which one as `boot (<timing>)`:
+
+| Port | How it loads the VIrage DLL | Boot timing |
+| --- | --- | --- |
+| Victory | `VICTORY_LOAD_DLLS`, then calls `victory_on_title_mapped` | `port_callback` |
+| Kelvaroq | Its launcher's script hooks, then calls `kelvaroq_on_title_mapped` | `port_callback` |
+| VODKA and other LARP-style ports | `LoadLibrary` of every DLL in the mods folder (`LARP_MODS_DIR`), before mapping the title, with no callback | `entry_gate` |
+
+`entry_gate` (`crates/asi/src/entry_gate.rs`): the worker scans for the title every 10 ms during its first 10 s. While no title code runs yet, it replaces the 5 first bytes of the title's entry point (`sub rsp, 0x28; call`) with a jump to a thunk. The first thread to get there applies the same preparation as a port callback, restores the 5 bytes, and continues into the title's own code. On VODKA 0.7.6 the image appears about 2.8 s before the title's first instruction, while VODKA is still rewriting it, so the direct-boot sites are only patched from the gate.
+
+The callback always wins: when a port also calls `*_on_title_mapped`, the gate finds the title already prepared, logs it and removes itself. The gate is not set when the entry bytes differ or a thread already runs title code; the worker then waits for title code (by thread start address or current instruction pointer) and keeps the save-based path.
+
 ## Publish a release
 
 A release holds `virage-v<version>-win-x64.zip`, the wheel for PyPI, the sources

@@ -48,11 +48,15 @@ const XBOX_WORKER: (usize, &[u8]) = (
         0x43, 0x08,
     ],
 );
-const XBOX_WORKER_NEW: &[u8] = &[
-    0xE8, 0xEF, 0x00, 0x00, 0x00, 0x84, 0xC0, 0x0F, 0x84, 0xAC, 0x00, 0x00, 0x00, 0xE8, 0xBA, 0xDD,
-    0xD2, 0x02, 0x84, 0xC0, 0x74, 0x07, 0x31, 0xC0, 0xE9, 0x95, 0x00, 0x00, 0x00, 0xE8, 0xA2, 0xF9,
-    0x4F, 0x02, 0x48, 0x8D, 0x5C, 0x24, 0x28, 0x48, 0x89, 0xD9, 0x89, 0x43, 0x08, 0x90, 0x90,
-];
+// Written at 0x28D1F49, over `mov edx; mov rcx; xor r8d` only: `call helper;
+// test al, al; jz +7; xor eax, eax; jmp`. `jz` lands on the title's own
+// `xor edi, edi; call 0x144DD1900` at 0x28D1F59, left where it was, so a
+// thread already inside that call returns to the instruction it expects even
+// when the patch is written live or rolled back (#52).
+const XBOX_WORKER_NEW: (usize, &[u8]) = (
+    0x28D1F49,
+    &[0xE8, 0xBA, 0xDD, 0xD2, 0x02, 0x84, 0xC0, 0x74, 0x07, 0x31, 0xC0, 0xE9, 0x95, 0x00, 0x00, 0x00],
+);
 const XBOX_HELPER: (usize, &[u8]) = (
     0x55FFD08,
     &[
@@ -76,9 +80,12 @@ const FILE_WORKER: (usize, &[u8]) = (
         0x02,
     ],
 );
+// Written over the 26 bytes before the title's call at 0x28D2233, which stays
+// in place for the same reason (#52): `call helper; test al, al; jz` to that
+// call; `mov dword [rsi], 5; mov edi, 1; jmp`; a 4-byte NOP.
 const FILE_WORKER_NEW: &[u8] = &[
-    0xE8, 0x67, 0xD0, 0xD2, 0x02, 0x84, 0xC0, 0x74, 0x0D, 0xC7, 0x06, 0x05, 0x00, 0x00, 0x00, 0xBF,
-    0x01, 0x00, 0x00, 0x00, 0xEB, 0x2D, 0xE8, 0xEC, 0xA9, 0x57, 0x02, 0x90, 0x90, 0x90, 0x90,
+    0xE8, 0x67, 0xD0, 0xD2, 0x02, 0x84, 0xC0, 0x74, 0x11, 0xC7, 0x06, 0x05, 0x00, 0x00, 0x00, 0xBF,
+    0x01, 0x00, 0x00, 0x00, 0xEB, 0x2D, 0x0F, 0x1F, 0x40, 0x00,
 ];
 const FILE_HELPER: (usize, &[u8]) = (
     0x55FF285,
@@ -178,7 +185,7 @@ pub fn install(base: usize) -> bool {
         && write(base + SAVE_CATALOG.0, &EMPTY_CATALOG)
         && write(base + XBOX_HELPER.0, XBOX_HELPER_NEW)
         && write(base + FILE_HELPER.0, FILE_HELPER_NEW)
-        && write(base + XBOX_WORKER.0, XBOX_WORKER_NEW)
+        && write(base + XBOX_WORKER_NEW.0, XBOX_WORKER_NEW.1)
         && write(base + FILE_WORKER.0, FILE_WORKER_NEW)
         && write(base + HUD_RENDER.0, &NOP5);
     if !written {
@@ -187,4 +194,42 @@ pub fn install(base: usize) -> bool {
     std::thread::spawn(wrap_start_script);
     eprintln!("virage: startup screens, script fade-outs, saves, save writes and HUD disabled");
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where a short `jz` at offset `jz` of `patch` lands, as an offset.
+    fn short_jump_target(patch: &[u8], jz: usize) -> usize {
+        assert_eq!(patch[jz], 0x74, "jz rel8 expected");
+        jz + 2 + usize::from(patch[jz + 1])
+    }
+
+    #[test]
+    fn the_worker_patches_leave_the_titles_calls_where_they_were() {
+        // XBOX worker: the title's `xor edi, edi; call 0x144DD1900` at 0x28D1F59.
+        let (site, original) = XBOX_WORKER;
+        let (at, patch) = XBOX_WORKER_NEW;
+        let call = 0x28D1F59 - site;
+        assert_eq!(&original[call..call + 3], &[0x31, 0xFF, 0xE8]);
+        assert!(at >= site && at - site + patch.len() <= call, "the patch overwrites the call");
+        assert_eq!(at - site + short_jump_target(patch, 7), call);
+        assert_eq!(&patch[..5], &[0xE8, 0xBA, 0xDD, 0xD2, 0x02]);
+        // The helper the patch calls: 0x28D1F4E + rel32 = XBOX_HELPER.
+        let rel = i32::from_le_bytes(patch[1..5].try_into().unwrap());
+        assert_eq!((at + 5).wrapping_add_signed(rel as isize), XBOX_HELPER.0);
+
+        // File worker: the title's call at 0x28D2233 (offset 26).
+        let (site, original) = FILE_WORKER;
+        let call = 0x28D2233 - site;
+        assert_eq!(original[call], 0xE8);
+        assert!(FILE_WORKER_NEW.len() <= call, "the patch overwrites the call");
+        assert_eq!(short_jump_target(FILE_WORKER_NEW, 7), call);
+        let rel = i32::from_le_bytes(FILE_WORKER_NEW[1..5].try_into().unwrap());
+        assert_eq!((site + 5).wrapping_add_signed(rel as isize), FILE_HELPER.0);
+        // The jump past the save load still lands at the same place.
+        assert_eq!(FILE_WORKER_NEW[20], 0xEB);
+        assert_eq!(20 + 2 + usize::from(FILE_WORKER_NEW[21]), 67);
+    }
 }

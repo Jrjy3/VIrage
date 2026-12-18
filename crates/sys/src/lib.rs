@@ -9,7 +9,11 @@
 //!   `qpc_ns` collector contract.
 //! - Privacy-by-construction background-load sampling ([`background`]).
 
-use windows_sys::Win32::Foundation::HMODULE;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+};
 use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
@@ -88,6 +92,63 @@ pub fn qpc_now_ns() -> Option<u64> {
     qpc_ticks_to_ns(ticks, freq)
 }
 
+/// Win32 Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so
+/// any child process tree (including wrapper launchers and their spawned title
+/// processes) terminates automatically when the job is dropped or the runner
+/// exits unexpectedly.
+pub struct ProcessJob {
+    handle: HANDLE,
+}
+
+// SAFETY: a Win32 job object handle is process-wide and safe to send across threads.
+unsafe impl Send for ProcessJob {}
+
+impl ProcessJob {
+    /// Creates an anonymous job object that kills all assigned processes when
+    /// its last handle closes.
+    pub fn kill_on_close() -> Option<Self> {
+        // SAFETY: creating an anonymous job object with default security attributes.
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return None;
+        }
+        // SAFETY: `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` is a plain Win32 POD struct.
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: `handle` is valid and `info` has exact size `size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()`.
+        let ok = unsafe {
+            SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if ok == 0 {
+            // SAFETY: closing the handle we just created.
+            unsafe { CloseHandle(handle) };
+            return None;
+        }
+        Some(Self { handle })
+    }
+
+    /// Assigns a process handle (e.g. `Child::as_raw_handle()`) to this job.
+    pub fn assign_raw_process(&self, process_handle: *mut std::ffi::c_void) -> bool {
+        if process_handle.is_null() {
+            return false;
+        }
+        // SAFETY: `self.handle` is a valid job object handle and caller provides a live process handle.
+        unsafe { AssignProcessToJobObject(self.handle, process_handle as HANDLE) != 0 }
+    }
+}
+
+impl Drop for ProcessJob {
+    fn drop(&mut self) {
+        // SAFETY: closing the owned job object handle terminates any remaining child processes.
+        unsafe { CloseHandle(self.handle) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +176,9 @@ mod tests {
         assert_eq!(path.last(), Some(&0));
         let text = String::from_utf16_lossy(&path[..path.len() - 1]).to_ascii_lowercase();
         assert!(text.ends_with("\\pdh.dll"), "{text}");
+
+        let job = ProcessJob::kill_on_close().expect("CreateJobObjectW");
+        assert!(!job.assign_raw_process(std::ptr::null_mut()));
+        drop(job);
     }
 }

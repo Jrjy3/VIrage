@@ -461,10 +461,16 @@ pub fn verify_build(m: &impl Memory, image: Image) -> BuildCheck {
     }
 }
 
-/// Patient polling (roadmap A1): repeats [`discover_with_hint`] with a growing
-/// pause (0.25 s up to 2 s) until the image is found, `wait_s` elapses (`0` =
-/// forever) or `stop()` is set. The full anchor scan runs on every fourth
-/// pass only. `now_s` and `sleep` are injected for tests.
+/// Fast polling window at start-up (seconds) and its delay between passes.
+const EARLY_SCAN_S: f64 = 10.0;
+const EARLY_DELAY_S: f64 = 0.01;
+
+/// Patient polling (roadmap A1): repeats [`discover_with_hint`] until the
+/// image is found, `wait_s` elapses (`0` = forever) or `stop()` is set. For
+/// the first [`EARLY_SCAN_S`] seconds it polls every [`EARLY_DELAY_S`] with
+/// the full anchor scan on every pass, so an entry gate (#68) lands before
+/// the title starts; then the pause grows up to 2 s and the anchor scan runs
+/// on every fourth pass only. `now_s` and `sleep` are injected for tests.
 #[allow(clippy::too_many_arguments)]
 pub fn wait_for_image(
     m: &impl Memory,
@@ -477,11 +483,14 @@ pub fn wait_for_image(
     mut on_status: impl FnMut(&str),
 ) -> Result<Image, String> {
     let start = now_s();
-    let mut delay = 0.25f64;
+    let mut delay = EARLY_DELAY_S;
     let mut pass = 0u32;
     let mut last = Probe::NotFound;
     loop {
-        let probe = discover_with_hint(m, port_hint(), module_handle(), pass.is_multiple_of(4));
+        // The first seconds matter for ports without a mapped-title callback
+        // (#68): scan often, so the entry gate lands before the title starts.
+        let early = now_s() - start < EARLY_SCAN_S;
+        let probe = discover_with_hint(m, port_hint(), module_handle(), early || pass.is_multiple_of(4));
         match probe {
             Probe::Found(img) => return Ok(img),
             p if p != last => {
@@ -512,7 +521,7 @@ pub fn wait_for_image(
             });
         }
         sleep(Duration::from_secs_f64(delay));
-        delay = (delay * 1.5).min(2.0);
+        delay = if now_s() - start < EARLY_SCAN_S { EARLY_DELAY_S } else { (delay * 1.5).min(2.0) };
         pass += 1;
     }
 }
@@ -900,8 +909,8 @@ pub(crate) mod tests {
         assert_eq!(passes.get(), 4);
         assert_eq!(statuses.len(), 1, "status is logged once per change: {statuses:?}");
         assert!(statuses[0].contains("code not ready"));
-        // Backoff: 0.25 + 0.375 + 0.5625 + 0.84375 s.
-        assert!((clock.get() - 2.03125).abs() < 1e-9);
+        // Fast start-up polling (#68): 4 passes of EARLY_DELAY_S.
+        assert!((clock.get() - 4.0 * EARLY_DELAY_S).abs() < 1e-9);
         drop(ready);
 
         // Nothing there: a clear error after `wait_s`, with backoff capped at 2 s.

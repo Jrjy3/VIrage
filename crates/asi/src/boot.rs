@@ -26,7 +26,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcessId, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcessId, OpenThread, THREAD_QUERY_INFORMATION,
 };
 
 use crate::hook;
@@ -41,6 +41,10 @@ pub enum BootTiming {
     PortMappedCallback,
     /// From the worker thread after waiting for the image (fallback path).
     WorkerFallback,
+    /// From the one-shot gate on the title's entry point, on the title's own
+    /// start-up thread before its first instruction (ports without a
+    /// mapped-title callback, #68).
+    EntryGate,
 }
 
 impl BootTiming {
@@ -48,7 +52,13 @@ impl BootTiming {
         match self {
             Self::PortMappedCallback => "port_callback",
             Self::WorkerFallback => "worker_fallback",
+            Self::EntryGate => "entry_gate",
         }
+    }
+
+    /// Whether this timing runs before the title's first instruction.
+    pub fn before_title_code(self) -> bool {
+        matches!(self, Self::PortMappedCallback | Self::EntryGate)
     }
 }
 
@@ -242,8 +252,8 @@ impl<'a> PatchContext<'a> {
     /// Redirect the sole LEA before the title publishes the slot. The title
     /// still owns initialization, with no polling or competing data write.
     fn redirect_start_script(&self) -> Result<(), String> {
-        if self.timing != BootTiming::PortMappedCallback {
-            return Err("start script writer requires the mapped callback".into());
+        if !self.timing.before_title_code() {
+            return Err("start script writer requires the mapped callback or the entry gate".into());
         }
         let site = direct::START_SCRIPT_WRITER;
         let mut lea: [u8; 7] = site.bytes.try_into().expect("lea rdx,[rip+disp32]");
@@ -661,7 +671,7 @@ pub fn verify_and_apply(
             notes: Vec::new(),
         });
     };
-    if timing == BootTiming::WorkerFallback && patcher.requires_mapped_callback() {
+    if !timing.before_title_code() && patcher.requires_mapped_callback() {
         return Ok(PreparedTitle {
             check,
             boot_sites: Vec::new(),
@@ -884,7 +894,9 @@ pub fn title_code_running(base: usize, size: usize) -> bool {
         let mut ok = Thread32First(snap, &mut te) != 0;
         while ok && !found {
             if te.th32OwnerProcessID == pid {
-                let h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, te.th32ThreadID);
+                // ThreadQuerySetWin32StartAddress needs THREAD_QUERY_INFORMATION; with the
+                // limited right the query always fails (#89).
+                let h = OpenThread(THREAD_QUERY_INFORMATION, 0, te.th32ThreadID);
                 if !h.is_null() {
                     let mut start = 0usize;
                     let status = query(

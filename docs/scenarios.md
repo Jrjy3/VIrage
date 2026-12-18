@@ -6,7 +6,7 @@ conditions and one or more measured passes. Use `--track atlantic`,
 
 | Built-in track | Passes |
 | --- | --- |
-| [VIrage reference](../tracks/virage-reference.toml) | The common baseline, flown by the camera alone (`motion = "camera"`): four zones from [`tracks/zones/`](../tracks/zones/), about 300 m at 5 m/s each (51–60 s), then a recorded walk through Jason's house (46 s), half at 12:00 and half at 22:00; then a fast drive, 8.6 km at 180 km/h (172 s: 12:00 and 22:00 every 30 s, then 22:00 from 90 s) |
+| [VIrage reference](../tracks/virage-reference.toml) | The common baseline, flown by the camera alone (`motion = "camera"`): four zones from [`tracks/zones/`](../tracks/zones/), about 300 m at 5 m/s each (51–60 s), then a recorded walk through Jason's house (46 s), half at 12:00 and half at 22:00; then a fast drive of 8.6 km twice, at 150 km/h (206 s) and at 220 km/h (140 s), each half at 12:00 and half at 22:00 |
 | [Atlantic](../tracks/atlantic.toml) | Five-minute solo flyover at 22:00 |
 | [Atlantic day and night](../tracks/atlantic-day-night.toml) | The same route at 12:00 and 22:00, with the same weather |
 
@@ -17,6 +17,16 @@ starts a new game in an empty data folder, and only the first pass's
 `[start_state]` is checked, because the game starts once. There is no retry: if the game crashes
 or a check fails, the pass in progress fails and the run stops there. Passes
 that finished before keep their results.
+
+## Fly a track with the VIrage DLL alone
+
+The in-game DLL can also fly a track without the runner: set `route = tracks\<name>.toml` in its ini (a path below the mod folder; included zones are read from the track's folder). Each pass becomes its own series folder, in order, with a generated `<part>-<pass>.flight` that the verifier checks like any route. The pass keeps VIrage's framing: the same points, 0.6 m eye height, -0.12 rad pitch, a 50° field of view, and the speed that fills the pass. Hour and weather changes (`hour_after_half`, `weather_after_half`, `hour_changes`) apply during the measured pass and are logged as `environment change during the pass`.
+
+A recorded camera path (`[path]`) is replayed as recorded, without the eye offset, stretched to the pass's duration; the verifier checks every frame against the path itself.
+
+The DLL refuses the whole track, and names the passes, when a pass needs what it cannot do yet: pedestrian or vehicle density, `[environment]` variables (the runner sets them before the game starts) and player anchors. `camera_nudge_s` is not needed, since the DLL drives the camera every frame; the report notes it.
+
+A failed or cancelled pass ends the track. When a launcher names the series folder (`BENCHFLIGHT_SERIES_DIR`), each pass of a multi-pass track writes to its own subfolder, `pass_NN_<name>`. A pass lasts at most 600 s in the DLL, the limit of a `.flight` route, although track files accept up to 3600 s. Without a launcher-set `BENCHMARK_METRICS_DIR`, each pass points it at its own series folder: a collector inside the game that keeps the first folder it read only lands in the first pass, so launchers should set it once for the whole track.
 
 ## Route
 
@@ -190,6 +200,14 @@ replace the path; the rest of the track is kept.
   ~~~powershell
   uv run --locked python path_tool.py fly path-10.csv tracks/zones/fast-drive.toml --speed-kmh 180 --seconds 120
   ~~~
+
+  A pass can then fly the same path at another speed: `speed_mps` (or
+  `seconds`) in the pass stretches the replay to fit, the path and its views
+  unchanged. Without either, the pass keeps the path's own duration.
+  `fast-drive` flies its path at 150 km/h, then at 220 km/h. Above
+  200 km/h the game sometimes fails to spawn vehicles in time, so roads may
+  look emptier in the 220 km/h pass: that is the streaming limit the pass
+  shows, not a fault of the run.
 
 Then include the zone in a track (see below) and run it. The camera goes
 through the samples on a Catmull-Rom curve and turns between them; nothing
