@@ -2862,7 +2862,7 @@ impl CompanionApp {
                                         "1% Low",
                                         "P99 ms",
                                         "Settings Seal",
-                                        "Upscalers",
+                                        "Upscaler DLLs",
                                         "Story Intro",
                                         "Verify",
                                     ] {
@@ -4330,7 +4330,7 @@ fn build_csv_matrix(results: &[SeriesRow]) -> Option<CachedCsvMatrix> {
             rows.iter().map(|r| r.seal.clone()).collect(),
         ),
         make_text_row(
-            "Upscalers",
+            "Upscaler DLLs",
             rows.iter().map(|r| r.upscalers.clone()).collect(),
         ),
         make_text_row(
