@@ -136,7 +136,7 @@ def test_background_load_keeps_virage_semantics(gpu, overloaded):
     monitor.rows.put((123, json.dumps(line)))
     monitor.log_file = io.StringIO()
     limits = Namespace(max_background_cpu=15, max_background_gpu=20)
-    entry = monitor.sample("capture", limits)
+    entry = monitor.sample("session", limits)
     assert entry["overloaded"] is overloaded
     assert entry["qpc_ns"] == 123
     assert entry["background_cpu_percent"] == pytest.approx(5)
@@ -182,8 +182,24 @@ def test_slow_counters_are_awaited_once(monkeypatch):
     limits = Namespace(max_background_cpu=15, max_background_gpu=20, idle_timeout=30)
     monitor.wait_for_idle(limits)
     with pytest.raises(record.RunFailure, match="stopped responding"):
-        monitor.sample("capture", limits)
+        monitor.sample("session", limits)
     assert waits == [60, 12, 12]
+
+
+def test_counters_get_longer_while_the_game_starts():
+    waits = []
+
+    class Rows:
+        def get(self, timeout):
+            waits.append(timeout)
+            return (1, '{"background_cpu_pct": 0, "background_gpu_pct": 0}')
+
+    monitor = object.__new__(record.LoadMonitor)
+    monitor.rows, monitor.log_file = Rows(), io.StringIO()
+    limits = Namespace(max_background_cpu=15, max_background_gpu=20)
+    monitor.sample("startup", limits)
+    monitor.sample("session", limits)
+    assert waits == [300, 12]
 
 
 def test_exit_codes_match_the_documentation():
