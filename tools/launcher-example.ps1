@@ -46,6 +46,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $Package = (Resolve-Path $Package).Path
+$Port = (Resolve-Path $Port).Path
 $runner = Join-Path $Package 'BenchFlightRunner.exe'
 $rel = $Track -replace '/', '\'
 if ([IO.Path]::IsPathRooted($rel) -or $rel -match '(^|\\)\.\.(\\|$)') { throw '-Track must be relative, without ..' }
@@ -77,7 +78,9 @@ $environment = @{
 }
 foreach ($k in $environment.Keys) { [Environment]::SetEnvironmentVariable($k, $environment[$k], 'Process') }
 Write-Host "Run folder: $run"
-$process = Start-Process -FilePath $Port -ArgumentList $PortArgs -WorkingDirectory (Split-Path $Port) -PassThru -NoNewWindow
+$startParams = @{ FilePath = $Port; WorkingDirectory = (Split-Path $Port); PassThru = $true; NoNewWindow = $true }
+if ($PortArgs -ne '') { $startParams.ArgumentList = $PortArgs }
+$process = Start-Process @startParams
 $null = $process.Handle  # keeps the handle, so ExitCode is readable after the exit
 if (-not $process.WaitForExit($TimeoutMinutes * 60 * 1000)) {
     Stop-Process -Id $process.Id -Force
@@ -102,7 +105,9 @@ if ($documents.Count -eq 0) {
     & $runner verify $series | Write-Host
     if ($LASTEXITCODE -ne 0) { $failures += "BenchFlightRunner verify exit $LASTEXITCODE" }
     if ($rel -like '*.toml') {
-        $expected = (& $runner resolve-track (Join-Path $mods $rel) --json | Out-String | ConvertFrom-Json).track_sha256
+        $resolved = & $runner resolve-track (Join-Path $mods $rel) --json
+        if ($LASTEXITCODE -ne 0) { throw "BenchFlightRunner resolve-track exit $LASTEXITCODE" }
+        $expected = ($resolved | Out-String | ConvertFrom-Json).track_sha256
         foreach ($doc in $documents) {
             $notes = (Get-Content $doc.FullName -Raw | ConvertFrom-Json).notes
             if (-not ($notes | Where-Object { $_ -like "*(track_sha256 $expected)*" })) {

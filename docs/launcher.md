@@ -48,8 +48,8 @@ Set these in the game's environment. They override `BenchFlight.ini`:
 | `BENCHFLIGHT_EXIT` | `1` | End the game when the series is done, with an exit code (below) |
 | `BENCHFLIGHT_ROUTE` | `tracks/virage-reference.toml`, `routes/city_60s.flight`, … | What to fly. **Relative to the DLL folder, without `..`.** An absolute path is ignored with a warning, and the DLL then flies `city_60s` |
 | `BENCHFLIGHT_SERIES_DIR` | The run folder (absolute, local drive) | The DLL writes the series there instead of `BenchFlight\results\…` next to it |
-| `BENCHFLIGHT_RUNS` | `1` to `10` | Measured runs (optional; INI default otherwise) |
-| `BENCHFLIGHT_WARMUP_RUNS` | `0`, `1`, … | Unmeasured runs first (optional) |
+| `BENCHFLIGHT_RUNS` | `0` to `100` | Measured runs; `0` runs prewarming only (optional; INI default otherwise) |
+| `BENCHFLIGHT_WARMUP_RUNS` | `0`, `1`, or `auto` | Unmeasured runs first (optional) |
 | `BENCHMARK_RUN_DIR` | The run folder | The DLL appends a line to `virage-loaded.txt` there as soon as it loads: proof it was loaded, and how |
 | `BENCHMARK_METRICS_DIR` | Optional | Your own collector folder (see [Collector contract](collectors.md)); default `<series>/metrics` |
 | `BENCHMARK_PORT_MANIFEST` | Optional | Your `port.json` (see [Port settings](port-settings.md)) |
