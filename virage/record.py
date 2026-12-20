@@ -260,7 +260,7 @@ class LoadMonitor:
                 rows.put((time.perf_counter_ns(), row))
         rows.put(None)
 
-    def sample(self, phase, args):
+    def sample(self, phase, args, wait=None):
         if phase == "startup":
             timeout = self.STARTUP_SAMPLE_SECONDS
         elif self.started:
@@ -268,8 +268,10 @@ class LoadMonitor:
         else:
             timeout = self.FIRST_SAMPLE_SECONDS
         try:
-            received = self.rows.get(timeout=timeout)
+            received = self.rows.get(timeout=timeout if wait is None else wait)
         except queue.Empty as error:
+            if wait is not None:
+                return None
             raise RunFailure("tooling", "Windows load counters stopped responding") from error
         if received is None:
             raise RunFailure("tooling", "Windows load counters unavailable; see load.stderr.log")
@@ -428,6 +430,7 @@ def wait_for_session(game, run, args, passes, monitor, report):
     hook_deadline = time.monotonic() + HOOK_TIMEOUT_SECONDS
     # The first pass may wait for the game to load; each next one, for the previous.
     deadline = time.monotonic() + args.startup_timeout
+    last_sample = time.monotonic()
     seen = 0
     while True:
         if hook_deadline and (run / "virage-loaded.txt").is_file():
@@ -482,7 +485,15 @@ def wait_for_session(game, run, args, passes, monitor, report):
                 "Victory could not write a game save; the game's save-failed screen "
                 f"blocks the run ({failure[:160]}). See docs/troubleshooting.md",
             )
-        samples.append(monitor.sample("session" if seen else "startup", args))
+        phase = "session" if seen else "startup"
+        timeout = monitor.SAMPLE_SECONDS if seen else monitor.STARTUP_SAMPLE_SECONDS
+        remaining = timeout - (time.monotonic() - last_sample)
+        if remaining <= 0:
+            raise RunFailure("tooling", "Windows load counters stopped responding")
+        sample = monitor.sample(phase, args, wait=min(1, remaining))
+        if sample is not None:
+            samples.append(sample)
+            last_sample = time.monotonic()
 
 
 def document_pass(document):
