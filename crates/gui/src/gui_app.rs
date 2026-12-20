@@ -28,9 +28,9 @@ use crate::gui_theme::{
     Icon, Palette, Tone, apply_theme, build_app_icon, callout_frame, card_frame, console_frame,
     danger_button, empty_state, eyebrow_label, field_label, font_bold, font_mono, font_regular,
     font_semibold, hairline, help_tip, icon_button, install_system_fonts, kpi_tile, link_pill,
-    meter_bar, mini_icon_button, nav_pill, paint_brand_emblem, paint_icon, pill_badge,
-    primary_button, progress_bar, secondary_button, section_header, status_dot, step_badge,
-    well_frame,
+    meter_bar, mini_icon_button, mode_toggle, nav_pill, paint_brand_emblem, paint_icon,
+    pill_badge, primary_button, progress_bar, secondary_button, section_header, status_dot,
+    step_badge, well_frame,
 };
 use crate::installer::{
     check_target_safe, find_source_asi, install_mod, list_ini_backups, restore_latest_ini_backup,
@@ -297,6 +297,7 @@ struct CompanionApp {
     cached_target_key: (String, String),
     cached_target_safety: Result<(), String>,
     cached_backups: Vec<PathBuf>,
+    cached_target_asi_installed: bool,
     cached_target_dirty: bool,
     // Cached Tab 2 Launch Plan preview (zero per-frame filesystem stat / plan rebuild).
     cached_plan_key: Option<PlanCacheKey>,
@@ -385,6 +386,7 @@ impl CompanionApp {
             cached_target_key: (String::new(), String::new()),
             cached_target_safety: Err("mods folder path is empty".to_owned()),
             cached_backups: Vec::new(),
+            cached_target_asi_installed: false,
             cached_target_dirty: true,
             cached_plan_key: None,
             cached_plan_steps: Err("no profile selected".to_owned()),
@@ -558,8 +560,119 @@ impl CompanionApp {
         } else {
             Vec::new()
         };
+        self.cached_target_asi_installed =
+            mods_path.is_dir() && mods_path.join("BenchFlight.asi").is_file();
         self.cached_target_key = key;
         self.cached_target_dirty = false;
+    }
+
+    fn install_active_profile(&mut self, mods_path: &Path, game_opt: Option<&Path>) {
+        let src = PathBuf::from(self.source_asi_path.trim());
+        let ini_cfg = self.config.settings.to_config();
+        let tag = Self::timestamp_slug();
+        match install_mod(&src, mods_path, game_opt, &ini_cfg, &tag) {
+            Ok(rep) => {
+                let bak_note = rep.backup_path.as_ref().map_or_else(
+                    || "no new backup needed".to_owned(),
+                    |b| format!("backed up prior INI to {}", b.display()),
+                );
+                let line = format!(
+                    "Installed {} ({} routes, sha256 {}..., {bak_note})",
+                    rep.asi_path.display(),
+                    rep.routes_written,
+                    &rep.asi_sha256[..12]
+                );
+                self.install_log.push(line.clone());
+                self.set_ok(line);
+            }
+            Err(e) => {
+                self.install_log.push(format!("INSTALL ERROR: {e}"));
+                self.set_err(e);
+            }
+        }
+        self.cached_target_dirty = true;
+    }
+
+    fn uninstall_active_profile(&mut self, mods_path: &Path, game_opt: Option<&Path>) {
+        match uninstall_mod(mods_path, game_opt, true) {
+            Ok(rep) => {
+                let msg = format!(
+                    "Uninstalled: asi_removed={}, routes_removed={}, routes_preserved={}, ini_restored={}, ini_removed={}, ini_preserved={}",
+                    rep.removed_asi,
+                    rep.removed_routes,
+                    rep.preserved_modified_routes,
+                    rep.restored_backup.is_some(),
+                    rep.removed_ini,
+                    rep.preserved_modified_ini
+                );
+                self.install_log.push(msg.clone());
+                self.set_ok(msg);
+            }
+            Err(e) => {
+                self.install_log.push(format!("UNINSTALL ERROR: {e}"));
+                self.set_err(e);
+            }
+        }
+        self.cached_target_dirty = true;
+    }
+
+    fn start_report_for_dirs(&mut self, dirs: Vec<PathBuf>) {
+        if dirs.is_empty() || self.pending_report.is_some() {
+            return;
+        }
+        let out = if dirs.len() == 1 {
+            dirs[0].join("report.html")
+        } else {
+            self.config
+                .effective_results_root()
+                .join(format!("ab_report_{}.html", Self::timestamp_slug()))
+        };
+        match verified_local_path(&out) {
+            Ok(safe_out) => {
+                let slot: PendingResult<Result<ReportOutcome, String>> =
+                    Arc::new(Mutex::new(None));
+                let slot_bg = Arc::clone(&slot);
+                thread::spawn(move || {
+                    let res = generate_report_for_folders(&dirs, &safe_out);
+                    if let Ok(mut guard) = slot_bg.lock() {
+                        *guard = Some(res);
+                    }
+                });
+                self.pending_report = Some(slot);
+                self.set_ok("Building report.html in background...");
+            }
+            Err(e) => self.set_err(e),
+        }
+    }
+
+    fn start_single_benchmark_series(&mut self, host_is_busy: bool, idle_waiting: bool) {
+        if self.config.idle_limits.block_launch_when_busy && host_is_busy {
+            if idle_waiting {
+                self.set_err("Launch blocked: waiting for initial host idle counter sample");
+            } else {
+                self.set_err("Launch blocked: host background load exceeds idle thresholds");
+            }
+        } else if let Some(profile) = self.config.active_profile().cloned() {
+            let settings = self.config.settings.clone();
+            if let Err(e) = self.launch_job(&profile, &settings, None) {
+                self.set_err(e);
+            }
+        }
+    }
+
+    fn cancel_active_run_or_queue(&mut self, is_running: bool) {
+        if self.queue_waiting_idle && !is_running {
+            self.queue_waiting_idle = false;
+            self.queue_running = false;
+            self.set_err("Queue stopped (cancelled while waiting for host idle)");
+        } else {
+            if let Some(r) = &self.runner {
+                r.request_cancel();
+            } else {
+                self.queue_running = false;
+            }
+            self.set_err("Cancellation requested...");
+        }
     }
 
     fn timestamp_slug() -> String {
@@ -812,36 +925,31 @@ impl CompanionApp {
 
     fn ui_header(&mut self, ctx: &egui::Context, ui: &mut Ui, p: &Palette) {
         let avail_w = ui.available_width();
-        let compact = avail_w < 1340.0;
-        let two_row = avail_w < 1100.0;
+        let compact = avail_w < 1380.0;
+        let two_row = self.config.advanced_mode && avail_w < 1240.0;
         let mut clicked_url: Option<&'static str> = None;
+        let mut open_about = false;
 
         let render_brand = |ui: &mut Ui| {
-            paint_brand_emblem(ui, 30.0, p);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                paint_brand_emblem(ui, 30.0, p);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.label(RichText::new("VI").font(font_bold(17.5)).color(p.accent));
                     ui.label(
-                        RichText::new("VIrage × BenchFlight")
-                            .font(font_bold(15.5))
+                        RichText::new("rage")
+                            .font(font_bold(17.5))
                             .color(p.text_primary),
                     );
-                    pill_badge(
-                        ui,
-                        p,
-                        concat!("v", env!("CARGO_PKG_VERSION")),
-                        Tone::Accent,
-                        false,
-                    );
                 });
-                if !compact {
-                    ui.label(
-                        RichText::new("Companion Benchmark Suite")
-                            .font(font_regular(11.0))
-                            .color(p.text_dim),
-                    );
-                }
+                pill_badge(
+                    ui,
+                    p,
+                    concat!("v", env!("CARGO_PKG_VERSION")),
+                    Tone::Neutral,
+                    false,
+                );
             });
         };
 
@@ -849,7 +957,7 @@ impl CompanionApp {
             Frame::new()
                 .fill(p.bg_canvas)
                 .stroke(Stroke::new(1.0_f32, p.border_subtle))
-                .corner_radius(CornerRadius::same(10))
+                .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::same(3))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -889,12 +997,15 @@ impl CompanionApp {
 
         let mut want_save = false;
         let mut toggle_theme = false;
+        let mut mode_changed = false;
 
         let render_right_utils = |dirty: bool,
                                   dark_mode: bool,
+                                  advanced_mode: bool,
                                   clicked_url: &mut Option<&'static str>,
                                   want_save: &mut bool,
                                   toggle_theme: &mut bool,
+                                  open_about: &mut bool,
                                   ui: &mut Ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 7.0;
@@ -907,6 +1018,10 @@ impl CompanionApp {
                 };
                 if icon_button(ui, p, theme_icon, theme_tip) {
                     *toggle_theme = true;
+                }
+
+                if !advanced_mode && icon_button(ui, p, Icon::Info, "About & Credits") {
+                    *open_about = true;
                 }
 
                 if dirty {
@@ -945,37 +1060,56 @@ impl CompanionApp {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
                     render_brand(ui);
+                    mode_changed |= mode_toggle(ui, p, &mut self.config.advanced_mode);
                     render_right_utils(
                         self.dirty,
                         self.config.dark_mode,
+                        self.config.advanced_mode,
                         &mut clicked_url,
                         &mut want_save,
                         &mut toggle_theme,
+                        &mut open_about,
                         ui,
                     );
                 });
-                ui.horizontal(|ui| {
-                    render_nav(&mut self.tab, ui);
-                });
+                if self.config.advanced_mode {
+                    ui.horizontal(|ui| {
+                        render_nav(&mut self.tab, ui);
+                    });
+                }
             });
         } else {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 render_brand(ui);
-                ui.add_space(if compact { 4.0 } else { 10.0 });
-                render_nav(&mut self.tab, ui);
+                mode_changed |= mode_toggle(ui, p, &mut self.config.advanced_mode);
+                if self.config.advanced_mode {
+                    ui.add_space(if compact { 2.0 } else { 6.0 });
+                    render_nav(&mut self.tab, ui);
+                }
                 render_right_utils(
                     self.dirty,
                     self.config.dark_mode,
+                    self.config.advanced_mode,
                     &mut clicked_url,
                     &mut want_save,
                     &mut toggle_theme,
+                    &mut open_about,
                     ui,
                 );
             });
         }
 
+        if open_about {
+            self.config.advanced_mode = true;
+            self.tab = Tab::About;
+            self.dirty = true;
+        }
+        if mode_changed {
+            self.dirty = true;
+        }
         if toggle_theme {
             self.config.dark_mode = !self.config.dark_mode;
             apply_theme(ctx, self.config.dark_mode);
@@ -987,6 +1121,842 @@ impl CompanionApp {
         }
         if let Some(url) = clicked_url {
             self.open_link(url);
+        }
+    }
+
+    /// Guided 4-step default experience (`Simple` mode): lets a player go from
+    /// fresh port setup to a verified `report.html` on one calm, focused page.
+    fn ui_simple_view(&mut self, ui: &mut Ui, p: &Palette) {
+        let is_running = self.runner.as_ref().is_some_and(SeriesRunner::is_running);
+        let queue_busy = self.queue_running || self.queue_waiting_idle;
+
+        // Evaluate current host idle readiness from the background 1 Hz sampler.
+        let idle_args = self.idle_args();
+        let latest_idle = self.idle_monitor.latest();
+        let (idle_waiting, host_is_busy, host_badge_label, host_badge_tone) = if is_running {
+            (false, false, "Benchmark Running", Tone::Accent)
+        } else {
+            match &latest_idle {
+                Some(Ok(sample)) => {
+                    let (ok, _) = evaluate_idle(sample, &idle_args);
+                    if ok {
+                        (false, false, "Host Ready", Tone::Success)
+                    } else {
+                        (false, true, "Host Busy", Tone::Warning)
+                    }
+                }
+                Some(Err(_)) => (false, false, "Host Telemetry N/A", Tone::Neutral),
+                None => (true, true, "Sampling Host...", Tone::Neutral),
+            }
+        };
+
+        // Refresh cached plan & target safety only when inputs changed.
+        self.refresh_plan_cache_if_needed();
+        let (mods_snapshot, game_snapshot, exe_filled) = self
+            .config
+            .active_profile()
+            .map(|pr| {
+                (
+                    pr.mods_dir.clone(),
+                    pr.game_dir.clone(),
+                    !pr.port_exe.trim().is_empty(),
+                )
+            })
+            .unwrap_or_default();
+        self.refresh_target_cache_if_needed(&mods_snapshot, &game_snapshot);
+
+        let setup_ready = exe_filled && self.cached_target_safety.is_ok();
+        let asi_installed = self.cached_target_asi_installed;
+        let plan_ready = self.cached_plan_steps.is_ok();
+        let has_result = !self.results.is_empty();
+
+        // Compact intro header row
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(10.0, 4.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(
+                    RichText::new("Quick Benchmark")
+                        .font(font_bold(18.0))
+                        .color(p.text_primary),
+                );
+                ui.label(
+                    RichText::new(
+                        "Set your port paths, install the mod, launch a verified series, and inspect the result.",
+                    )
+                    .font(font_regular(12.5))
+                    .color(p.text_secondary),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                help_tip(
+                    ui,
+                    p,
+                    "Host Idle Check",
+                    "VIrage monitors background CPU/GPU load before launching so heavy updates or renders do not skew your FPS numbers. You can tune thresholds in Advanced mode.",
+                );
+                pill_badge(ui, p, host_badge_label, host_badge_tone, is_running);
+            });
+        });
+
+        ui.add_space(12.0);
+
+        let mut profile_changed = false;
+        let mut settings_changed = false;
+        let mut switch_to_advanced_tab: Option<Tab> = None;
+
+        // STEP 1 · Setup
+        card_frame(p).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                step_badge(ui, p, 1, !setup_ready);
+                ui.label(
+                    RichText::new("Setup Port")
+                        .font(font_semibold(14.5))
+                        .color(p.text_primary),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if setup_ready {
+                        pill_badge(ui, p, "Ready", Tone::Success, false);
+                    } else {
+                        pill_badge(ui, p, "Paths Needed", Tone::Warning, false);
+                    }
+                });
+            });
+            ui.add_space(10.0);
+
+            if self.config.profiles.len() > 1 {
+                let active_name = self
+                    .config
+                    .active_profile()
+                    .map_or_else(|| "(none)".to_owned(), |pr| pr.name.clone());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    field_label(ui, p, "Profile");
+                    egui::ComboBox::from_id_salt("simple_profile_select")
+                        .selected_text(&active_name)
+                        .width(240.0)
+                        .show_ui(ui, |ui| {
+                            for idx in 0..self.config.profiles.len() {
+                                let label = self.config.profiles[idx].name.clone();
+                                if ui
+                                    .selectable_value(
+                                        &mut self.config.selected_profile,
+                                        idx,
+                                        label,
+                                    )
+                                    .changed()
+                                {
+                                    profile_changed = true;
+                                }
+                            }
+                        });
+                });
+                ui.add_space(8.0);
+            }
+
+            let avail_w = ui.available_width();
+            let prof = self.config.active_profile_mut();
+
+            if avail_w >= 620.0 {
+                let half = ((avail_w - 14.0) * 0.5).max(200.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(half, 0.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            field_label(ui, p, "Port Executable (.exe)");
+                            if ui
+                                .add_sized(
+                                    [half, 30.0],
+                                    egui::TextEdit::singleline(&mut prof.port_exe)
+                                        .hint_text(r"D:\Ports\Victory\Victory.exe")
+                                        .font(font_mono(12.2)),
+                                )
+                                .changed()
+                            {
+                                profile_changed = true;
+                            }
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(half, 0.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            field_label(ui, p, "Port Mods Folder");
+                            if ui
+                                .add_sized(
+                                    [half, 30.0],
+                                    egui::TextEdit::singleline(&mut prof.mods_dir)
+                                        .hint_text(r"D:\Ports\Victory\mods")
+                                        .font(font_mono(12.2)),
+                                )
+                                .changed()
+                            {
+                                profile_changed = true;
+                            }
+                        },
+                    );
+                });
+            } else {
+                field_label(ui, p, "Port Executable (.exe)");
+                if ui
+                    .add_sized(
+                        [avail_w, 30.0],
+                        egui::TextEdit::singleline(&mut prof.port_exe)
+                            .hint_text(r"D:\Ports\Victory\Victory.exe")
+                            .font(font_mono(12.2)),
+                    )
+                    .changed()
+                {
+                    profile_changed = true;
+                }
+                ui.add_space(6.0);
+                field_label(ui, p, "Port Mods Folder");
+                if ui
+                    .add_sized(
+                        [avail_w, 30.0],
+                        egui::TextEdit::singleline(&mut prof.mods_dir)
+                            .hint_text(r"D:\Ports\Victory\mods")
+                            .font(font_mono(12.2)),
+                    )
+                    .changed()
+                {
+                    profile_changed = true;
+                }
+            }
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                field_label(ui, p, "Read-Only Game Folder (Optional Guard)");
+                help_tip(
+                    ui,
+                    p,
+                    "Read-Only Game Folder Guard",
+                    "Set your original game directory here to ensure VIrage never writes or deletes any file inside it. All mod files stay isolated in your port's mods folder.",
+                );
+            });
+            if ui
+                .add_sized(
+                    [avail_w, 28.0],
+                    egui::TextEdit::singleline(&mut prof.game_dir)
+                        .hint_text(r"Optional: protected game install directory (never written to)")
+                        .font(font_mono(12.0)),
+                )
+                .changed()
+            {
+                profile_changed = true;
+            }
+
+            if let Err(why) = &self.cached_target_safety {
+                ui.add_space(8.0);
+                callout_frame(p, Tone::Warning).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                        paint_icon(ui.painter(), ir, Icon::Alert, p.amber);
+                        ui.label(
+                            RichText::new(format!("Mods folder check: {why}"))
+                                .font(font_regular(12.0))
+                                .color(p.amber),
+                        );
+                    });
+                });
+            }
+        });
+
+        ui.add_space(12.0);
+
+        // STEP 2 · Install
+        let mods_path = PathBuf::from(mods_snapshot.trim());
+        let game_opt =
+            (!game_snapshot.trim().is_empty()).then(|| PathBuf::from(game_snapshot.trim()));
+        let can_install = self.cached_target_safety.is_ok();
+        let mut do_install = false;
+        let mut do_uninstall = false;
+
+        card_frame(p).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                step_badge(ui, p, 2, setup_ready && !asi_installed);
+                ui.label(
+                    RichText::new("Install Mod")
+                        .font(font_semibold(14.5))
+                        .color(p.text_primary),
+                );
+                help_tip(
+                    ui,
+                    p,
+                    "Non-Destructive Mod Install",
+                    "Copies BenchFlight.asi, shipped routes, and BenchFlight.ini into your port's mods folder while backing up any pre-existing INI first. Uninstall restores your backup and preserves results.",
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if asi_installed {
+                        pill_badge(ui, p, "Installed", Tone::Success, false);
+                    } else if self.cached_source_asi_exists {
+                        pill_badge(ui, p, "Not Installed", Tone::Neutral, false);
+                    } else {
+                        pill_badge(ui, p, "ASI Not Found", Tone::Warning, false);
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                let install_lbl = if asi_installed {
+                    "Update Mod & Routes"
+                } else {
+                    "Install Mod & Routes"
+                };
+                if !asi_installed {
+                    if primary_button(
+                        ui,
+                        p,
+                        install_lbl,
+                        Some(Icon::Check),
+                        can_install && self.cached_source_asi_exists,
+                        false,
+                        34.0,
+                    ) {
+                        do_install = true;
+                    }
+                } else if secondary_button(
+                    ui,
+                    p,
+                    install_lbl,
+                    Some(Icon::Refresh),
+                    can_install && self.cached_source_asi_exists,
+                    34.0,
+                ) {
+                    do_install = true;
+                }
+
+                if danger_button(
+                    ui,
+                    p,
+                    "Uninstall",
+                    Some(Icon::Trash),
+                    can_install && asi_installed,
+                    false,
+                    34.0,
+                ) {
+                    do_uninstall = true;
+                }
+
+                if !self.cached_source_asi_exists {
+                    ui.label(
+                        RichText::new(
+                            "Place BenchFlight.asi next to BenchFlightRunner.exe or configure its path in Advanced -> Profiles.",
+                        )
+                        .font(font_regular(11.8))
+                        .color(p.text_dim),
+                    );
+                } else if let Some(last_line) = self.install_log.last() {
+                    let col = if last_line.contains("ERROR") {
+                        p.rose
+                    } else {
+                        p.text_dim
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(last_line).font(font_mono(11.5)).color(col),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(last_line);
+                }
+            });
+        });
+
+        ui.add_space(12.0);
+
+        // STEP 3 · Run Benchmark
+        let mut do_run = false;
+        let mut do_cancel = false;
+
+        card_frame(p).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                step_badge(ui, p, 3, setup_ready && asi_installed && !is_running);
+                ui.label(
+                    RichText::new("Run Benchmark")
+                        .font(font_semibold(14.5))
+                        .color(p.text_primary),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Ok(steps) = &self.cached_plan_steps {
+                        pill_badge(
+                            ui,
+                            p,
+                            &format!(
+                                "{} step{}",
+                                steps.len(),
+                                if steps.len() == 1 { "" } else { "s" }
+                            ),
+                            Tone::Neutral,
+                            false,
+                        );
+                    }
+                });
+            });
+            ui.add_space(10.0);
+
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(14.0, 8.0);
+
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    field_label(ui, p, "Route");
+                    egui::ComboBox::from_id_salt("simple_route_select")
+                        .selected_text(&self.config.settings.route)
+                        .width(240.0)
+                        .show_ui(ui, |ui| {
+                            for meta in &self.route_meta {
+                                let desc = format!(
+                                    "{}  ({}, {:.0}s)",
+                                    meta.file, meta.mode, meta.duration_s
+                                );
+                                if ui
+                                    .selectable_value(
+                                        &mut self.config.settings.route,
+                                        meta.rel_path.clone(),
+                                        desc,
+                                    )
+                                    .changed()
+                                {
+                                    settings_changed = true;
+                                }
+                            }
+                        });
+                });
+
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        field_label(ui, p, "Settings Preset");
+                        help_tip(
+                            ui,
+                            p,
+                            "Settings Seal Preset",
+                            "VIrage never modifies your in-game graphics settings. Selecting a preset only tells the verifier which reference settings to check for the comparability seal.",
+                        );
+                    });
+                    egui::ComboBox::from_id_salt("simple_preset_select")
+                        .selected_text(self.config.settings.preset.key())
+                        .width(165.0)
+                        .show_ui(ui, |ui| {
+                            for pr in Preset::ALL {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.config.settings.preset,
+                                        pr,
+                                        pr.key(),
+                                    )
+                                    .changed()
+                                {
+                                    settings_changed = true;
+                                }
+                            }
+                        });
+                });
+
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    field_label(ui, p, "Measured Runs");
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        settings_changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut self.config.settings.measured_runs)
+                                    .range(1..=100),
+                            )
+                            .changed();
+                        settings_changed |= ui
+                            .checkbox(&mut self.config.settings.prewarm_first, "Prewarm first")
+                            .changed();
+                        help_tip(
+                            ui,
+                            p,
+                            "Why Prewarm First?",
+                            "Flies the route once before timing starts so shaders and streaming caches warm up. Prewarm is stored separately and never enters your measured FPS averages.",
+                        );
+                    });
+                });
+            });
+
+            if let Some(meta) = self
+                .route_meta
+                .iter()
+                .find(|m| m.rel_path == self.config.settings.route)
+            {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    pill_badge(ui, p, &meta.mode, Tone::Accent, false);
+                    if meta.duration_s > 0.0 {
+                        pill_badge(
+                            ui,
+                            p,
+                            &format!("{:.0}s", meta.duration_s),
+                            Tone::Neutral,
+                            false,
+                        );
+                    }
+                    if meta.speed_kmh > 0.0 {
+                        pill_badge(
+                            ui,
+                            p,
+                            &format!("{:.0} km/h", meta.speed_kmh),
+                            Tone::Neutral,
+                            false,
+                        );
+                    }
+                    if let Some(w) = &meta.weather {
+                        pill_badge(ui, p, w, Tone::Purple, false);
+                    }
+                    if let Some((hh, mm)) = meta.time_of_day {
+                        pill_badge(
+                            ui,
+                            p,
+                            &format!("{hh:02}:{mm:02}"),
+                            Tone::Neutral,
+                            false,
+                        );
+                    }
+                });
+            }
+
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                if primary_button(
+                    ui,
+                    p,
+                    "Run Benchmark",
+                    Some(Icon::Play),
+                    !is_running && !queue_busy && plan_ready,
+                    false,
+                    40.0,
+                ) {
+                    do_run = true;
+                }
+                if (is_running || queue_busy)
+                    && danger_button(ui, p, "Stop", Some(Icon::Stop), true, true, 40.0)
+                {
+                    do_cancel = true;
+                }
+                if let Err(why) = &self.cached_plan_steps {
+                    ui.label(
+                        RichText::new(why)
+                            .font(font_regular(12.0))
+                            .color(p.amber),
+                    );
+                }
+            });
+
+            // Live run progress inline while executing or right after finishing
+            if let Some(r) = &self.runner {
+                let snap = r.snapshot();
+                ui.add_space(10.0);
+                let (state_lbl, state_tone, bar_col) = if snap.running {
+                    ("RUNNING", Tone::Accent, p.accent)
+                } else if snap.cancelled {
+                    ("CANCELLED", Tone::Warning, p.amber)
+                } else if snap.finished_ok == Some(true) {
+                    ("FINISHED OK", Tone::Success, p.emerald)
+                } else {
+                    ("ERROR", Tone::Danger, p.rose)
+                };
+                ui.horizontal(|ui| {
+                    pill_badge(ui, p, state_lbl, state_tone, snap.running);
+                    ui.label(
+                        RichText::new(format!(
+                            "Step {} of {}",
+                            snap.current_step, snap.total_steps
+                        ))
+                        .font(font_semibold(12.2))
+                        .color(p.text_primary),
+                    );
+                    if let Some(last) = snap.log.last() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(last)
+                                    .font(font_mono(11.5))
+                                    .color(p.text_dim),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(last);
+                    }
+                });
+                ui.add_space(5.0);
+                let frac = if snap.total_steps > 0 {
+                    (snap.current_step as f32) / (snap.total_steps as f32)
+                } else {
+                    0.0
+                };
+                progress_bar(ui, p, frac, bar_col);
+            }
+        });
+
+        ui.add_space(12.0);
+
+        // STEP 4 · Latest Result
+        let latest_row = self.results.first().cloned();
+        let report_busy = self.pending_report.is_some();
+        let scan_busy = self.pending_scan.is_some();
+        let mut do_open_report: Option<PathBuf> = None;
+        let mut do_open_folder: Option<PathBuf> = None;
+        let mut do_scan = false;
+
+        card_frame(p).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                step_badge(ui, p, 4, has_result);
+                ui.label(
+                    RichText::new("Latest Result")
+                        .font(font_semibold(14.5))
+                        .color(p.text_primary),
+                );
+                help_tip(
+                    ui,
+                    p,
+                    "Understanding Your Numbers",
+                    "Avg FPS measures overall speed. 1% Low is the average of the slowest 1% of frames (stutter indicator). P99 Frame Time is the 99th-percentile frame duration in milliseconds (lower is smoother).",
+                );
+                if let Some(row) = &latest_row {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (verdict_txt, verdict_tone) = if row.all_passed {
+                            (
+                                format!("PASS {}/{}", row.verified_runs, row.total_runs),
+                                Tone::Success,
+                            )
+                        } else {
+                            (
+                                format!("FAIL {}/{}", row.verified_runs, row.total_runs),
+                                Tone::Danger,
+                            )
+                        };
+                        pill_badge(ui, p, &verdict_txt, verdict_tone, false);
+                        if !row.route.is_empty() {
+                            pill_badge(ui, p, &row.route, Tone::Neutral, false);
+                        }
+                    });
+                }
+            });
+            ui.add_space(10.0);
+
+            if let Some(row) = &latest_row {
+                ui.label(
+                    RichText::new(&row.name)
+                        .font(font_mono(12.0))
+                        .color(p.text_secondary),
+                );
+                ui.add_space(8.0);
+
+                let avg_str = row
+                    .avg_fps
+                    .map_or_else(|| "—".to_owned(), |v| format!("{v:.1} FPS"));
+                let low1_str = row
+                    .low_1pct_fps
+                    .map_or_else(|| "—".to_owned(), |v| format!("{v:.1} FPS"));
+                let p99_str = row
+                    .p99_ms
+                    .map_or_else(|| "—".to_owned(), |v| format!("{v:.2} ms"));
+                let seal_str = if row.seal.is_empty() {
+                    "—".to_owned()
+                } else {
+                    row.seal.clone()
+                };
+                let runs_sub = format!("{} valid / {} measured", row.valid_runs, row.measured_runs);
+
+                let avail_w = ui.available_width();
+                let gap = 10.0;
+                let render_tile = |ui: &mut Ui, idx: usize, w: f32| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(w, 0.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| match idx {
+                            0 => kpi_tile(ui, p, "Avg FPS", &avg_str, &runs_sub, p.accent, None),
+                            1 => kpi_tile(
+                                ui,
+                                p,
+                                "1% Low",
+                                &low1_str,
+                                "Slowest 1% frames",
+                                p.emerald,
+                                None,
+                            ),
+                            2 => kpi_tile(
+                                ui,
+                                p,
+                                "P99 Frame Time",
+                                &p99_str,
+                                "Lower is smoother",
+                                p.amber,
+                                None,
+                            ),
+                            _ => kpi_tile(
+                                ui,
+                                p,
+                                "Settings Seal",
+                                &seal_str,
+                                &row.upscalers,
+                                p.purple,
+                                None,
+                            ),
+                        },
+                    );
+                };
+
+                if avail_w >= 680.0 {
+                    let col_w = ((avail_w - gap * 3.0) * 0.25).max(140.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for idx in 0..4 {
+                            render_tile(ui, idx, col_w);
+                        }
+                    });
+                } else {
+                    let col_w = ((avail_w - gap) * 0.5).max(150.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        render_tile(ui, 0, col_w);
+                        render_tile(ui, 1, col_w);
+                    });
+                    ui.add_space(gap);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        render_tile(ui, 2, col_w);
+                        render_tile(ui, 3, col_w);
+                    });
+                }
+
+                ui.add_space(12.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                    if primary_button(
+                        ui,
+                        p,
+                        if report_busy {
+                            "Building report.html..."
+                        } else {
+                            "Open report.html"
+                        },
+                        Some(Icon::Report),
+                        !report_busy,
+                        false,
+                        34.0,
+                    ) {
+                        do_open_report = Some(row.dir.clone());
+                    }
+                    if secondary_button(ui, p, "Open Folder", Some(Icon::Folder), true, 34.0) {
+                        do_open_folder = Some(row.dir.clone());
+                    }
+                    if secondary_button(
+                        ui,
+                        p,
+                        if scan_busy { "Scanning..." } else { "Refresh" },
+                        Some(Icon::Refresh),
+                        !scan_busy,
+                        34.0,
+                    ) {
+                        do_scan = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if secondary_button(
+                            ui,
+                            p,
+                            "Compare A/B, Queue & CSV ->",
+                            Some(Icon::Chart),
+                            true,
+                            34.0,
+                        ) {
+                            switch_to_advanced_tab = Some(Tab::Results);
+                        }
+                    });
+                });
+            } else {
+                empty_state(
+                    ui,
+                    p,
+                    Icon::Chart,
+                    "No benchmark results yet",
+                    "Complete Steps 1–3 above, or click Scan Results to inspect existing folders.",
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                    if secondary_button(
+                        ui,
+                        p,
+                        if scan_busy {
+                            "Scanning..."
+                        } else {
+                            "Scan Results"
+                        },
+                        Some(Icon::Refresh),
+                        !scan_busy,
+                        32.0,
+                    ) {
+                        do_scan = true;
+                    }
+                    if secondary_button(
+                        ui,
+                        p,
+                        "Open Advanced Workspace ->",
+                        Some(Icon::Sliders),
+                        true,
+                        32.0,
+                    ) {
+                        switch_to_advanced_tab = Some(Tab::Benchmark);
+                    }
+                });
+            }
+        });
+
+        // Apply deferred actions cleanly outside layout closures.
+        if profile_changed {
+            self.dirty = true;
+            self.cached_target_dirty = true;
+            self.cached_plan_key = None;
+        }
+        if settings_changed {
+            self.dirty = true;
+            self.cached_plan_key = None;
+        }
+        if do_install {
+            self.install_active_profile(&mods_path, game_opt.as_deref());
+        }
+        if do_uninstall {
+            self.uninstall_active_profile(&mods_path, game_opt.as_deref());
+        }
+        if do_run {
+            self.start_single_benchmark_series(host_is_busy, idle_waiting);
+        }
+        if do_cancel {
+            self.cancel_active_run_or_queue(is_running);
+        }
+        if let Some(dir) = do_open_report {
+            self.start_report_for_dirs(vec![dir]);
+        }
+        if let Some(dir) = do_open_folder
+            && let Err(e) = open_in_explorer(&dir)
+        {
+            self.set_err(e);
+        }
+        if do_scan {
+            self.set_ok("Scanning results folder in background...");
+            self.start_results_scan();
+        }
+        if let Some(target_tab) = switch_to_advanced_tab {
+            self.config.advanced_mode = true;
+            self.tab = target_tab;
+            self.dirty = true;
         }
     }
 
@@ -1416,30 +2386,7 @@ impl CompanionApp {
                             false,
                             34.0,
                         ) {
-                            let src = PathBuf::from(self.source_asi_path.trim());
-                            let ini_cfg = self.config.settings.to_config();
-                            let tag = Self::timestamp_slug();
-                            match install_mod(&src, &mods_path, game_opt.as_deref(), &ini_cfg, &tag) {
-                                Ok(rep) => {
-                                    let bak_note = rep.backup_path.as_ref().map_or_else(
-                                        || "no new backup needed".to_owned(),
-                                        |b| format!("backed up prior INI to {}", b.display()),
-                                    );
-                                    let line = format!(
-                                        "Installed {} ({} routes, sha256 {}..., {bak_note})",
-                                        rep.asi_path.display(),
-                                        rep.routes_written,
-                                        &rep.asi_sha256[..12]
-                                    );
-                                    self.install_log.push(line.clone());
-                                    self.set_ok(line);
-                                }
-                                Err(e) => {
-                                    self.install_log.push(format!("INSTALL ERROR: {e}"));
-                                    self.set_err(e);
-                                }
-                            }
-                            self.cached_target_dirty = true;
+                            self.install_active_profile(&mods_path, game_opt.as_deref());
                         }
 
                         if secondary_button(
@@ -1474,26 +2421,7 @@ impl CompanionApp {
                             false,
                             34.0,
                         ) {
-                            match uninstall_mod(&mods_path, game_opt.as_deref(), true) {
-                                Ok(rep) => {
-                                    let msg = format!(
-                                        "Uninstalled: asi_removed={}, routes_removed={}, routes_preserved={}, ini_restored={}, ini_removed={}, ini_preserved={}",
-                                        rep.removed_asi,
-                                        rep.removed_routes,
-                                        rep.preserved_modified_routes,
-                                        rep.restored_backup.is_some(),
-                                        rep.removed_ini,
-                                        rep.preserved_modified_ini
-                                    );
-                                    self.install_log.push(msg.clone());
-                                    self.set_ok(msg);
-                                }
-                                Err(e) => {
-                                    self.install_log.push(format!("UNINSTALL ERROR: {e}"));
-                                    self.set_err(e);
-                                }
-                            }
-                            self.cached_target_dirty = true;
+                            self.uninstall_active_profile(&mods_path, game_opt.as_deref());
                         }
                     });
 
@@ -2244,25 +3172,10 @@ impl CompanionApp {
                     "Start Benchmark Series",
                     Some(Icon::Play),
                     !is_running && !queue_busy && plan_ready,
-                    true,
+                    false,
                     38.0,
                 ) {
-                    if self.config.idle_limits.block_launch_when_busy && host_is_busy {
-                        if idle_waiting {
-                            self.set_err(
-                                "Launch blocked: waiting for initial host idle counter sample",
-                            );
-                        } else {
-                            self.set_err(
-                                "Launch blocked: host background load exceeds idle thresholds",
-                            );
-                        }
-                    } else if let Some(profile) = self.config.active_profile().cloned() {
-                        let settings = self.config.settings.clone();
-                        if let Err(e) = self.launch_job(&profile, &settings, None) {
-                            self.set_err(e);
-                        }
-                    }
+                    self.start_single_benchmark_series(host_is_busy, idle_waiting);
                 }
 
                 if secondary_button(ui, p, "Add to Queue", Some(Icon::Plus), plan_ready, 38.0) {
@@ -2278,18 +3191,7 @@ impl CompanionApp {
                     true,
                     38.0,
                 ) {
-                    if self.queue_waiting_idle && !is_running {
-                        self.queue_waiting_idle = false;
-                        self.queue_running = false;
-                        self.set_err("Queue stopped (cancelled while waiting for host idle)");
-                    } else {
-                        if let Some(r) = &self.runner {
-                            r.request_cancel();
-                        } else {
-                            self.queue_running = false;
-                        }
-                        self.set_err("Cancellation requested...");
-                    }
+                    self.cancel_active_run_or_queue(is_running);
                 }
             });
         });
@@ -2754,30 +3656,7 @@ impl CompanionApp {
                     false,
                     34.0,
                 ) {
-                    let out = if selected_dirs.len() == 1 {
-                        selected_dirs[0].join("report.html")
-                    } else {
-                        self.config
-                            .effective_results_root()
-                            .join(format!("ab_report_{}.html", Self::timestamp_slug()))
-                    };
-                    match verified_local_path(&out) {
-                        Ok(safe_out) => {
-                            let dirs_bg = selected_dirs.clone();
-                            let slot: PendingResult<Result<ReportOutcome, String>> =
-                                Arc::new(Mutex::new(None));
-                            let slot_bg = Arc::clone(&slot);
-                            thread::spawn(move || {
-                                let res = generate_report_for_folders(&dirs_bg, &safe_out);
-                                if let Ok(mut guard) = slot_bg.lock() {
-                                    *guard = Some(res);
-                                }
-                            });
-                            self.pending_report = Some(slot);
-                            self.set_ok("Building report.html in background...");
-                        }
-                        Err(e) => self.set_err(e),
-                    }
+                    self.start_report_for_dirs(selected_dirs.clone());
                 }
 
                 if secondary_button(
@@ -3423,10 +4302,19 @@ impl CompanionApp {
                     ui.spacing_mut().item_spacing.y = 5.0;
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.label(RichText::new("VI").font(font_bold(22.0)).color(p.accent));
+                            ui.label(
+                                RichText::new("rage")
+                                    .font(font_bold(22.0))
+                                    .color(p.text_primary),
+                            );
+                        });
                         ui.label(
-                            RichText::new("VIrage × BenchFlight")
-                                .font(font_bold(21.0))
-                                .color(p.text_primary),
+                            RichText::new("× BenchFlight")
+                                .font(font_semibold(16.0))
+                                .color(p.text_secondary),
                         );
                         pill_badge(
                             ui,
@@ -3960,15 +4848,19 @@ impl eframe::App for CompanionApp {
             .frame(Frame::new().fill(p.bg_canvas).inner_margin(Margin::same(0)))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
-                    .id_salt(("main_tab_scroll", self.tab as u8))
+                    .id_salt(("main_scroll", self.config.advanced_mode, self.tab as u8))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        centered_workspace(ui, 1620.0, |ui| match self.tab {
-                            Tab::Profiles => self.ui_profiles_tab(ui, &p),
-                            Tab::Benchmark => self.ui_benchmark_tab(ui, &p),
-                            Tab::Results => self.ui_results_tab(ui, &p),
-                            Tab::About => self.ui_about_tab(ui, &p),
-                        });
+                        if !self.config.advanced_mode {
+                            centered_workspace(ui, 880.0, |ui| self.ui_simple_view(ui, &p));
+                        } else {
+                            centered_workspace(ui, 1620.0, |ui| match self.tab {
+                                Tab::Profiles => self.ui_profiles_tab(ui, &p),
+                                Tab::Benchmark => self.ui_benchmark_tab(ui, &p),
+                                Tab::Results => self.ui_results_tab(ui, &p),
+                                Tab::About => self.ui_about_tab(ui, &p),
+                            });
+                        }
                     });
             });
 
@@ -4528,7 +5420,7 @@ fn open_in_explorer(dir: &Path) -> Result<(), String> {
 pub fn run_gui() -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("VIrage × BenchFlight — Companion Runner")
+            .with_title("VIrage — Companion Runner")
             .with_inner_size([1240.0, 780.0])
             .with_min_inner_size([720.0, 520.0])
             .with_icon(Arc::new(build_app_icon())),
@@ -4536,7 +5428,7 @@ pub fn run_gui() -> Result<(), String> {
         ..Default::default()
     };
     eframe::run_native(
-        "VIrage × BenchFlight — Companion Runner",
+        "VIrage — Companion Runner",
         options,
         Box::new(|cc| Ok(Box::new(CompanionApp::new(cc)?))),
     )

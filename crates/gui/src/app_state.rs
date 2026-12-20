@@ -399,6 +399,9 @@ pub struct GuiConfig {
     pub results_root: String,
     pub idle_limits: IdleLimits,
     pub dark_mode: bool,
+    /// `false` = Simple default view (Setup -> Install -> Run -> Result);
+    /// `true` = Advanced view with Profiles, Queue, A/B compare, CSV matrix & About.
+    pub advanced_mode: bool,
 }
 
 impl Default for GuiConfig {
@@ -410,6 +413,7 @@ impl Default for GuiConfig {
             results_root: String::new(),
             idle_limits: IdleLimits::default(),
             dark_mode: true,
+            advanced_mode: false,
         }
     }
 }
@@ -470,6 +474,7 @@ impl GuiConfig {
             "results_root": self.results_root,
             "idle_limits": self.idle_limits.to_json(),
             "dark_mode": self.dark_mode,
+            "advanced_mode": self.advanced_mode,
         })
     }
 
@@ -501,6 +506,10 @@ impl GuiConfig {
                 .get("idle_limits")
                 .map_or_else(IdleLimits::default, IdleLimits::from_json),
             dark_mode: v.get("dark_mode").and_then(Value::as_bool).unwrap_or(true),
+            advanced_mode: v
+                .get("advanced_mode")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         }
     }
 
@@ -607,6 +616,7 @@ mod tests {
                 block_launch_when_busy: true,
             },
             dark_mode: false,
+            advanced_mode: true,
         };
 
         cfg.save(&cfg_path).unwrap();
