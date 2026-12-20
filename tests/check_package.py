@@ -87,6 +87,10 @@ def check_headless(dist):
         result = subprocess.run([folder / "BenchFlightRunner.exe", "check-ini", ini])
         assert result.returncode == 0, "the headless INI has warnings"
         assert list((folder / "mods/routes").glob("*.flight")), "no route in the headless zip"
+        for track in ("virage-reference.toml", "zones/jason-house.toml"):
+            assert (folder / "mods/tracks" / track).is_file(), (
+                f"no tracks/{track} in the headless zip"
+            )
         for name in ("virage.h", "virage-patched-ranges.txt"):
             assert (folder / "sdk" / name).is_file(), f"no sdk/{name} in the headless zip"
         assert (folder / "THIRD_PARTY_LICENSES.txt").is_file(), "missing THIRD_PARTY_LICENSES.txt"
