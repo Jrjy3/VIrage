@@ -81,3 +81,22 @@ def test_track_cannot_include_itself(write_track):
 def test_camera_path_round_trip():
     samples = [(0.0, 1.5, 2.0, 3.0, -6.0, 90.0), (0.1, 1.6, 2.1, 3.0, -6.0, 91.0)]
     assert read_camera_path(camera_path_csv(samples), "path") == samples
+
+
+def test_field_of_view_per_pass_and_by_override(write_track, tmp_path):
+    from virage import record
+
+    zone = write_track(ROUTE + PASSES.replace('name = "two"', 'name = "two"\nfov_deg = 15'))
+    one, two = read_track(zone)
+    assert one.flight_fov is None and two.flight_fov == 15
+    assert "BENCHMARK_P1_FLIGHT_FOV" not in record.pass_environment(1, one, tmp_path)
+    assert record.pass_environment(2, two, tmp_path)["BENCHMARK_P2_FLIGHT_FOV"] == "15"
+    assert record.pass_report(2, two)["route"]["fov_deg"] == 15
+    narrow = write_track(
+        f'[[include]]\ntrack = "{zone.stem}"\n\n[override]\nfov_deg = 20.5\n', name="narrow.toml"
+    )
+    assert [s.flight_fov for s in read_track(narrow)] == [20.5, 20.5]
+    with pytest.raises(ValueError, match="fov_deg"):
+        read_track(
+            write_track(ROUTE + PASSES.replace("seconds = 8\n", "seconds = 8\nfov_deg = 200\n", 1))
+        )

@@ -38,10 +38,12 @@ def point(value, label):
 
 PASS_KEYS = (
     "name seconds speed_mps hour hour_after_half weather weather_after_half hour_changes "
-    "pedestrian_density vehicle_density trace camera_nudge_s"
+    "pedestrian_density vehicle_density trace camera_nudge_s fov_deg"
 )
 # What a track made of other tracks may impose on every pass it includes.
-OVERRIDE_KEYS = "camera_nudge_s pedestrian_density vehicle_density trace motion"
+OVERRIDE_KEYS = "camera_nudge_s pedestrian_density vehicle_density trace motion fov_deg"
+# The camera's vertical field of view: virage.dll flies at 50 degrees unless a pass sets it.
+FOV_RANGE = (5, 120)
 
 
 def include_path(parent, name, suffix=".toml"):
@@ -219,6 +221,9 @@ def read_track(path, override=None, stack=()):
         camera_nudge = entry.get("camera_nudge_s")
         if camera_nudge is not None:
             camera_nudge = number(camera_nudge, 5, 600, f"{name}.camera_nudge_s")
+        fov = entry.get("fov_deg")
+        if fov is not None:
+            fov = number(fov, *FOV_RANGE, f"{name}.fov_deg")
         trace = entry.get("trace", False)
         if type(trace) is not bool:
             raise ValueError("trace must be a boolean")
@@ -252,6 +257,7 @@ def read_track(path, override=None, stack=()):
                 flight_hour_changes=hour_changes,
                 camera_nudge_s=camera_nudge,
                 flight_trace=trace,
+                flight_fov=fov,
             )
         )
     return settings

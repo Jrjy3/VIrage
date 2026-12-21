@@ -780,6 +780,8 @@ def pass_report(index, settings):
         value = getattr(settings, f"flight_{setting}")
         if value is not None:
             route[setting] = value
+    if getattr(settings, "flight_fov", None) is not None:
+        route["fov_deg"] = settings.flight_fov
     if settings.flight_hour_changes:
         route["hour_changes"] = [list(change) for change in settings.flight_hour_changes]
     if settings.requested_speed_mps is not None:
@@ -846,6 +848,8 @@ def pass_environment(index, settings, run):
         path_file = run / f"p{index}-path.csv"
         path_file.write_bytes(camera_path_csv(settings.flight_path))
         values["FLIGHT_PATH"] = str(path_file)
+    if getattr(settings, "flight_fov", None) is not None:
+        values["FLIGHT_FOV"] = settings.flight_fov
     if settings.flight_via:
         values["FLIGHT_VIA"] = ";".join(" ".join(map(str, point)) for point in settings.flight_via)
     for name in ("pedestrian_density", "vehicle_density"):

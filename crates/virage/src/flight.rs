@@ -17,7 +17,10 @@ use crate::script::{owner_tick, wait};
 const POSITION_TOLERANCE: f32 = 2.0;
 const ROUTE_TOLERANCE: f32 = 6.0;
 const CAMERA_PITCH: f32 = -0.12;
+/// The camera's vertical field of view, degrees, when the pass sets none (FLIGHT_FOV).
 const FIELD_OF_VIEW: f32 = 50.0;
+/// The range a pass may ask for; track_config.py checks the same.
+const FIELD_OF_VIEW_RANGE: std::ops::RangeInclusive<f32> = 5.0..=120.0;
 const UNSET_DENSITY: u64 = 1001;
 
 fn usable(p: Vec3) -> bool {
@@ -48,6 +51,19 @@ fn setting(name: &str, fallback: u64) -> u64 {
 
 fn flag(name: &str) -> bool {
     setting(name, 0) == 1
+}
+
+/// This pass's field of view: BENCHMARK_FLIGHT_FOV (degrees) when set and in range.
+fn field_of_view() -> f32 {
+    parse_field_of_view(std::env::var("BENCHMARK_FLIGHT_FOV").ok().as_deref())
+}
+
+/// A requested field of view in degrees; the default when missing, not a number or out of range.
+fn parse_field_of_view(value: Option<&str>) -> f32 {
+    value
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .filter(|fov| fov.is_finite() && FIELD_OF_VIEW_RANGE.contains(fov))
+        .unwrap_or(FIELD_OF_VIEW)
 }
 
 /// A file of the run: in BENCHMARK_RUN_DIR when given, else the working folder.
@@ -285,7 +301,7 @@ impl Camera {
             joaat("DEFAULT_SCRIPTED_CAMERA"),
             position,
             Vec3::new(CAMERA_PITCH, 0.0, heading),
-            FIELD_OF_VIEW,
+            field_of_view(),
             true,
             2,
         );
@@ -382,6 +398,7 @@ const PASS_SETTINGS: &[&str] = &[
     "FLIGHT_VEHICLE_DENSITY",
     "FLIGHT_PATH",
     "FLIGHT_HOUR_CHANGES",
+    "FLIGHT_FOV",
 ];
 
 /// Pass i's settings, BENCHMARK_P<i>_<NAME>, become BENCHMARK_<NAME>; missing ones are removed.
@@ -921,6 +938,18 @@ mod tests {
         );
         assert_eq!(read_hour_changes(50_000), None);
         unsafe { std::env::remove_var("BENCHMARK_FLIGHT_HOUR_CHANGES") };
+    }
+
+    #[test]
+    fn field_of_view_defaults_unless_the_request_is_in_range() {
+        assert_eq!(parse_field_of_view(None), 50.0);
+        assert_eq!(parse_field_of_view(Some("15")), 15.0);
+        assert_eq!(parse_field_of_view(Some(" 20.5 ")), 20.5);
+        assert_eq!(parse_field_of_view(Some("5")), 5.0);
+        assert_eq!(parse_field_of_view(Some("120")), 120.0);
+        for bad in ["4.9", "120.1", "0", "-30", "nan", "inf", "wide", ""] {
+            assert_eq!(parse_field_of_view(Some(bad)), 50.0, "{bad}");
+        }
     }
 
     #[test]
