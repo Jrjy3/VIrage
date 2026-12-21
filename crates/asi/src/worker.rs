@@ -2357,7 +2357,7 @@ fn fly(ctx: &Context, rt: &'static Runtime, dir: &Path, kind: RunKind, index: us
             }
         }
         let upscalers = crate::upscaler::detect_loaded();
-        info!("{}: upscalers {}", kind.stem(), upscalers.short());
+        info!("{}: upscaler runtimes loaded (not proof of use) {}", kind.stem(), upscalers.short());
         let snapshots = if !c.proof_screenshots || kind == RunKind::Prewarm {
             SnapshotsRecord::disabled()
         } else if cfg!(not(feature = "interactive")) || snapshot_failed.as_deref() == Some("headless_disabled") {

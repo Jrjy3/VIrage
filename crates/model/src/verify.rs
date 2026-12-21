@@ -1026,7 +1026,7 @@ fn check_upscalers(v: &mut Verification, doc: &Value) {
         return;
     };
     match report::UpscalerRecord::from_json(up) {
-        Some(rec) => v.info("upscalers", format!("{} ({})", rec.short(), rec.method)),
+        Some(rec) => v.info("upscalers", format!("runtimes loaded, not proof of use: {} ({})", rec.short(), rec.method)),
         None => v.add("upscalers", false, "upscalers member malformed"),
     }
 }

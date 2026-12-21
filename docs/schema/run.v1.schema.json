@@ -1567,7 +1567,7 @@
         "object",
         "null"
       ],
-      "description": "Upscaler runtimes loaded in the title's own process (fixed DLL whitelist via GetModuleHandleW, no module enumeration); null or absent when not probed.",
+      "description": "Upscaler runtimes loaded in the title's own process (fixed DLL whitelist via GetModuleHandleW, no module enumeration). Not proof of use: titles and ports load some of them without using them. Null or absent when not probed.",
       "required": [
         "method",
         "detected",

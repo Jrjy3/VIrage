@@ -923,7 +923,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
       el('th', { text: '> 250 ms' }), el('th', { text: 'VRAM peak MB' }), el('th', { class: 'l', text: 'Cold cache' }),
       el('th', { class: 'l', text: 'Story intro' }),
       el('th', { class: 'l', text: 'Frame gen' }), el('th', { class: 'l', text: 'Background' }), el('th', { class: 'l', text: 'Settings' }),
-      el('th', { class: 'l', text: 'Upscalers' }), el('th', { class: 'l', text: 'Verified' }))));
+      el('th', { class: 'l', text: 'Upscaler runtimes loaded', title: 'DLLs found in the game process. Not proof of use: the port\'s settings say which upscaler is in use.' }), el('th', { class: 'l', text: 'Verified' }))));
     const body = el('tbody');
     RUNS.forEach(function (r) {
       const status = r.prewarm ? 'prewarm (not measured)' : (r.valid ? 'valid' : 'invalid: ' + (r.invalid_reason || '?'));
