@@ -48,6 +48,12 @@ launcher that starts the game with the DLL alone reads the same meanings:
 Versions before v1.0 of the DLL (BenchFlight) used 2 and 3 for the last two
 rows, which clashed with `usage` and `contaminated`.
 
+Before it ends the game, the DLL calls the port's pre-exit callback if one is
+registered (`virage_set_pre_exit_callback`, [`sdk/virage.h`](../sdk/virage.h)),
+and waits at most 5 s for it. A callback that does not return in time is logged
+(`pre-exit: … did not return within 5 s`) and the game ends with the same exit
+code: the callback never changes it.
+
 `BenchFlightRunner.exe` is a tool, not a run: it exits 0 when its check
 passes, 1 when a check fails (a run the verifier rejects, an INI with
 warnings), 2 on a usage error and 3 when it cannot do its work (files,

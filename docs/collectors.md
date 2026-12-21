@@ -38,3 +38,17 @@ without parsing `report.html`.
 `run_NN.json` reads `metrics/*.jsonl` right after the run's measurement ends,
 while `report.html` reads them when the series ends. A producer that buffers its
 writes should flush when a pass ends, so both see the same samples.
+
+A collector inside the port's process has one more chance at the end. In
+harness mode the DLL ends the game with `TerminateProcess` once its own files
+are written, which cuts off any write still buffered. A port that registers
+`virage_set_pre_exit_callback` ([`sdk/virage.h`](../sdk/virage.h)) is called
+first, once, on a thread of its own, with the exit code: flush the collector's
+files and the pipeline cache there. The DLL waits at most 5 s, then ends the
+game anyway with the same exit code.
+
+This callback runs **after** `run_NN.json`, the series summary and
+`report.html` are written. Lines flushed there stay on disk, for the port's
+own tools or a later `BenchFlightRunner report`, but they are not in those
+files. Samples meant for a run's document must still be flushed when its pass
+ends.
