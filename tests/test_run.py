@@ -68,6 +68,46 @@ def test_stalled_counters_do_not_hide_game_exit(tmp_path):
     assert game.polls > 2
 
 
+def test_first_pass_gets_full_counter_grace_after_slow_startup(tmp_path, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(record.time, "monotonic", lambda: clock[0])
+    documents = iter([[], [tmp_path / "run_01.json"], [tmp_path / "run_01.json"]])
+    monkeypatch.setattr(record, "run_documents", lambda _series: next(documents))
+    (tmp_path / "virage-loaded.txt").touch()
+
+    class Game:
+        returncode = 0
+        polls = 0
+
+        def poll(self):
+            self.polls += 1
+            return 0 if self.polls >= 3 else None
+
+    class Monitor:
+        SAMPLE_SECONDS = 12
+        STARTUP_SAMPLE_SECONDS = 300
+
+        def sample(self, phase, args, wait=None):
+            if phase == "startup":
+                clock[0] += 20
+            else:
+                assert phase == "session"
+                assert wait == 1
+            return None
+
+    assert (
+        record.wait_for_session(
+            Game(),
+            tmp_path,
+            SimpleNamespace(startup_timeout=600),
+            [SimpleNamespace(seconds=46)],
+            Monitor(),
+            {},
+        )
+        == []
+    )
+
+
 @pytest.fixture
 def launch(tmp_path, monkeypatch, write_track):
     """Run record.py's command line; returns its exit code and run.json."""

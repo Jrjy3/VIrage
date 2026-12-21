@@ -449,6 +449,8 @@ def wait_for_session(game, run, args, passes, monitor, report):
             print(f"Pass {index}/{len(passes)} recorded", flush=True)
             report["status"] = "recording"
         if len(documents) > seen:
+            if seen == 0:
+                last_sample = time.monotonic()
             seen = len(documents)
             deadline = time.monotonic()
         budget = PASS_TRANSITION_SECONDS
