@@ -90,7 +90,7 @@ pub trait BootPatcher: Send + Sync + 'static {
     fn apply(&self, ctx: &PatchContext<'_>) -> Result<BootOutcome, String>;
 }
 
-pub(crate) fn unattended(config: &benchflight_model::config::Config) -> bool {
+pub(crate) fn unattended(config: &virage_model::config::Config) -> bool {
     config.auto_start && config.exit_after_run
 }
 
@@ -1004,7 +1004,7 @@ mod tests {
 
     #[test]
     fn direct_boot_requires_both_effective_harness_flags() {
-        use benchflight_model::config::Config;
+        use virage_model::config::Config;
         for auto in [false, true] {
             for exit in [false, true] {
                 let mut warnings = Vec::new();

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use benchflight_model::config::local_absolute_dir;
+use virage_model::config::local_absolute_dir;
 
 use crate::app_state::{PortProfile, RunMode, RunSettings, sanitize_label};
 
@@ -84,7 +84,7 @@ pub fn build_launch_plan(
         return Err("route path is empty or contains invalid line breaks".to_owned());
     }
     {
-        let mut probe = benchflight_model::config::Config::default();
+        let mut probe = virage_model::config::Config::default();
         if !probe.apply("route", route_trimmed) {
             return Err(format!(
                 "invalid route path '{route_trimmed}': must be a relative path under mods/ without `..`"
@@ -321,7 +321,7 @@ impl SeriesRunner {
                 }
 
                 #[cfg(windows)]
-                let mut job = benchflight_sys::ProcessJob::kill_on_close();
+                let mut job = virage_sys::ProcessJob::kill_on_close();
                 let mut child = match cmd.spawn() {
                     Ok(c) => c,
                     Err(e) => {
@@ -450,8 +450,8 @@ impl Drop for SeriesRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benchflight_model::config::{Config, OverlayMode, RunKind};
-    use benchflight_model::settings::Preset;
+    use virage_model::config::{Config, OverlayMode, RunKind};
+    use virage_model::settings::Preset;
     use std::collections::HashMap;
 
     fn sample_profile() -> PortProfile {

@@ -98,7 +98,7 @@ const _: () = assert!(size_of::<TitleInfo>() == 32);
 /// Appends `how` to `virage-loaded.txt` inside `raw_dir` only when `raw_dir`
 /// is a valid local absolute path to an existing directory. Never logs paths.
 fn mark_runner_loaded_in(raw_dir: &str, how: &str) -> bool {
-    let Some(dir) = benchflight_model::config::local_absolute_dir(raw_dir) else {
+    let Some(dir) = virage_model::config::local_absolute_dir(raw_dir) else {
         return false;
     };
     if !dir.is_dir() {

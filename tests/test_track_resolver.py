@@ -1,4 +1,4 @@
-"""The Rust track resolver (BenchFlightRunner resolve-track) agrees with track_config.py
+"""The Rust track resolver (VIrage-App resolve-track) agrees with track_config.py
 on every shipped track: same passes, same settings, same track_sha256 (issue #36)."""
 
 import json
@@ -11,7 +11,7 @@ import pytest
 from virage.track_config import read_track
 
 ROOT = Path(__file__).resolve().parents[1]
-RUNNER_NAME = "BenchFlightRunner.exe" if os.name == "nt" else "BenchFlightRunner"
+RUNNER_NAME = "VIrage-App.exe" if os.name == "nt" else "VIrage-App"
 
 
 def find_runner():
@@ -22,7 +22,7 @@ def find_runner():
 
 RUNNER = find_runner()
 TRACKS = sorted((ROOT / "tracks").rglob("*.toml"))
-pytestmark = pytest.mark.skipif(RUNNER is None, reason="build benchflight-gui first")
+pytestmark = pytest.mark.skipif(RUNNER is None, reason="build virage-gui first")
 
 
 def normalized(value):

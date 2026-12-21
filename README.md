@@ -7,7 +7,7 @@
 <p align="center"><sub>Two zones of the <a href="tracks/virage-reference.toml">reference track</a>: a coastal road at 180 km/h and a walk through Jason's house, both replayed the same way on every run.</sub></p>
 <p align="center"><strong>One fair, reproducible in-game benchmark across every compatibility layer — no terminal, no Python, and no save files needed.</strong></p>
 
-> **Branch note (`dev-v1`):** This is the unified **VIrage v1.0** branch consolidating [VIrage](docs/VIRAGE.md) and BenchFlight. Binary and config names (`BenchFlight.asi`, `BenchFlightRunner.exe`, `BENCHFLIGHT_*`) stay as shown here until the late-stage v1.0 rename ([#49](https://github.com/VIrage-bench/VIrage/issues/49)).
+> **Branch note (`dev-v1`):** This is the unified **VIrage v1.0** branch consolidating [VIrage](docs/VIRAGE.md) and BenchFlight. Binary and config names (`BenchFlight.asi`, `VIrage-App.exe`, `BENCHFLIGHT_*`) stay as shown here until the late-stage v1.0 rename ([#49](https://github.com/VIrage-bench/VIrage/issues/49)).
 
 ---
 
@@ -17,18 +17,18 @@ You do **not** need Cargo, Rust, Python, Git, or PowerShell. Everything works th
 
 ### 1. Download
 1. Open the [Releases page](https://github.com/VIrage-bench/VIrage/releases) *(or download the latest `package` artifact from GitHub Actions while `dev-v1` is in pre-release)*.
-2. Download the bundle that includes **`BenchFlightRunner.exe` and `mods\BenchFlight.asi`** so one-click install works in Step 4:
-   - **`virage-v<version>-headless-win-x64.zip`** — ready-to-use automated bundle (`BenchFlightRunner.exe`, `mods\BenchFlight.asi`, `mods\BenchFlight.ini`, and `mods\routes\`; starts automatically and exits after the run, without F6 or the live overlay).
+2. Download the bundle that includes **`VIrage-App.exe` and `mods\BenchFlight.asi`** so one-click install works in Step 4:
+   - **`virage-v<version>-headless-win-x64.zip`** — ready-to-use automated bundle (`VIrage-App.exe`, `mods\BenchFlight.asi`, `mods\BenchFlight.ini`, and `mods\routes\`; starts automatically and exits after the run, without F6 or the live overlay).
    - *(Want the interactive **F6 + live overlay** `BenchFlight.asi` build? Until unified v1.0 release packaging lands in [#45](https://github.com/VIrage-bench/VIrage/issues/45) / [#49](https://github.com/VIrage-bench/VIrage/issues/49), build `dist\BenchFlight-<version>\` with `tools\package.ps1` below. If you instead want the command-line multi-zone track runner `virage.exe`, grab `virage-v<version>-win-x64.zip` — see [docs/usage.md](docs/usage.md).)*
 
 ### 2. Unpack (and where to put it)
 1. Right-click the ZIP file → **Extract All…**
 2. Extract it into **any normal folder on your PC** — for example `C:\VIrage`, `D:\VIrage`, or a folder on your Desktop.
    - **Do NOT extract it into your game folder** (keep your game files untouched).
-   - Keep all extracted files together in that folder (`BenchFlightRunner.exe`, `mods\`, etc.).
+   - Keep all extracted files together in that folder (`VIrage-App.exe`, `mods\`, etc.).
 
 ### 3. Open the App
-1. Open the extracted folder and double-click **`BenchFlightRunner.exe`**.
+1. Open the extracted folder and double-click **`VIrage-App.exe`**.
    - *Windows SmartScreen notice:* Because this is an unsigned open-source tool, Windows may show *"Windows protected your PC"*. Click **More info** → **Run anyway**.
 2. The native Windows Companion App opens with four tabs (**Profiles**, **Benchmark**, **Results**, **About**), Dark mode by default (Light toggle in the header), and **`?`** help icons next to settings and metrics explaining what everything means.
 
@@ -54,7 +54,7 @@ Pick whichever way you prefer — don't touch mouse or keyboard while the flight
 
 ### 6. View Your Results (or Uninstall)
 - **Results:** Open the **Results** tab, select one or more run folders, and click **`Build & Open report.html (N)`** (or double-click `mods\BenchFlight\results\<date>_<route>\report.html`) to view FPS graphs, 1% and 0.1% lows, your Settings Seal, A/B comparisons, and the side-by-side Excel/CSV comparison table.
-- **Uninstall cleanly:** Open the **Profiles** tab in **`BenchFlightRunner.exe`** and click **`Uninstall Mod`** — it removes only the benchmark files, restores your original `BenchFlight.ini` backup (or preserves an edited `BenchFlight.ini` if no backup exists), and leaves your custom/edited routes untouched.
+- **Uninstall cleanly:** Open the **Profiles** tab in **`VIrage-App.exe`** and click **`Uninstall Mod`** — it removes only the benchmark files, restores your original `BenchFlight.ini` backup (or preserves an edited `BenchFlight.ini` if no backup exists), and leaves your custom/edited routes untouched.
 
 <details>
 <summary><strong>Manual install / uninstall (without opening the Companion App)</strong></summary>
@@ -175,15 +175,15 @@ A run that cannot be compared is marked `INVALID` with its exact reason (its num
 
 ### CLI, Automated Runs & Headless Mode
 
-#### `BenchFlightRunner.exe` CLI commands
-Launching `BenchFlightRunner.exe` with no arguments opens the Companion App GUI. Passing a subcommand runs it headlessly in the terminal (without the game):
+#### `VIrage-App.exe` CLI commands
+Launching `VIrage-App.exe` with no arguments opens the Companion App GUI. Passing a subcommand runs it headlessly in the terminal (without the game):
 
 ```powershell
-BenchFlightRunner verify <run_NN.json | result folder>... [--official <sha256>]... [--restore-tolerance <m>]
-BenchFlightRunner report <result folder>... [--out <file>]
-BenchFlightRunner check-ini <BenchFlight.ini>
-BenchFlightRunner check-idle [--max-cpu <pct>] [--max-gpu <pct>] [--min-ram-mib <mib>] [--timeout <s>] [--exclude-pid <pid>] [--stream]
-BenchFlightRunner resolve-track <track.toml> [--json]
+VIrage-App verify <run_NN.json | result folder>... [--official <sha256>]... [--restore-tolerance <m>]
+VIrage-App report <result folder>... [--out <file>]
+VIrage-App check-ini <BenchFlight.ini>
+VIrage-App check-idle [--max-cpu <pct>] [--max-gpu <pct>] [--min-ram-mib <mib>] [--timeout <s>] [--exclude-pid <pid>] [--stream]
+VIrage-App resolve-track <track.toml> [--json]
 ```
 
 - **`verify`**: checks every SHA-256 hash, recomputes all statistics and `inst_fps` from raw CSV, verifies route coverage (`route_path` / `route_complete`), checks FG/background/settings/INI rules/collectors/snapshots, validates whole series folder membership, and fails if any absolute path appears.
@@ -267,9 +267,9 @@ Every run document seals five SHA-256 hashes: `mod_sha256`, `port_binary_sha256`
 
 ```powershell
 cargo test --workspace --locked
-cargo test -p benchflight-asi --no-default-features --locked
+cargo test -p virage-asi --no-default-features --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy -p benchflight-asi --no-default-features --all-targets --locked -- -D warnings
+cargo clippy -p virage-asi --no-default-features --all-targets --locked -- -D warnings
 
 # Build interactive release package -> dist\BenchFlight-<version>\
 powershell -ExecutionPolicy Bypass -File tools\package.ps1
@@ -278,7 +278,7 @@ powershell -ExecutionPolicy Bypass -File tools\package.ps1
 powershell -ExecutionPolicy Bypass -File tools\package.ps1 -Headless
 ```
 
-`tools\package.ps1` builds with the static C runtime, strips and scans binaries for build-machine paths/usernames, verifies PE imports and exports, and outputs `dist\BenchFlight-<version>[-headless]\` containing `mods\`, `BenchFlightRunner.exe` (unless `-SkipRunner`), `LICENSE`, `THIRD_PARTY_LICENSES.txt`, `README.md`, `SOURCE.txt`, and `SHA256SUMS.txt`. **Always share packages built via `tools\package.ps1`** — a raw `cargo build --release` embeds local paths.
+`tools\package.ps1` builds with the static C runtime, strips and scans binaries for build-machine paths/usernames, verifies PE imports and exports, and outputs `dist\BenchFlight-<version>[-headless]\` containing `mods\`, `VIrage-App.exe` (unless `-SkipRunner`), `LICENSE`, `THIRD_PARTY_LICENSES.txt`, `README.md`, `SOURCE.txt`, and `SHA256SUMS.txt`. **Always share packages built via `tools\package.ps1`** — a raw `cargo build --release` embeds local paths.
 
 ### Documentation Index
 

@@ -11,7 +11,7 @@
 //!
 //! It runs **after** `run_NN.json`, the series summary and `report.html` are
 //! written: what the port flushes here stays on disk (for its own tools or a
-//! later `BenchFlightRunner report`) but is not in those files. Samples meant
+//! later `VIrage-App report`) but is not in those files. Samples meant
 //! for them must still be flushed when each pass ends (`docs/collectors.md`).
 
 use std::ffi::c_void;

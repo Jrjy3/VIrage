@@ -7,7 +7,7 @@ A benchmark writes two kinds of documents, each with its own validator:
 | Level | Written by | File | Holds |
 | --- | --- | --- | --- |
 | Launch | The runner (`record.py`) | `runs/<id>/run.json` | One game launch: status and `failure`, executable and DLL hashes, track and its `sha256`, background load, and `passes` with each pass's QPC window and figures, taken from its run document. `schema` 3 since v1.0 (2 was the v0.7 runner's own frame capture) |
-| Run | The in-game VIrage DLL | `run_NN.json` (+ `.csv`, `.txt`) in a series folder | One measured run: frame statistics recomputable from its CSV, the game settings and their seal, telemetry, frame generation, the verifier's checks, `collectors`, and `integrity` hashes. Schema: [`docs/schema/run.v1.schema.json`](schema/run.v1.schema.json), checked by `BenchFlightRunner verify` |
+| Run | The in-game VIrage DLL | `run_NN.json` (+ `.csv`, `.txt`) in a series folder | One measured run: frame statistics recomputable from its CSV, the game settings and their seal, telemetry, frame generation, the verifier's checks, `collectors`, and `integrity` hashes. Schema: [`docs/schema/run.v1.schema.json`](schema/run.v1.schema.json), checked by `VIrage-App verify` |
 
 A launcher that starts the game with the DLL alone (no runner) gets only the
 run level, plus `series_summary.json` and `report.html` for the series. Read

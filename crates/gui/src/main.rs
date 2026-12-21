@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 The BenchFlight contributors
-//! `BenchFlightRunner`: companion runner (native Windows `egui` GUI + cross-platform CLI).
+//! `VIrage-App`: companion runner (native Windows `egui` GUI + cross-platform CLI).
 //!
 //! - `(no arguments on Windows)` or `gui` / `--gui` opens the native `egui`
 //!   companion GUI (port profiles, read-only game folder guard, non-destructive
@@ -8,7 +8,7 @@
 //!   idle check, results table, live A/B settings diff, one-click `report.html`).
 //! - `verify <run.json | series folder>...` checks run documents (with the
 //!   CSV and the route file next to them) and the series summary with
-//!   `benchflight_model::verify`.
+//!   `virage_model::verify`.
 //! - `report <series folder>... [--out <file>]` writes one offline
 //!   `report.html` over the series folders: each folder is one side of the
 //!   comparison, named after the folder, and every run is verified first.
@@ -34,45 +34,45 @@ mod results;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use benchflight_model::config::Config;
-use benchflight_model::folder;
-use benchflight_model::html;
+use virage_model::config::Config;
+use virage_model::folder;
+use virage_model::html;
 #[cfg(any(windows, test))]
-use benchflight_model::report::round;
-use benchflight_model::report::utc_iso8601;
-use benchflight_model::verify::{self, RunInputs};
+use virage_model::report::round;
+use virage_model::report::utc_iso8601;
+use virage_model::verify::{self, RunInputs};
 use serde_json::Value;
 #[cfg(any(windows, test))]
 use serde_json::json;
 
 const USAGE: &str = "\
-BenchFlightRunner [gui | --gui]
+VIrage-App [gui | --gui]
     Opens the native Windows companion GUI (default when launched with no
     arguments on Windows). Manages port profiles, non-destructive mod install
     with INI backup, multi-process series runs, host idle checks, verification,
     live A/B settings diff, and one-click report.html generation.
 
-BenchFlightRunner verify <run_NN.json | series folder>... [--official <sha256>]... [--restore-tolerance <m>]
+VIrage-App verify <run_NN.json | series folder>... [--official <sha256>]... [--restore-tolerance <m>]
     Checks run documents with their CSV and route file, and in a folder also
     series_summary.json. Exit code 0 when every check passes, 1 otherwise.
     --official: a SHA-256 of an official BenchFlight.asi release build
     (repeatable); without it, mod_sha256 is shown for a manual comparison.
 
-BenchFlightRunner report <series folder>... [--out <file>]
+VIrage-App report <series folder>... [--out <file>]
     Writes one offline report.html over the series folders (default: report.html
     in the current folder). Each folder is one side of the comparison.
 
-BenchFlightRunner resolve-track <track.toml> [--json]
+VIrage-App resolve-track <track.toml> [--json]
     Resolves a VIrage track (includes, overrides, passes) and prints its passes
     and track_sha256 as JSON (schema virage.resolved_track v1). Exit code 2 when
     the track is invalid; the message names the mistake.
 
-BenchFlightRunner check-ini <BenchFlight.ini>
+VIrage-App check-ini <BenchFlight.ini>
     Prints every setting as BenchFlight reads the file (defaults filled in) and
     a warning for every line it does not accept. Exit code 1 with warnings.
     BENCHFLIGHT_* environment variables are not applied here.
 
-BenchFlightRunner check-idle [--timeout <secs>] [--interval-ms <ms>] [--consecutive <n>]
+VIrage-App check-idle [--timeout <secs>] [--interval-ms <ms>] [--consecutive <n>]
                              [--max-cpu <pct>] [--max-gpu <pct>] [--max-vram-mib <mib>]
                              [--min-ram-mib <mib>] [--exclude-pid <pid>]... [--stream]
     Samples host background CPU, RAM, VRAM and GPU load (numbers only, no
@@ -295,7 +295,7 @@ fn check_ini(text: &str) -> (String, Vec<String>) {
 }
 
 /// Cross-platform idle-check sample view (populated from
-/// `benchflight_sys::background::IdleSample` on Windows and constructed
+/// `virage_sys::background::IdleSample` on Windows and constructed
 /// directly in unit tests on every platform).
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, PartialEq)]
@@ -318,8 +318,8 @@ pub(crate) struct IdleReading {
 }
 
 #[cfg(windows)]
-impl From<benchflight_sys::background::IdleSample> for IdleReading {
-    fn from(s: benchflight_sys::background::IdleSample) -> Self {
+impl From<virage_sys::background::IdleSample> for IdleReading {
+    fn from(s: virage_sys::background::IdleSample) -> Self {
         Self {
             qpc_ticks: s.qpc_ticks,
             qpc_hz: s.qpc_hz,
@@ -450,7 +450,7 @@ fn run_check_idle(a: &CheckIdleArgs) -> Result<bool, CliError> {
     use std::io::{self, Write as _};
     use std::time::{Duration, Instant};
 
-    use benchflight_sys::background::HostSampler;
+    use virage_sys::background::HostSampler;
 
     let mut sampler = HostSampler::new(a.exclude_pids.clone(), None);
     let interval = Duration::from_millis(a.interval_ms);
@@ -703,7 +703,7 @@ fn run(args: &[String]) -> Result<bool, CliError> {
         }
         Command::CheckIdle(a) => run_check_idle(&a),
         Command::ResolveTrack(path) => {
-            let track = benchflight_model::track::resolve_track(&path).map_err(UsageError)?;
+            let track = virage_model::track::resolve_track(&path).map_err(UsageError)?;
             let text = serde_json::to_string_pretty(&track.to_json())
                 .map_err(|e| CliError::Runtime(format!("cannot encode the track: {e}")))?;
             println!("{text}");
@@ -730,11 +730,11 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(CliError::Usage(m)) => {
-            eprintln!("BenchFlightRunner: {m}\n\n{USAGE}");
+            eprintln!("VIrage-App: {m}\n\n{USAGE}");
             ExitCode::from(2)
         }
         Err(CliError::Runtime(m)) => {
-            eprintln!("BenchFlightRunner: {m}");
+            eprintln!("VIrage-App: {m}");
             ExitCode::from(3)
         }
     }
@@ -743,10 +743,10 @@ fn main() -> ExitCode {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use benchflight_model::config::Config;
-    use benchflight_model::report::{FrameSample, RouteInfo, RunReport, finish_run, sha256_hex};
-    use benchflight_model::route::{ArcSpline, FlightRoute, SHIPPED_ROUTES};
-    use benchflight_model::series;
+    use virage_model::config::Config;
+    use virage_model::report::{FrameSample, RouteInfo, RunReport, finish_run, sha256_hex};
+    use virage_model::route::{ArcSpline, FlightRoute, SHIPPED_ROUTES};
+    use virage_model::series;
 
     pub(crate) fn write_series_fixture(dir: &Path, fps: f64) -> Vec<(String, Value)> {
         write_series(dir, fps)
@@ -843,12 +843,12 @@ pub(crate) mod tests {
 
     #[test]
     fn the_shipped_ini_is_read_without_warnings_and_typos_are_named() {
-        let (ini, warnings) = check_ini(benchflight_model::config::SHIPPED_INI);
+        let (ini, warnings) = check_ini(virage_model::config::SHIPPED_INI);
         assert!(warnings.is_empty(), "{warnings:?}");
         assert!(ini.contains("\nhotkey = F6\n") && ini.contains("\npreset = custom\n"), "{ini}");
         // What it prints reads back to the same settings.
         let mut w = Vec::new();
-        assert_eq!(Config::parse(&ini, &mut w), Config::parse(benchflight_model::config::SHIPPED_INI, &mut Vec::new()));
+        assert_eq!(Config::parse(&ini, &mut w), Config::parse(virage_model::config::SHIPPED_INI, &mut Vec::new()));
         assert!(w.is_empty(), "{w:?}");
         let (ini, warnings) = check_ini("[BenchFlight]\nhotkey = F6\nmeasured_runs = lots\nwheather = am_clear\n");
         assert_eq!(warnings.len(), 2, "{warnings:?}");

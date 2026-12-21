@@ -343,7 +343,7 @@ pub const DATA_GLOBALS: [(usize, usize); 35] = [
 /// settings reader off, never the benchmark. The unit tests decode every
 /// RIP-relative operand, displacement and immediate of these sites and
 /// compare them with the constants here and with
-/// `benchflight_model::settings` (block size, base profile, field offsets).
+/// `virage_model::settings` (block size, base profile, field offsets).
 pub mod settings {
     use super::CodeSite;
 
@@ -362,7 +362,7 @@ pub mod settings {
     pub const BLOCK_VTABLE: usize = 0x0655_B9A0;
     /// The block in effect, the block waiting for the next update and the
     /// block waiting for a restart, back to back, each
-    /// `benchflight_model::settings::BLOCK_SIZE` bytes.
+    /// `virage_model::settings::BLOCK_SIZE` bytes.
     pub const CURRENT_BLOCK: usize = 0x848;
     pub const PENDING_BLOCK: usize = 0xF40;
     pub const RESTART_BLOCK: usize = 0x1638;
@@ -805,7 +805,7 @@ mod tests {
 
     #[test]
     fn settings_sites_prove_every_settings_address() {
-        use benchflight_model::settings as model;
+        use virage_model::settings as model;
         use settings::*;
         // holder -> manager -> update slot.
         assert!(has(&HOLDER_THUNK, 0, &[0x48, 0x8B, 0x05])); // mov rax,[rip+d32]

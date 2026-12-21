@@ -49,6 +49,6 @@ game anyway with the same exit code.
 
 This callback runs **after** `run_NN.json`, the series summary and
 `report.html` are written. Lines flushed there stay on disk, for the port's
-own tools or a later `BenchFlightRunner report`, but they are not in those
+own tools or a later `VIrage-App report`, but they are not in those
 files. Samples meant for a run's document must still be flushed when its pass
 ends.

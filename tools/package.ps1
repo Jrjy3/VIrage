@@ -4,7 +4,7 @@
   Builds the BenchFlight release files and checks them before they are shared.
 
 .DESCRIPTION
-  1. Release build of BenchFlight.asi (and BenchFlightRunner.exe unless
+  1. Release build of BenchFlight.asi (and VIrage-App.exe unless
      -SkipRunner) with the static C runtime, in its own target folder
      (target\package) so the normal build cache stays untouched.
   2. Source paths compiled into the binaries (panic locations of crates from
@@ -79,14 +79,14 @@ Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
 $targetSubdir = if ($Headless) { 'target\package-headless' } else { 'target\package' }
 $targetDir = Join-Path $repo $targetSubdir
 try {
-    $asiArgs = @('-p', 'benchflight-asi')
+    $asiArgs = @('-p', 'virage-asi')
     if ($Headless) { $asiArgs += '--no-default-features' }
     Write-Host "building release ($($asiArgs -join ' ')) into $targetDir"
     & cargo build --release --locked --target-dir $targetDir @asiArgs
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
     if (-not $SkipRunner) {
-        Write-Host "building release (-p benchflight-gui) into $targetDir"
-        & cargo build --release --locked --target-dir $targetDir -p benchflight-gui
+        Write-Host "building release (-p virage-gui) into $targetDir"
+        & cargo build --release --locked --target-dir $targetDir -p virage-gui
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
     }
 } finally {
@@ -94,8 +94,8 @@ try {
 }
 
 $release = Join-Path $targetDir 'release'
-$binaries = @(Join-Path $release 'benchflight.dll')
-if (-not $SkipRunner) { $binaries += Join-Path $release 'BenchFlightRunner.exe' }
+$binaries = @(Join-Path $release 'virage.dll')
+if (-not $SkipRunner) { $binaries += Join-Path $release 'VIrage-App.exe' }
 
 # --- 3: no personal path in any binary --------------------------------------
 
@@ -299,10 +299,10 @@ if (-not $mod.Exports -or (Compare-Object -CaseSensitive @($mod.Exports | Sort-O
 # the C runtime, and exports nothing.
 if (-not $SkipRunner) {
     $runner = Read-PeDirectories ([IO.File]::ReadAllBytes($binaries[1]))
-    Write-Host "BenchFlightRunner.exe imports: $($runner.Imports -join ', ')"
+    Write-Host "VIrage-App.exe imports: $($runner.Imports -join ', ')"
     $forbidden = $runner.Imports | Where-Object { $_ -match '^(vcruntime|msvcp|ucrtbase|concrt|vcomp|api-ms-win-crt-)' }
-    if ($forbidden) { throw "BenchFlightRunner.exe must not import: $($forbidden -join ', ')" }
-    if ($runner.Exports) { throw "BenchFlightRunner.exe must export nothing: $($runner.Exports -join ', ')" }
+    if ($forbidden) { throw "VIrage-App.exe must not import: $($forbidden -join ', ')" }
+    if ($runner.Exports) { throw "VIrage-App.exe must export nothing: $($runner.Exports -join ', ')" }
 }
 
 # --- 5: the distribution folder ---------------------------------------------

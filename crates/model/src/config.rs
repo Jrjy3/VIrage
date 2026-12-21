@@ -202,7 +202,7 @@ fn is_windows_absolute(s: &str) -> bool {
 /// server with the user's credentials).
 ///
 /// Evaluated with an explicit host-independent Windows path grammar so
-/// `benchflight-model` and `BenchFlightRunner check-ini` enforce the exact
+/// `virage-model` and `VIrage-App check-ini` enforce the exact
 /// same rules on Windows and Linux.
 fn sane_rel_path(v: &str) -> Option<PathBuf> {
     let v = v.trim().trim_matches('"');
@@ -466,7 +466,7 @@ impl Config {
     }
 
     /// Renders an INI that [`Config::parse`] reads back to the same values
-    /// (environment-only fields excluded): `BenchFlightRunner check-ini`
+    /// (environment-only fields excluded): `VIrage-App check-ini`
     /// shows every setting as BenchFlight reads it.
     pub fn to_ini(&self) -> String {
         fn ov<T>(o: &Override<T>, f: impl Fn(&T) -> String) -> String {
@@ -478,7 +478,7 @@ impl Config {
         }
         let b = |v: bool| if v { "true" } else { "false" };
         let mut out = String::from(
-            "; BenchFlight.ini as BenchFlight reads it (BenchFlightRunner check-ini).\n\
+            "; BenchFlight.ini as BenchFlight reads it (VIrage-App check-ini).\n\
              ; See the shipped BenchFlight.ini for a description of every setting.\n\n[BenchFlight]\n",
         );
         let lines = [

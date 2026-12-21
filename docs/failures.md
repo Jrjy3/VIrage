@@ -54,7 +54,7 @@ and waits at most 5 s for it. A callback that does not return in time is logged
 (`pre-exit: … did not return within 5 s`) and the game ends with the same exit
 code: the callback never changes it.
 
-`BenchFlightRunner.exe` is a tool, not a run: it exits 0 when its check
+`VIrage-App.exe` is a tool, not a run: it exits 0 when its check
 passes, 1 when a check fails (a run the verifier rejects, an INI with
 warnings), 2 on a usage error and 3 when it cannot do its work (files,
 counters).

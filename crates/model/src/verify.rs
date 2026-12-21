@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Offline verification of BenchFlight results (`BenchFlightRunner verify`).
+//! Offline verification of BenchFlight results (`VIrage-App verify`).
 //!
 //! What it proves: the JSON metrics (statistics, both low definitions,
 //! stutter, hitches, top spikes, cold-cache flag, route time, flown

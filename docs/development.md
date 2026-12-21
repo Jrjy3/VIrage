@@ -5,7 +5,7 @@
 | [virage/record.py](../virage/record.py) | CLI, launch, supervision, load monitoring and reports |
 | [virage/track_config.py](../virage/track_config.py) | Read and validate tracks |
 | [record.py](../record.py) | Run `virage` from a checkout |
-| [prepare_tools.py](../prepare_tools.py) | Build `virage.dll` (the VIrage DLL, `crates/asi`, headless) and `BenchFlightRunner.exe` with `cargo` into `local/tools` |
+| [prepare_tools.py](../prepare_tools.py) | Build `virage.dll` (the VIrage DLL, `crates/asi`, headless) and `VIrage-App.exe` with `cargo` into `local/tools` |
 | [tracks/](../tracks/) | Built-in routes, timing and starting conditions |
 | [virage/inject.py](../virage/inject.py) | Load `virage.dll` into the running port |
 | [path_tool.py](../path_tool.py) | Clean a camera recording into a track's `[path]` (recordings of v0.7's route scout; the recorder comes back in v1.1, #106) |
@@ -85,7 +85,7 @@ A new port does not need to pretend to be Victory or Kelvaroq. [`sdk/virage.h`](
 
 At any time after loading the DLL, a port can register `virage_set_pre_exit_callback(callback, context)`. When the DLL ends the game after an unattended run, it first calls `callback(exit_code, context)` once, on a thread of its own, and waits at most `VIRAGE_PRE_EXIT_TIMEOUT_MS` (5 s): the port flushes its own files there. Then it calls `TerminateProcess` with the same exit code. A null callback clears it. See [collectors](collectors.md) and [failures](failures.md#one-table-for-every-launcher).
 
-[`sdk/virage-patched-ranges.txt`](../sdk/virage-patched-ranges.txt) lists every range of title code the DLL may write in this build (start RVA, end RVA, kind, name): the entry gate, the direct-boot patches and the two hooks. A port keeps its own hooks out of these ranges. `crates/asi/src/patched.rs` builds the list, and a test fails when the file is out of date; `VIRAGE_BLESS=1 cargo test -p benchflight-asi patched` rewrites it.
+[`sdk/virage-patched-ranges.txt`](../sdk/virage-patched-ranges.txt) lists every range of title code the DLL may write in this build (start RVA, end RVA, kind, name): the entry gate, the direct-boot patches and the two hooks. A port keeps its own hooks out of these ranges. `crates/asi/src/patched.rs` builds the list, and a test fails when the file is out of date; `VIRAGE_BLESS=1 cargo test -p virage-asi patched` rewrites it.
 
 ## Publish a release
 

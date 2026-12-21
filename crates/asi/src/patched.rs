@@ -106,7 +106,7 @@ mod tests {
         assert_eq!(
             published,
             render(),
-            "run `VIRAGE_BLESS=1 cargo test -p benchflight-asi patched` to update sdk/"
+            "run `VIRAGE_BLESS=1 cargo test -p virage-asi patched` to update sdk/"
         );
     }
 }

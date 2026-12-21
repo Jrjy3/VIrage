@@ -9,12 +9,12 @@
      routes and tracks only (no other mod loads).
   3. Starts the port with BENCHFLIGHT_* / BENCHMARK_* set, and waits.
   4. Reads the exit code (0, 21, 22, other), checks virage-loaded.txt, runs
-     BenchFlightRunner verify, and checks that every run document is the
+     VIrage-App verify, and checks that every run document is the
      track that was asked for (track_sha256).
   Exits 0 only if all of that passes.
 
 .PARAMETER Package
-  The unpacked headless zip (mods\BenchFlight.asi, BenchFlightRunner.exe, ...).
+  The unpacked headless zip (mods\BenchFlight.asi, VIrage-App.exe, ...).
 .PARAMETER Track
   Relative to the DLL folder: routes\city_60s.flight or tracks\virage-reference.toml.
 .PARAMETER Port
@@ -47,7 +47,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $Package = (Resolve-Path $Package).Path
 $Port = (Resolve-Path $Port).Path
-$runner = Join-Path $Package 'BenchFlightRunner.exe'
+$runner = Join-Path $Package 'VIrage-App.exe'
 $rel = $Track -replace '/', '\'
 if ([IO.Path]::IsPathRooted($rel) -or $rel -match '(^|\\)\.\.(\\|$)') { throw '-Track must be relative, without ..' }
 
@@ -103,10 +103,10 @@ if ($documents.Count -eq 0) {
     $failures += 'no run document'
 } else {
     & $runner verify $series | Write-Host
-    if ($LASTEXITCODE -ne 0) { $failures += "BenchFlightRunner verify exit $LASTEXITCODE" }
+    if ($LASTEXITCODE -ne 0) { $failures += "VIrage-App verify exit $LASTEXITCODE" }
     if ($rel -like '*.toml') {
         $resolved = & $runner resolve-track (Join-Path $mods $rel) --json
-        if ($LASTEXITCODE -ne 0) { throw "BenchFlightRunner resolve-track exit $LASTEXITCODE" }
+        if ($LASTEXITCODE -ne 0) { throw "VIrage-App resolve-track exit $LASTEXITCODE" }
         $expected = ($resolved | Out-String | ConvertFrom-Json).track_sha256
         foreach ($doc in $documents) {
             $notes = (Get-Content $doc.FullName -Raw | ConvertFrom-Json).notes

@@ -1,5 +1,5 @@
 [package]
-name = "benchflight-sys"
+name = "virage-sys"
 description = "BenchFlight Windows system helpers: System32 DLL loader, QPC clock and privacy-preserving background-load sampler"
 version.workspace = true
 edition.workspace = true
@@ -12,7 +12,7 @@ publish.workspace = true
 crate-type = ["rlib"]
 
 [dependencies]
-benchflight-model.workspace = true
+virage-model.workspace = true
 
 [dependencies.windows-sys]
 workspace = true

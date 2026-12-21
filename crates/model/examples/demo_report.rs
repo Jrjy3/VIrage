@@ -2,19 +2,19 @@
 //! Writes a `report.html` built from SYNTHETIC runs of two fictional ports,
 //! to check the page in a browser without any game data:
 //!
-//! `cargo run -p benchflight-model --example demo_report -- report_demo.html`
+//! `cargo run -p virage-model --example demo_report -- report_demo.html`
 //!
 //! Every number is generated here (deterministic pseudo-random frame times);
 //! the side names and the label say so on the page.
 
-use benchflight_model::config::Config;
-use benchflight_model::html::{self, ReportRun};
-use benchflight_model::report::{
+use virage_model::config::Config;
+use virage_model::html::{self, ReportRun};
+use virage_model::report::{
     BuildInfo, FrameSample, GpuInfo, RouteInfo, RunReport, SystemInfo, Telemetry, TelemetrySample,
     finish_run, sha256_hex,
 };
-use benchflight_model::route::{ArcSpline, FlightRoute, SHIPPED_ROUTES};
-use benchflight_model::verify::{self, RunInputs};
+use virage_model::route::{ArcSpline, FlightRoute, SHIPPED_ROUTES};
+use virage_model::verify::{self, RunInputs};
 
 /// Deterministic pseudo-random numbers in [0, 1).
 struct Lcg(u64);

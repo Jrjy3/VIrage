@@ -49,7 +49,7 @@ def launch(tmp_path, monkeypatch, write_track):
             "port/victory.exe",
             "game/game.exe",
             "tools/virage.dll",
-            "tools/BenchFlightRunner.exe",
+            "tools/VIrage-App.exe",
             "title/7952987A/settings.ini",
             "title/7952987A/saves/slot/save.dat",
             "title/7952987A/saves/u/p/SettingsProfileSettings~1",
@@ -114,6 +114,13 @@ def test_complete_run(launch):
         f"{record.SESSION_DIR}/pass_01_one/run_01.json",
         f"{record.SESSION_DIR}/pass_02_two/run_01.json",
     ]
+
+
+def test_legacy_runner_name_is_accepted(launch, tmp_path):
+    tools = tmp_path / "tools"
+    (tools / "VIrage-App.exe").rename(tools / "BenchFlightRunner.exe")
+    code, report = launch("complete")
+    assert (code, report["status"]) == (0, "complete"), report.get("reason")
 
 
 def test_title_settings_without_the_save(launch, tmp_path):

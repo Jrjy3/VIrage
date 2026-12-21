@@ -23,23 +23,23 @@
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use benchflight_model::scenario::{EnvKeyframe, EnvSchedule, FlightPass, ScenarioPass, StaticCameraPass};
+use virage_model::scenario::{EnvKeyframe, EnvSchedule, FlightPass, ScenarioPass, StaticCameraPass};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use benchflight_model::background::BackgroundLoad;
-use benchflight_model::config::{Config, RunKind, SHIPPED_INI};
-use benchflight_model::framegen::FrameGenCheck;
-use benchflight_model::reasons;
-use benchflight_model::report::{
+use virage_model::background::BackgroundLoad;
+use virage_model::config::{Config, RunKind, SHIPPED_INI};
+use virage_model::framegen::FrameGenCheck;
+use virage_model::reasons;
+use virage_model::report::{
     BuildInfo, Integrity, OverlayRecord, QpcWindow, RouteInfo, RunReport, SnapshotEntry,
     SnapshotsRecord, StoryIntro, SystemInfo, Telemetry, UpscalerRecord, finish_run,
     series_folder_name, series_id_of_folder, sha256_hex, utc_iso8601, utc_iso8601_ms, validate_run,
 };
-use benchflight_model::route::{ArcSpline, FlightRoute, MAX_ROUTE_BYTES, SHIPPED_ROUTES};
-use benchflight_model::settings::{PrewarmRef, Preset, SettingsRecord, Snapshot, snapshot_problems};
-use benchflight_model::{MOD_VERSION, html, series};
+use virage_model::route::{ArcSpline, FlightRoute, MAX_ROUTE_BYTES, SHIPPED_ROUTES};
+use virage_model::settings::{PrewarmRef, Preset, SettingsRecord, Snapshot, snapshot_problems};
+use virage_model::{MOD_VERSION, html, series};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -258,8 +258,8 @@ pub fn load_routes(root: &Path, config: &Config) -> Result<Vec<LoadedRoute>, Str
     let path = config.resolve(root, &config.route);
     // The resolver's errors carry canonical absolute paths: redact them, they
     // reach the overlay and the logs.
-    let track = benchflight_model::track::resolve_track(&path)
-        .map_err(|e| format!("track {shown}: {}", benchflight_model::privacy::redact_paths(&e)))?;
+    let track = virage_model::track::resolve_track(&path)
+        .map_err(|e| format!("track {shown}: {}", virage_model::privacy::redact_paths(&e)))?;
     let count = track.passes.len();
     let mut out = Vec::with_capacity(count);
     let mut refused = Vec::new();
@@ -452,7 +452,7 @@ fn set_process_env(_name: &str, _value: &Path) {}
 /// readable JSON (left out). The runner's fresh-process mode builds the
 /// series summary from them: the runs of every process of the series.
 pub fn folder_docs(dir: &Path) -> (Vec<(String, Value)>, Vec<String>) {
-    benchflight_model::folder::run_documents(dir)
+    virage_model::folder::run_documents(dir)
 }
 
 /// Immutable per-session data.
@@ -513,15 +513,15 @@ impl Context {
         let pass: Arc<dyn ScenarioPass> = if !route.camera_path.is_empty() {
             // A recorded camera path (#70): replayed as it is, at its own
             // varying speed.
-            let path = benchflight_model::scenario::RecordedCameraPath::from_samples(&route.camera_path)
+            let path = virage_model::scenario::RecordedCameraPath::from_samples(&route.camera_path)
                 .expect("validated cam samples build a RecordedCameraPath");
-            Arc::new(benchflight_model::scenario::TrackPass {
+            Arc::new(virage_model::scenario::TrackPass {
                 path: Box::new(path),
                 name: route.name.clone(),
                 warmup_s: route.warmup_s,
                 fov_deg: route.fov_deg,
-                player_mode: benchflight_model::scenario::PlayerMode::Untouched,
-                checkpoints_s: benchflight_model::scenario::quarter_checkpoints(route.duration_s),
+                player_mode: virage_model::scenario::PlayerMode::Untouched,
+                checkpoints_s: virage_model::scenario::quarter_checkpoints(route.duration_s),
                 env_schedule: env,
             })
         } else if route.static_camera {
@@ -652,9 +652,9 @@ impl Context {
 /// The port's settings for a run (`docs/port-settings.md`): the manifest the
 /// port published (`BENCHMARK_PORT_MANIFEST`, else `port.json` in the series'
 /// collector folder), else the variables of the known ports in this process.
-fn port_settings(dir: &Path) -> benchflight_model::port_settings::PortSettings {
-    use benchflight_model::port_settings::PortSettings;
-    use benchflight_model::port_settings::port_of_executable;
+fn port_settings(dir: &Path) -> virage_model::port_settings::PortSettings {
+    use virage_model::port_settings::PortSettings;
+    use virage_model::port_settings::port_of_executable;
     let inherited = INHERITED_METRICS_DIR.get().and_then(|d| d.as_deref());
     // An empty BENCHMARK_PORT_MANIFEST falls back to the collector folder.
     let manifest = std::env::var_os("BENCHMARK_PORT_MANIFEST")
@@ -675,7 +675,7 @@ fn port_settings(dir: &Path) -> benchflight_model::port_settings::PortSettings {
                 Ok(p) => return p,
                 Err(e) => warn!(
                     "port manifest ignored, using the port's variables: {}",
-                    benchflight_model::privacy::redact_paths(&e)
+                    virage_model::privacy::redact_paths(&e)
                 ),
             }
         }
@@ -699,7 +699,7 @@ fn run_collectors(
     dir: &Path,
     metrics: Option<&Path>,
     window: Option<QpcWindow>,
-) -> Vec<benchflight_model::collectors::CollectorMetricSummary> {
+) -> Vec<virage_model::collectors::CollectorMetricSummary> {
     let Some((start, end)) = window.and_then(|w| w.start_ns().zip(w.end_ns())) else {
         return Vec::new();
     };
@@ -707,7 +707,7 @@ fn run_collectors(
         || metrics_dir_for(dir, INHERITED_METRICS_DIR.get().and_then(|d| d.as_deref())).0,
         Path::to_path_buf,
     );
-    benchflight_model::collectors::load_metrics_folder(&metrics, start, end).summaries
+    virage_model::collectors::load_metrics_folder(&metrics, start, end).summaries
 }
 
 /// `series_summary.json/.txt` over the run documents of this series.
@@ -774,7 +774,7 @@ pub fn write_report_with_metrics(
     // The folder as one series: the page names any problem and then does
     // not claim a verified series.
     let (_, unreadable) = folder_docs(dir);
-    let problems = benchflight_model::folder::series_problems(dir, docs, &unreadable);
+    let problems = virage_model::folder::series_problems(dir, docs, &unreadable);
     for p in &problems {
         warn!("report.html: {p}");
     }
@@ -801,8 +801,8 @@ mod ui {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
-    use benchflight_model::config::{Config, OverlayMode};
-    use benchflight_model::report::OverlayRecord;
+    use virage_model::config::{Config, OverlayMode};
+    use virage_model::report::OverlayRecord;
     use serde_json::Value;
 
     use crate::overlay::{self, Outcome, Stage, Tone};
@@ -1075,8 +1075,8 @@ mod ui {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
-    use benchflight_model::config::{Config, OverlayMode};
-    use benchflight_model::report::OverlayRecord;
+    use virage_model::config::{Config, OverlayMode};
+    use virage_model::report::OverlayRecord;
     use serde_json::Value;
 
     use super::{Context, STOP, sleep};
@@ -1778,8 +1778,8 @@ fn run_series(ctx: &Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) -> b
                     doc.get("frame_generation").and_then(FrameGenCheck::from_json).map_or("FG:?".into(), |f| f.describe()),
                     doc.get("background")
                         .filter(|b| !b.is_null())
-                        .map_or("n/a".into(), benchflight_model::background::verdict_from_json),
-                    benchflight_model::settings::seal_of(&doc).unwrap_or("n/a"),
+                        .map_or("n/a".into(), virage_model::background::verdict_from_json),
+                    virage_model::settings::seal_of(&doc).unwrap_or("n/a"),
                 );
                 docs.push((file, doc));
             }
@@ -2156,7 +2156,7 @@ fn fly(ctx: &Context, rt: &'static Runtime, dir: &Path, kind: RunKind, index: us
     }
     background.set_baseline();
     let before = background.baseline_verdict();
-    if before == benchflight_model::background::CLEAN {
+    if before == virage_model::background::CLEAN {
         info!("background before {}: {before}", kind.stem());
     } else {
         warn!(
@@ -2408,9 +2408,9 @@ fn fly(ctx: &Context, rt: &'static Runtime, dir: &Path, kind: RunKind, index: us
 mod tests {
     use super::*;
     use crate::engine::tests::{FREQ, Sim, plan};
-    use benchflight_model::config::OverlayMode;
-    use benchflight_model::report::GpuInfo;
-    use benchflight_model::verify;
+    use virage_model::config::OverlayMode;
+    use virage_model::report::GpuInfo;
+    use virage_model::verify;
 
     #[test]
     fn a_run_document_keeps_its_collector_totals_and_peaks() {
@@ -2632,7 +2632,7 @@ mod tests {
                 ..Telemetry::default()
             };
             for k in 0..120 {
-                sampler_tel.samples.push(benchflight_model::report::TelemetrySample {
+                sampler_tel.samples.push(virage_model::report::TelemetrySample {
                     t_s: f64::from(k) * 0.5,
                     vram_mb: None,
                     shared_vram_mb: None,
@@ -2739,7 +2739,7 @@ mod tests {
         assert_eq!(docs[0].1["suspected_cold_cache"], Value::Bool(true), "the prewarm run saw the hitch");
         let sum = write_series(&dir, &docs, 2, Vec::new()).unwrap();
         assert_eq!(sum["runs_valid"].as_u64(), Some(2), "{sum:#}");
-        assert_eq!(sum["comparability"]["settings"], Value::String(benchflight_model::settings::FAIR_MATCH.into()));
+        assert_eq!(sum["comparability"]["settings"], Value::String(virage_model::settings::FAIR_MATCH.into()));
         let text = std::fs::read_to_string(dir.join("series_summary.json")).unwrap();
         let v = verify::verify_series(&text, &docs);
         assert!(v.passed(), "{}", v.to_text());
@@ -2837,7 +2837,7 @@ mod tests {
     #[test]
     fn settings_are_read_at_the_edges_of_the_measurement() {
         use crate::settings::tests::{fake_title, reader, sample_block, set_live_field};
-        use benchflight_model::settings::RunFacts;
+        use virage_model::settings::RunFacts;
         let base = title::PREFERRED_BASE;
         let mut memory = fake_title(base, &sample_block(base));
         let on: Result<Reader, String> = Ok(reader(&memory, base));

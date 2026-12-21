@@ -1,5 +1,5 @@
 [package]
-name = "benchflight-asi"
+name = "virage-asi"
 description = "BenchFlight.asi: port-independent deterministic city-flight benchmark mod for title build 1.0.2.1"
 version.workspace = true
 edition.workspace = true
@@ -9,8 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [lib]
-name = "benchflight"
-# `cdylib` is the mod (benchflight.dll, shipped as BenchFlight.asi by
+name = "virage"
+# `cdylib` is the mod (virage.dll, shipped as BenchFlight.asi by
 # tools/package.ps1); `rlib` lets `cargo test` run the offline unit tests.
 crate-type = ["cdylib", "rlib"]
 
@@ -24,8 +24,8 @@ interactive = [
 ]
 
 [dependencies]
-benchflight-model.workspace = true
-benchflight-sys.workspace = true
+virage-model.workspace = true
+virage-sys.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 

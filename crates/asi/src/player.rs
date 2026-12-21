@@ -6,7 +6,7 @@
 //! original collision state. Port of the Legend `player_flight` logic
 //! (GPL-3.0), behind the [`PedWorld`] trait so it is testable offline.
 
-use benchflight_model::math::Vec3;
+use virage_model::math::Vec3;
 
 pub const BEHIND_M: f32 = 3.0;
 /// Largest accepted return error (same as the verifier's default).
@@ -400,7 +400,7 @@ pub(crate) mod tests {
 
     #[test]
     fn follow_target_sits_behind_the_camera_on_every_route_curve() {
-        use benchflight_model::route::{ArcSpline, FlightRoute, SHIPPED_ROUTES};
+        use virage_model::route::{ArcSpline, FlightRoute, SHIPPED_ROUTES};
         for (name, text) in SHIPPED_ROUTES {
             let route = FlightRoute::parse(text).unwrap();
             if route.static_camera {

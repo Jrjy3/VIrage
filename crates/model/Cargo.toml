@@ -1,5 +1,5 @@
 [package]
-name = "benchflight-model"
+name = "virage-model"
 description = "BenchFlight shared model: routes, INI, frame statistics, series aggregation and the result schema (no Windows APIs)"
 version.workspace = true
 edition.workspace = true

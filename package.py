@@ -40,9 +40,9 @@ def copy_licenses(output):
         "VIrage": ROOT / "LICENSE",
         "Python": Path(sys.base_prefix) / "LICENSE.txt",
         # Compiled into virage.dll (Cargo.lock), MIT. Every Rust crate of virage.dll
-        # and BenchFlightRunner.exe is also listed in THIRD_PARTY_LICENSES.txt (#104).
+        # and VIrage-App.exe is also listed in THIRD_PARTY_LICENSES.txt (#104).
         "windows-sys": ROOT / "packaging/windows-sys-LICENSE.txt",
-        # Compiled into BenchFlightRunner.exe (Cargo.lock): linked Rust crate notices.
+        # Compiled into VIrage-App.exe (Cargo.lock): linked Rust crate notices.
         "THIRD_PARTY_LICENSES": ROOT / "THIRD_PARTY_LICENSES.txt",
     }
     [files["PyInstaller"]] = [

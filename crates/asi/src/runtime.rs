@@ -224,7 +224,7 @@ pub unsafe extern "system" fn on_commit_frame(regs: *mut Regs) {
         rt.frame_faulted.store(true, Ordering::Release);
         let _ = catch_unwind(AssertUnwindSafe(|| {
             let mut e = rt.engine_guard();
-            e.force_finish(benchflight_model::reasons::INTERNAL_ERROR);
+            e.force_finish(virage_model::reasons::INTERNAL_ERROR);
             *rt.status.lock().unwrap_or_else(|p| p.into_inner()) = e.status();
         }));
         let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -247,7 +247,7 @@ pub unsafe extern "system" fn on_script_tick(_regs: *mut Regs) {
         rt.script_faulted.store(true, Ordering::Release);
         let _ = catch_unwind(AssertUnwindSafe(|| {
             let mut e = rt.engine_guard();
-            e.force_finish(benchflight_model::reasons::INTERNAL_ERROR);
+            e.force_finish(virage_model::reasons::INTERNAL_ERROR);
             *rt.status.lock().unwrap_or_else(|p| p.into_inner()) = e.status();
         }));
         let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -262,7 +262,7 @@ mod tests {
     use crate::engine::tests::plan;
     use crate::envlock::EnvTarget;
     use crate::title;
-    use benchflight_model::route::SHIPPED_ROUTES;
+    use virage_model::route::SHIPPED_ROUTES;
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc, VirtualProtect,
     };
