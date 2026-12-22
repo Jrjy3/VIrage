@@ -11,7 +11,7 @@
 //!   bits (the upper register bits are then defined whatever the callee
 //!   reads); they are called on the script thread only.
 
-use benchflight_model::math::{Vec3, build_basis_roll, pack_world_pos, unpack_world_pos};
+use virage_model::math::{Vec3, build_basis_roll, pack_world_pos, unpack_world_pos};
 
 use crate::engine::CameraWrite;
 use crate::envlock::{EnvAccess, WeatherState};

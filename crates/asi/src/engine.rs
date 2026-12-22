@@ -21,14 +21,14 @@
 
 use std::sync::Arc;
 
-use benchflight_model::analysis::{STREAMING_BIT, WarmupSummary};
-use benchflight_model::config::RunKind;
-use benchflight_model::math::Vec3;
-use benchflight_model::reasons;
-use benchflight_model::report::{FrameSample, StoryIntro};
-use benchflight_model::route::{ArcSpline, FlightRoute};
-pub use benchflight_model::scenario::Pose;
-use benchflight_model::scenario::{PlayerMode, ScenarioPass};
+use virage_model::analysis::{STREAMING_BIT, WarmupSummary};
+use virage_model::config::RunKind;
+use virage_model::math::Vec3;
+use virage_model::reasons;
+use virage_model::report::{FrameSample, StoryIntro};
+use virage_model::route::{ArcSpline, FlightRoute};
+pub use virage_model::scenario::Pose;
+use virage_model::scenario::{PlayerMode, ScenarioPass};
 
 use crate::envlock::EnvTarget;
 use crate::player::{BEHIND_M, follow_target};
@@ -59,7 +59,7 @@ pub struct Plan {
     pub route: FlightRoute,
     pub spline: ArcSpline,
     pub env: EnvTarget,
-    /// Optional general scenario pass (e.g. VIrage [`benchflight_model::scenario::TrackPass`]).
+    /// Optional general scenario pass (e.g. VIrage [`virage_model::scenario::TrackPass`]).
     /// When `Some`, pose, roll, duration, warm-up, FOV, player mode,
     /// environment schedule and checkpoints delegate to `pass`.
     pub pass: Option<Arc<dyn ScenarioPass>>,
@@ -1033,7 +1033,7 @@ pub(crate) mod tests {
     use crate::player::tests::FakeWorld;
     use crate::script::ScriptSide;
     use crate::startup::tests::FakeScripts;
-    use benchflight_model::route::SHIPPED_ROUTES;
+    use virage_model::route::SHIPPED_ROUTES;
 
     pub(crate) const FREQ: u64 = 10_000_000;
 
@@ -1501,7 +1501,7 @@ pub(crate) mod tests {
 
     #[test]
     fn track_pass_with_recorded_camera_mid_flight_env_schedule_and_checkpoints() {
-        use benchflight_model::scenario::{
+        use virage_model::scenario::{
             DensityTarget, EnvKeyframe, EnvSchedule, EnvState, PoseSource, RecordedCameraPath, TrackPass,
             WeatherTarget, quarter_checkpoints,
         };
@@ -1716,7 +1716,7 @@ seconds,x,y,z,pitch_deg,yaw_deg
         // measured frame must stay on-route with zero backward steps.
         let smoke_text = SHIPPED_ROUTES[3].1;
         let smoke_route = FlightRoute::parse(smoke_text).unwrap();
-        let smoke_spline = benchflight_model::route::ArcSpline::build(&smoke_route.waypoints).unwrap();
+        let smoke_spline = virage_model::route::ArcSpline::build(&smoke_route.waypoints).unwrap();
         let mut sim3 = Sim::new();
         let mut plan3 = plan(smoke_text);
         plan3.snapshot_times_s = vec![0.0, smoke_route.duration_s * 0.5];
@@ -1763,7 +1763,7 @@ seconds,x,y,z,pitch_deg,yaw_deg
 
     #[test]
     fn plan_from_flight_pass_preserves_explicit_route_speed_mps() {
-        use benchflight_model::scenario::{EnvSchedule, EnvState, FlightPass};
+        use virage_model::scenario::{EnvSchedule, EnvState, FlightPass};
         use std::sync::Arc;
         // city_brickell_50kmh_60s.flight has explicit speed_kmh = 50 on a longer spline (~1090 m).
         let text = SHIPPED_ROUTES

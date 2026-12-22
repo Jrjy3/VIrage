@@ -622,7 +622,7 @@ mod tests {
 
     /// Hardware proof (needs a desktop, a GPU and the right to start an ETW
     /// session, so not run by default:
-    /// `cargo test -p benchflight-asi -- --ignored --nocapture presents`).
+    /// `cargo test -p virage-asi -- --ignored --nocapture presents`).
     /// A window of our own with a flip-model swap chain presents a known
     /// number of frames; the DXGI events must count exactly those, and two
     /// presents per "title frame" must read as 2x frame generation.
@@ -659,7 +659,7 @@ mod tests {
                 chain.present(1);
             }
             let c = trace.count(start, end, Duration::from_secs(5));
-            let est = benchflight_model::framegen::estimate(c.presented, frames).unwrap();
+            let est = virage_model::framegen::estimate(c.presented, frames).unwrap();
             println!(
                 "{label}: swap chain presented {presented_by_chain}, ETW counted {} ({} chains, all {}), ratio {:.3}, detected {} x{}; foreign events {}",
                 c.presented,

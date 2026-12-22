@@ -4,7 +4,7 @@
 //!
 //! Everything here is computed from the exact rows of `run_NN.csv` (the
 //! `.asi` parses its own CSV back before analysing it), so
-//! `BenchFlightRunner verify` recomputes identical values from the CSV.
+//! `VIrage-App verify` recomputes identical values from the CSV.
 
 use crate::math::Vec3;
 use crate::report::{FrameSample, StreamingInfo};

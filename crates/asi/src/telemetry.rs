@@ -5,7 +5,7 @@
 //! working set and the private commit (`K32GetProcessMemoryInfo`). Read-only
 //! queries; nothing in the title's render path is touched.
 
-use benchflight_model::report::{TELEMETRY_INTERVAL_S, Telemetry, TelemetrySample};
+use virage_model::report::{TELEMETRY_INTERVAL_S, Telemetry, TelemetrySample};
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 

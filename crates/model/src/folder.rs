@@ -2,7 +2,7 @@
 //! The files of a series folder: its run documents in run order, and the
 //! CSV and route file of each run. One implementation for the `.asi` (the
 //! runner's fresh-process mode sums up every run of the folder) and for
-//! `BenchFlightRunner verify` / `report`.
+//! `VIrage-App verify` / `report`.
 
 use std::path::Path;
 

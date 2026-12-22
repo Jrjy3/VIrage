@@ -4,7 +4,7 @@
 //! start of the warm-up (scripts cannot drift it), and restored exactly to
 //! the values found before the first change.
 
-use benchflight_model::scenario::{DensityTarget, EnvState, WeatherTarget};
+use virage_model::scenario::{DensityTarget, EnvState, WeatherTarget};
 
 /// What the run wants; empty = leave the title alone.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -181,14 +181,14 @@ pub trait EnvAccess {
 /// RAGE lowercase Jenkins one-at-a-time hash (`joaat`), as used for
 /// weather type names.
 pub fn joaat_lower(s: &str) -> u32 {
-    benchflight_model::scenario::joaat_lower(s)
+    virage_model::scenario::joaat_lower(s)
 }
 
 /// Rain, storm and snow types keep their wetness; every other type is set
 /// "dry" (wetness accumulators zeroed), so a clear run never shows puddles
 /// left over from earlier weather.
 pub fn is_dry_weather(name: &str) -> bool {
-    benchflight_model::scenario::is_dry_weather(name)
+    virage_model::scenario::is_dry_weather(name)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

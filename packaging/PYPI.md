@@ -25,7 +25,7 @@ loaded into the port by VIrage. A full run takes about 11 minutes; results go in
 ## Licenses
 
 VIrage's own code is under the GNU General Public License, version 3 or later
-(GPL-3.0-or-later). `virage/tools/virage.dll` and `BenchFlightRunner.exe` are built from VIrage's
+(GPL-3.0-or-later). `virage/tools/virage.dll` and `VIrage-App.exe` are built from VIrage's
 Rust sources; the licenses of the crates compiled into them are in
 `THIRD_PARTY_LICENSES.txt`.
 The sources of each version are in `virage-v<version>-source.zip` on its release

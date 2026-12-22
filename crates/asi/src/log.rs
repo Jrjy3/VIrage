@@ -26,9 +26,9 @@ static FILE: Mutex<Option<File>> = Mutex::new(None);
 static START: OnceLock<Instant> = OnceLock::new();
 
 /// Replaces the folders of absolute paths with `<path>` (the same rule as
-/// the documents: [`benchflight_model::privacy::redact_paths`]).
+/// the documents: [`virage_model::privacy::redact_paths`]).
 pub fn redact_user(s: &str) -> Cow<'_, str> {
-    benchflight_model::privacy::redact_paths(s)
+    virage_model::privacy::redact_paths(s)
 }
 
 fn line(level: &str, msg: &str) -> String {

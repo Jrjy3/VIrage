@@ -1,6 +1,6 @@
 Sources of VIrage @VERSION@
 
-virage\          VIrage: the runner (Python), virage.dll and BenchFlightRunner.exe (Rust,
+virage\          VIrage: the runner (Python), virage.dll and VIrage-App.exe (Rust,
                  crates\asi, crates\gui, crates\model, crates\sys) and the
                  scripts that build the release
 

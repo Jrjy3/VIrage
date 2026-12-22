@@ -122,7 +122,7 @@ def test_no_documents_give_no_summary(tmp_path):
 
 @pytest.mark.parametrize(("gpu", "overloaded"), [(15, False), (25, True), (None, False)])
 def test_background_load_keeps_virage_semantics(gpu, overloaded):
-    # One `BenchFlightRunner check-idle --stream` line; the game is already left out.
+    # One `VIrage-App check-idle --stream` line; the game is already left out.
     line = {
         "schema": "benchflight.idle.sample",
         "background_cpu_pct": 5.0,
@@ -160,9 +160,9 @@ def test_the_game_is_excluded_by_restarting_the_stream(monkeypatch):
             return 0
 
     monkeypatch.setattr(record.subprocess, "Popen", Process)
-    monitor = record.LoadMonitor(io.StringIO(), None, "BenchFlightRunner.exe")
+    monitor = record.LoadMonitor(io.StringIO(), None, "VIrage-App.exe")
     monitor.exclude(4242)
-    assert started[0][:5] == ["BenchFlightRunner.exe", "check-idle", "--stream", "--timeout", "0"]
+    assert started[0][:5] == ["VIrage-App.exe", "check-idle", "--stream", "--timeout", "0"]
     assert "--exclude-pid" not in started[0]
     assert started[1][-2:] == ["--exclude-pid", "4242"]
 

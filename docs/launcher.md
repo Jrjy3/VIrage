@@ -18,7 +18,7 @@ Take the **headless** zip of a release, `virage-v<version>-headless-win-x64.zip`
 | `mods/BenchFlight.asi` | The VIrage DLL, without Win32 UI imports. Rename it to what your loader expects (`.dll`, `.asi`): the name does not matter |
 | `mods/BenchFlight.ini` | Default settings. Your launcher may ship its own (see below) |
 | `mods/routes/*.flight`, `mods/tracks/**.toml` | The routes and tracks the DLL can fly |
-| `BenchFlightRunner.exe` | Verifier and report tool (`verify`, `report`, `check-ini`) |
+| `VIrage-App.exe` | Verifier and report tool (`verify`, `report`, `check-ini`) |
 | `sdk/` | `virage.h`, for ports that call the DLL (see [Development](development.md#for-a-new-port-the-neutral-export)) |
 | `LICENSE`, `THIRD_PARTY_LICENSES.txt`, `SOURCE.txt` | Must ship with it (GPL-3.0-or-later) |
 
@@ -56,7 +56,7 @@ Set these in the game's environment. They override `BenchFlight.ini`:
 
 Other overrides exist (`BENCHFLIGHT_LABEL`, `BENCHFLIGHT_PRESET`,
 `BENCHFLIGHT_OVERLAY`, …): see `crates/model/src/config.rs`. Check a custom
-INI before you ship it with `BenchFlightRunner check-ini BenchFlight.ini`
+INI before you ship it with `VIrage-App check-ini BenchFlight.ini`
 (exit 0 = no warnings).
 
 ### Default tracks
@@ -92,25 +92,25 @@ In the run folder (`BENCHFLIGHT_SERIES_DIR`):
 
 | File | Use |
 | --- | --- |
-| `run_NN.json` | **Authoritative.** One per measured run. Only a document that `BenchFlightRunner verify` accepts is a result |
+| `run_NN.json` | **Authoritative.** One per measured run. Only a document that `VIrage-App verify` accepts is a result |
 | `series_summary.json` | Averages of the series, for display |
 | `report.html` | The report to show or open in a browser |
 | `metrics/` | Collector files, yours and the DLL's |
 
 The DLL writes `report.html` itself. To make it again, or for several series:
-`BenchFlightRunner report <run folder> --out report.html`.
+`VIrage-App report <run folder> --out report.html`.
 
 ### Check before you show a number
 
-1. Run `BenchFlightRunner verify <run folder>`. Exit 0 = every run passes;
+1. Run `VIrage-App verify <run folder>`. Exit 0 = every run passes;
    1 = at least one run is rejected (show the reasons it prints).
 2. Check that each `run_NN.json` is the track you asked for: its
    `notes` hold `pass N/M of track <name> (track_sha256 <hash>)`.
-   `BenchFlightRunner resolve-track tracks/<file>.toml --json` gives the
+   `VIrage-App resolve-track tracks/<file>.toml --json` gives the
    expected top-level `track_sha256`. A mismatch means the DLL flew something else:
    discard the run. (`record.py` fails such a run with `scenario_mismatch`.)
 
-`BenchFlightRunner.exe` itself exits 0 when its check passes, 1 when it fails,
+`VIrage-App.exe` itself exits 0 when its check passes, 1 when it fails,
 2 on a usage error and 3 when it cannot do its work.
 
 ## Name and credit
@@ -131,4 +131,4 @@ A launcher shows **one name: VIrage**.
   local drive letter.
 - Frame times come from the game's QPC clock, which Wine maps to a host clock.
   Not validated under Wine yet: compare runs on the same system only.
-- `BenchFlightRunner.exe` runs under Wine as well (`wine BenchFlightRunner.exe verify …`).
+- `VIrage-App.exe` runs under Wine as well (`wine VIrage-App.exe verify …`).

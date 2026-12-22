@@ -1,5 +1,5 @@
 """Check the tools prepare_tools.py built: virage.dll x64, headless, loadable, with the
-ports' entry points, and BenchFlightRunner.exe able to sample the load; neither needs the Visual C++
+ports' entry points, and VIrage-App.exe able to sample the load; neither needs the Visual C++
 runtime, which a player's PC may not have.
 
 Run after prepare_tools.py: python tests/check_tools.py [local/tools]
@@ -77,19 +77,19 @@ def main(tools):
                     errors.append(f"{name}: the port's entry point {entry} is missing")
         except (OSError, ValueError, struct.error) as error:
             errors.append(f"{name}: {error}")
-    runner = tools.resolve() / "BenchFlightRunner.exe"
+    runner = tools.resolve() / "VIrage-App.exe"
     try:
         needed = imports(runner.read_bytes())
         if runtime := [dll for dll in needed if RUNTIME.fullmatch(dll)]:
-            errors.append(f"BenchFlightRunner.exe: needs {', '.join(runtime)}")
-        print(f"BenchFlightRunner.exe: {', '.join(needed)}")
+            errors.append(f"VIrage-App.exe: needs {', '.join(runtime)}")
+        print(f"VIrage-App.exe: {', '.join(needed)}")
         # One sample, whatever the load: the counters must open on this PC.
         command = [runner, "check-idle", "--timeout", "0", "--max-cpu", "100", "--max-gpu", "100"]
         result = subprocess.run(command, capture_output=True, timeout=60)
         if result.returncode != 0:
-            errors.append(f"BenchFlightRunner.exe check-idle: exit {result.returncode}")
+            errors.append(f"VIrage-App.exe check-idle: exit {result.returncode}")
     except (OSError, ValueError, struct.error, subprocess.SubprocessError) as error:
-        errors.append(f"BenchFlightRunner.exe: {error}")
+        errors.append(f"VIrage-App.exe: {error}")
     for error in errors:
         print(f"error: {error}", file=sys.stderr)
     return bool(errors)

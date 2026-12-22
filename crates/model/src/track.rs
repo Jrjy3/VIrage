@@ -557,7 +557,7 @@ impl ResolvedPass {
 }
 
 impl ResolvedTrack {
-    /// `BenchFlightRunner resolve-track --json` output (schema version
+    /// `VIrage-App resolve-track --json` output (schema version
     /// [`RESOLVED_TRACK_SCHEMA`]).
     pub fn to_json(&self) -> Value {
         json!({

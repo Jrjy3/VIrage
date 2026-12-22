@@ -212,7 +212,7 @@ def isolate_children():
 
 
 class LoadMonitor:
-    """Background CPU/GPU load from `BenchFlightRunner check-idle --stream`: native
+    """Background CPU/GPU load from `VIrage-App check-idle --stream`: native
     Win32/PDH counters that read numbers only, never a process name.
 
     The stream leaves out the PIDs it starts with, so it runs in two phases: the
@@ -677,7 +677,10 @@ def record(args, passes):
     # The game is always started with no save, straight into the world, by the VIrage DLL,
     # which then flies the track and writes a run document per pass.
     boot_dll = check_file(args.tools.resolve() / "virage.dll")
-    runner = check_file(args.tools.resolve() / "BenchFlightRunner.exe")
+    runner = args.tools.resolve() / "VIrage-App.exe"
+    if not runner.is_file():
+        runner = args.tools.resolve() / "BenchFlightRunner.exe"
+    runner = check_file(runner)
     build = {
         "executable_sha256": executable_digest,
         "victory_sha256": executable_digest,

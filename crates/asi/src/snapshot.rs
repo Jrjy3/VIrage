@@ -16,7 +16,7 @@
 
 use std::path::Path;
 
-use benchflight_model::report::{SnapshotEntry, sha256_hex};
+use virage_model::report::{SnapshotEntry, sha256_hex};
 
 /// Maximum snapshot width in pixels (keeps verification PNGs compact).
 pub const MAX_WIDTH: u32 = 640;

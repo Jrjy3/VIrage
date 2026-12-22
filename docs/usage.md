@@ -33,7 +33,7 @@ uv sync --locked
 uv run --locked python record.py --help
 ~~~
 
-Build `virage.dll` (Rust, `crates/asi`) and `BenchFlightRunner.exe`:
+Build `virage.dll` (Rust, `crates/asi`) and `VIrage-App.exe`:
 
 ~~~powershell
 uv run --locked python prepare_tools.py

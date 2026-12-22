@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Shared Windows system primitives for BenchFlight (`benchflight-asi` and
-//! `benchflight-gui`):
+//! Shared Windows system primitives for BenchFlight (`virage-asi` and
+//! `virage-gui`):
 //!
 //! - System32-only DLL loading ([`system_dll_path`], [`system_library`]) so a
 //!   DLL beside the title or on the search path is never loaded.

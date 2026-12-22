@@ -7,8 +7,8 @@
 
 use std::ffi::c_void;
 
-use benchflight_model::report::{GpuInfo, SystemInfo};
-pub use benchflight_sys::{logical_cores, system_dll_path, system_library};
+use virage_model::report::{GpuInfo, SystemInfo};
+pub use virage_sys::{logical_cores, system_dll_path, system_library};
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleHandleExW, GetProcAddress,

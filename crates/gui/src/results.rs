@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use benchflight_model::{folder, settings, verify};
+use virage_model::{folder, settings, verify};
 use serde_json::Value;
 
 use crate::{ReportArgs, VerifyArgs, build_report, name_of, now_utc, verify_folder};
@@ -284,7 +284,7 @@ pub fn scan_results_dir(root: &Path) -> Vec<SeriesRow> {
         .collect()
 }
 
-/// Runs `benchflight_model::settings::compare` across the checked series rows
+/// Runs `virage_model::settings::compare` across the checked series rows
 /// and adds comparability warnings (route mismatch, upscaler mismatch, active
 /// story intro, or failed verification).
 pub fn compare_selected_settings(rows: &[SeriesRow]) -> Option<ComparisonPreview> {

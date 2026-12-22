@@ -28,10 +28,10 @@ checklist to ship **v1.0** (Discussion #33).
 ### Unified 5-Crate Rust Workspace (`edition = "2024"`, MSRV `1.88`)
 | Crate | Package | Role | Platforms |
 | --- | --- | --- | --- |
-| `crates/model` | `benchflight-model` | Routes, INI, statistics, stutter/cold-cache analysis, settings/comparability seal, verifier, offline `report.html` | Windows + Linux |
-| `crates/sys` | `benchflight-sys` | System32-only DLL loader (`system_dll_path`, `system_library`), QPC clock (`qpc_frequency`, `qpc_now`, `qpc_ticks_to_ns`, `qpc_now_ns`), privacy-preserving PDH/Win32 background sampler (`Sampler`, `HostSampler`, `gpu_split_excluding`) | Windows |
-| `crates/asi` | `benchflight-asi` | Port-independent in-game benchmark DLL (`BenchFlight.asi`) with `interactive` default feature vs `--no-default-features` headless build | Windows |
-| `crates/gui` | `benchflight-gui` | Companion CLI `BenchFlightRunner` (`verify`, `report`, `check-ini`, `check-idle`) | Windows + Linux |
+| `crates/model` | `virage-model` | Routes, INI, statistics, stutter/cold-cache analysis, settings/comparability seal, verifier, offline `report.html` | Windows + Linux |
+| `crates/sys` | `virage-sys` | System32-only DLL loader (`system_dll_path`, `system_library`), QPC clock (`qpc_frequency`, `qpc_now`, `qpc_ticks_to_ns`, `qpc_now_ns`), privacy-preserving PDH/Win32 background sampler (`Sampler`, `HostSampler`, `gpu_split_excluding`) | Windows |
+| `crates/asi` | `virage-asi` | Port-independent in-game benchmark DLL (`BenchFlight.asi`) with `interactive` default feature vs `--no-default-features` headless build | Windows |
+| `crates/gui` | `virage-gui` | Companion CLI `VIrage-App` (`verify`, `report`, `check-ini`, `check-idle`) | Windows + Linux |
 | ~~`crates/virage`~~ | ~~`virage`~~ | Removed in v1.0 (#45): the unified DLL (`crates/asi`) does its work; the route scout returns in v1.1 (#106) | |
 
 ### Core v1.0 Architectural Seams Built on `dev-v1`
@@ -57,14 +57,14 @@ checklist to ship **v1.0** (Discussion #33).
     routes; connecting `tracks/*.toml` and camera-only/multi-pass execution is
     tracked in E3 and F2.
 - **Monotonic `qpc_ns` collector window**:
-  - `benchflight-sys` and `benchflight-model` provide 128-bit QPC-to-nanosecond
+  - `virage-sys` and `virage-model` provide 128-bit QPC-to-nanosecond
     conversion and strict run/verifier checks under `run.*`.
   - Reconciling the engine's `(measure_start_qpc, measure_end_qpc]` frame
     interval with `docs/collectors.md`'s `[capture_start_qpc_ns,
     capture_end_qpc_ns)` point-sample convention and `passes[]` structure is
     tracked in E4 / J1.
-- **Native privacy-preserving host load checker (`BenchFlightRunner check-idle`)**:
-  - Backed by `benchflight_sys::background::HostSampler` (System32-only
+- **Native privacy-preserving host load checker (`VIrage-App check-idle`)**:
+  - Backed by `virage_sys::background::HostSampler` (System32-only
     `pdh.dll`, `K32EnumProcesses`, `GetSystemTimes`/`GetProcessTimes`,
     `GlobalMemoryStatusEx`, multi-PID `--exclude-pid` with
     `PROCESS_QUERY_LIMITED_INFORMATION`, invalid PDH counter filtering).
@@ -75,10 +75,10 @@ checklist to ship **v1.0** (Discussion #33).
 - **Unified CI (`.github/workflows/ci.yml`)**:
   - `rust-windows` (`windows-2022`): workspace tests, `--no-default-features`
     tests, strict clippy (`-D warnings`) on both feature sets, `tools\package.ps1`
-    (default + `-Headless`), and `BenchFlightRunner.exe check-ini` on both
+    (default + `-Headless`), and `VIrage-App.exe check-ini` on both
     default and headless packages.
   - `rust-headless-linux` (`ubuntu-24.04`): host-independent cross-platform
-    tests + clippy for `benchflight-model` and `benchflight-gui`.
+    tests + clippy for `virage-model` and `virage-gui`.
   - `python-test`, `package` (preserving the `package` artifact contract for
     `release.yml`), and `check-package` (`windows-2025`), with `workflow_call`
     preserved on `[main, dev, dev-v1]`.
@@ -88,7 +88,7 @@ checklist to ship **v1.0** (Discussion #33).
 ## 2. v1.0 Issue Checklist (Discussion #33)
 
 ### Enzo — Runner, Tracks, Boot Patches, Collectors & Packaging
-- [x] **E1 · Replace `sample-load.ps1` with `BenchFlightRunner check-idle --stream`**:
+- [x] **E1 · Replace `sample-load.ps1` with `VIrage-App check-idle --stream`**:
   Design the two-phase PID exclusion lifecycle (preflight before `game.pid`
   exists + runtime exclusion after launch), align fields/exit codes with
   `LoadMonitor` in `virage/record.py`, and retire `sample-load.ps1` (also
@@ -96,7 +96,7 @@ checklist to ship **v1.0** (Discussion #33).
   `top_cpu`).
 - [ ] **E2 · Port VIrage boot-skip patches into `BootPatcher`**:
   Adapt `crates/virage/src/boot.rs` (direct world boot, startup/prologue skip,
-  save-write suppression) to implement `benchflight-asi`'s `BootPatcher` slot
+  save-write suppression) to implement `virage-asi`'s `BootPatcher` slot
   triggered via `victory_on_title_mapped` / `kelvaroq_on_title_mapped`:
   - Fix the `XBOX_WORKER` live-patch return-address shift (`0x28D1F49..0x28D1F58`
     16-byte layout keeping `call 0x144DD1900` intact) and disallow call-shifting
@@ -118,7 +118,7 @@ checklist to ship **v1.0** (Discussion #33).
   boundary conventions with `docs/collectors.md`, and preserves raw
   `metrics/<collector>.jsonl` files.
 - [x] **E5 · Unified Python/wheel/zip packaging**:
-  Integrate `BenchFlightRunner.exe` and the converged in-game DLL into
+  Integrate `VIrage-App.exe` and the converged in-game DLL into
   `prepare_tools.py`, `package.py`, `pyproject.toml`, `release.yml`, and
   `tests/check_package.py` without breaking `uvx virage-bench`.
 
@@ -138,7 +138,7 @@ checklist to ship **v1.0** (Discussion #33).
   on top of `PoseSource` / `ScenarioPass`, and extend `WeatherState` restore
   to cover the full binary weather transition fields (`0x14AB461AC..C8`) or
   refuse locking over an active transition.
-- [ ] **F3 · Multi-pass, verifier exit-contract & collector support in `benchflight-model` & `report.html`**:
+- [ ] **F3 · Multi-pass, verifier exit-contract & collector support in `virage-model` & `report.html`**:
   Extend `verify`, `series`, and offline `html` rendering to summarize
   multi-pass runs and optional `metrics/*.jsonl` collector series, wire
   schema/verifier failures into the run exit contract, derive cumulative
@@ -151,7 +151,7 @@ checklist to ship **v1.0** (Discussion #33).
 - [ ] **F5 · Companion runner UX (F3)**:
   Build port profiles, non-destructive mod installation with INI backup,
   fresh-process-per-run & prewarm-restart orchestration, and one-click compare
-  reports on top of `BenchFlightRunner`.
+  reports on top of `VIrage-App`.
 
 ### Joint (Enzo + FiXaFAiL) — v1.0 Contract & Release Gate
 - [ ] **J1 · Unified v1.0 result schema & exit-code contract**:
@@ -175,7 +175,7 @@ checklist to ship **v1.0** (Discussion #33).
 - [ ] **J4 · End-to-end live-game acceptance gate**:
   Run full `virage-reference` and `city_60s.flight` A/B validation (interactive,
   `between_runs`, and headless) on real hardware and verify every artifact with
-  `BenchFlightRunner verify` and `tests/check_package.py` before tagging `v1.0.0`.
+  `VIrage-App verify` and `tests/check_package.py` before tagging `v1.0.0`.
 
 ---
 
@@ -185,9 +185,9 @@ Run on Windows (x64 MSVC, Rust 1.88+, `uv`):
 
 ```powershell
 cargo test --workspace --locked
-cargo test -p benchflight-asi --no-default-features --locked
+cargo test -p virage-asi --no-default-features --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy -p benchflight-asi --no-default-features --all-targets --locked -- -D warnings
+cargo clippy -p virage-asi --no-default-features --all-targets --locked -- -D warnings
 powershell -ExecutionPolicy Bypass -File tools\package.ps1
 powershell -ExecutionPolicy Bypass -File tools\package.ps1 -Headless
 uv run --locked ruff check
@@ -198,6 +198,6 @@ uv run --locked pytest
 Run on Linux (cross-platform headless crates):
 
 ```bash
-cargo test -p benchflight-model -p benchflight-gui --locked
-cargo clippy -p benchflight-model -p benchflight-gui --all-targets --locked -- -D warnings
+cargo test -p virage-model -p virage-gui --locked
+cargo clippy -p virage-model -p virage-gui --all-targets --locked -- -D warnings
 ```

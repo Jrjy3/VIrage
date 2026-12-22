@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Load of every other process during a run or pre-flight check, as plain
-//! numbers (see `benchflight_model::background` for the report side and the
+//! numbers (see `virage_model::background` for the report side and the
 //! verdict).
 //!
 //! Privacy by construction: no call in this module can return a process
@@ -30,7 +30,7 @@
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use benchflight_model::background::{BackgroundLoad, INTERVAL_S, Sample};
+use virage_model::background::{BackgroundLoad, INTERVAL_S, Sample};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 use windows_sys::Win32::System::Performance::{
@@ -105,7 +105,7 @@ pub fn vram_other_mib(items: &[(Instance, f64)], excluded: &[u32], adapter: Opti
 /// - `primary_busiest_pct`: `primary`'s busiest engine (raw), or `None` when
 ///   `primary` is `None` or has no engine time.
 /// - `contention_pct`: others' raw share on that same engine, so an overlap of
-///   per-process counters stays visible (`benchflight_model::background::GPU_OVERLAP_MAX_PCT`).
+///   per-process counters stays visible (`virage_model::background::GPU_OVERLAP_MAX_PCT`).
 /// - `invalid_gpu_counters`: count of non-excluded readings on matching adapters
 ///   whose PDH value was non-finite or outside `0.0..=100.0`.
 pub fn gpu_split_excluding(
@@ -159,7 +159,7 @@ pub fn gpu_split_excluding(
 /// `(others' busiest engine (capped at 100, Task Manager's way), the
 /// title's busiest engine, the others' share of that same engine)`. The
 /// last two are raw, so an overlap of the per-process counters stays
-/// visible (`benchflight_model::background::GPU_OVERLAP_MAX_PCT`); both are
+/// visible (`virage_model::background::GPU_OVERLAP_MAX_PCT`); both are
 /// `None` while the title has no engine time.
 pub fn gpu_split(items: &[(Instance, f64)], game: u32, adapter: Option<(u32, i32)>) -> (f64, Option<f64>, Option<f64>) {
     let (other, title, contention, _) = gpu_split_excluding(items, Some(game), &[], adapter);
@@ -558,7 +558,7 @@ impl Drop for ExcludedProcess {
 }
 
 /// External host background-load sampler that excludes the calling process plus
-/// any caller-supplied PIDs (for `BenchFlightRunner check-idle` and external
+/// any caller-supplied PIDs (for `VIrage-App check-idle` and external
 /// runners).
 pub struct HostSampler {
     excluded_pids: Vec<u32>,

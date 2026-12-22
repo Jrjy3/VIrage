@@ -26,14 +26,14 @@ written here is what they follow.
    [`ci.yml`](../.github/workflows/ci.yml):
    - `cargo clippy --workspace --all-targets --locked -- -D warnings`
      (`--all-targets` lints the tests too), and the headless variant
-     `cargo clippy -p benchflight-asi --no-default-features --all-targets --locked -- -D warnings`
+     `cargo clippy -p virage-asi --no-default-features --all-targets --locked -- -D warnings`
    - `cargo test --workspace --locked`, and
-     `cargo test -p benchflight-asi --no-default-features --locked`
+     `cargo test -p virage-asi --no-default-features --locked`
    - `uv run --locked ruff check`, `uv run --locked ruff format --check`,
      `uv run --locked pytest`
    - when the DLL, the runner or packaging change:
      `powershell -ExecutionPolicy Bypass -File tools\package.ps1` and the same
-     with `-Headless`, then `BenchFlightRunner.exe check-ini` on each
+     with `-Headless`, then `VIrage-App.exe check-ini` on each
      package's `mods\BenchFlight.ini`
    - when tracks, packaging or the runner change:
      `uv run --locked --group release python package.py` then
@@ -101,7 +101,7 @@ saves, game files or anything that identifies a player.
 ## Writing
 
 - New text in code, documentation, issues and pull requests uses the name
-  **VIrage**. Existing names (`benchflight-asi`, `BenchFlight.asi`,
+  **VIrage**. Existing names (`virage-asi`, `BenchFlight.asi`,
   `BenchFlightRunner`, `BENCHFLIGHT_*`) stay until the rename (#49), which
   keeps aliases.
 - Follow the [project constitution](../.specify/memory/constitution.md) when a

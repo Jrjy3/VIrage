@@ -9,7 +9,7 @@ Closes #
 - [ ] `cargo clippy --workspace --all-targets --locked -- -D warnings` (and headless, `--all-targets`)
 - [ ] `cargo test --workspace --locked` (and headless)
 - [ ] `ruff check`, `ruff format --check`, `pytest`
-- [ ] `tools\package.ps1` (and `-Headless`) + `BenchFlightRunner.exe check-ini` (DLL, runner, packaging)
+- [ ] `tools\package.ps1` (and `-Headless`) + `VIrage-App.exe check-ini` (DLL, runner, packaging)
 - [ ] `uv run --locked --group release python package.py` + `uv run --locked python tests/check_package.py` (tracks, packaging, runner)
 
 ## In-game validation

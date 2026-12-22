@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use benchflight_model::settings::{BLOCK_SIZE, Raw};
+use virage_model::settings::{BLOCK_SIZE, Raw};
 
 use crate::image::{BuildCheck, Memory};
 use crate::mem;
@@ -113,7 +113,7 @@ pub(crate) mod tests {
     use super::*;
     use std::cell::Cell;
 
-    use benchflight_model::settings::{BASE_PROFILE_OFFSET, FIELDS, Preset, SERIES_X_PROFILE, Snapshot, snapshot_problems};
+    use virage_model::settings::{BASE_PROFILE_OFFSET, FIELDS, Preset, SERIES_X_PROFILE, Snapshot, snapshot_problems};
 
     use crate::image::tests::{FakeMemory, Reservation};
     use crate::image::{BaseSource, Image, Process, verify_build};

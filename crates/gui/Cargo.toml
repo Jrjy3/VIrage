@@ -1,5 +1,5 @@
 [package]
-name = "benchflight-gui"
+name = "virage-gui"
 description = "BenchFlight Runner: companion GUI (egui) and CLI for verification, host idle checks, port profiles, non-destructive mod installation, and offline report.html"
 version.workspace = true
 edition.workspace = true
@@ -9,15 +9,15 @@ repository.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "BenchFlightRunner"
+name = "VIrage-App"
 path = "src/main.rs"
 
 [dependencies]
-benchflight-model.workspace = true
+virage-model.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-benchflight-sys.workspace = true
+virage-sys.workspace = true
 eframe = { version = "0.33.3", default-features = false, features = ["glow"] }
 
 [lints]

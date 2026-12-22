@@ -55,8 +55,8 @@ Unwinding stays enabled because every hook callback catches panics with
 | Crate | Output | Content |
 |---|---|---|
 | `crates/model` | library | Routes (`route.rs`), INI (`config.rs`), frame statistics (`stats.rs`, `analysis.rs`), run and series documents (`report.rs`, `series.rs`), the invalid reasons (`reasons.rs`), frame-generation and background-load records (`framegen.rs`, `background.rs`), game settings, presets and the seal (`settings.rs`), integrity verification (`verify.rs`), the run files of a series folder (`folder.rs`), privacy redaction (`privacy.rs`), offline HTML report (`html.rs`) |
-| `crates/asi` | `benchflight.dll`, shipped as `BenchFlight.asi` | Everything that runs inside the title process |
-| `crates/gui` | `BenchFlightRunner.exe` | Command-line runner: `verify`, `report` (one page over several result folders) and `check-ini`; the graphical runner is open (see the roadmap) |
+| `crates/asi` | `virage.dll`, shipped as `BenchFlight.asi` | Everything that runs inside the title process |
+| `crates/gui` | `VIrage-App.exe` | Command-line runner: `verify`, `report` (one page over several result folders) and `check-ini`; the graphical runner is open (see the roadmap) |
 
 ## 4. Loading
 
@@ -557,7 +557,7 @@ the hashes do not claim to be a signature.
     `max_streaming_pause_ms`);
   - the privacy rule: no absolute path in any string.
 
-  It reports each check separately. `BenchFlightRunner verify` runs it on
+  It reports each check separately. `VIrage-App verify` runs it on
   files and folders. Documents written by earlier pre-release builds do not
   pass: the format gained members on the way to the first release.
 - A series ends with `series_summary.json/.txt`: mean, median, min, max and
@@ -822,7 +822,7 @@ Three unit tests check these values:
 - `title::settings_sites_prove_every_settings_address` decodes every
   RIP-relative operand, displacement and immediate of the twelve sites. It
   compares them with the constants of the reader and of
-  `benchflight_model::settings`: block size, base profile values and
+  `virage_model::settings`: block size, base profile values and
   offset, system part, and the offsets of `video.resolutionFullscreen` and
   `advanced.scalingMode`.
 - `title::settings_sites_globals_and_vtables_lie_in_their_sections` keeps

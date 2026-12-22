@@ -214,7 +214,7 @@ pub fn font_mono(size: f32) -> FontId {
 }
 
 /// Loads native Windows system TrueType fonts from `%SystemRoot%\Fonts` so
-/// `BenchFlightRunner.exe` embeds zero third-party font files (avoiding
+/// `VIrage-App.exe` embeds zero third-party font files (avoiding
 /// `Ubuntu-font-1.0` / `OFL-1.1` licensing conflicts with GPL-3.0-or-later).
 pub fn install_system_fonts(ctx: &egui::Context, system_root: &Path) -> Result<(), String> {
     let fonts_dir = system_root.join("Fonts");

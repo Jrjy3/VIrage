@@ -21,7 +21,7 @@ LICENSES
 
 VIrage's own code is under the GNU General Public License, version 3 or later
 (GPL-3.0-or-later, licenses\VIrage.txt).
-tools\virage.dll and tools\BenchFlightRunner.exe are built from VIrage's Rust
+tools\virage.dll and tools\VIrage-App.exe are built from VIrage's Rust
 sources. The notices and full license texts of the Rust crates compiled into
 them are in licenses\THIRD_PARTY_LICENSES.txt (windows-sys also in
 licenses\windows-sys.txt).

@@ -9,9 +9,9 @@
 
 use std::path::{Path, PathBuf};
 
-use benchflight_model::config::{Config, OverlayMode, Override, parse_hotkey};
-use benchflight_model::route::SHIPPED_ROUTES;
-use benchflight_model::settings::Preset;
+use virage_model::config::{Config, OverlayMode, Override, parse_hotkey};
+use virage_model::route::SHIPPED_ROUTES;
+use virage_model::settings::Preset;
 use serde_json::{Value, json};
 
 pub const GUI_CONFIG_SCHEMA: &str = "benchflight.gui.config";
@@ -415,7 +415,7 @@ impl Default for GuiConfig {
 }
 
 impl GuiConfig {
-    /// Portable config path next to `BenchFlightRunner.exe` (falls back to
+    /// Portable config path next to `VIrage-App.exe` (falls back to
     /// the current working directory if `current_exe` is unavailable).
     pub fn default_path() -> PathBuf {
         let base = std::env::current_exe()

@@ -84,7 +84,7 @@ def check_headless(dist):
         needed = {name.lower() for name in imports((folder / "mods/BenchFlight.asi").read_bytes())}
         assert not needed & {"user32.dll", "gdi32.dll"}, f"headless DLL imports UI: {needed}"
         ini = folder / "mods/BenchFlight.ini"
-        result = subprocess.run([folder / "BenchFlightRunner.exe", "check-ini", ini])
+        result = subprocess.run([folder / "VIrage-App.exe", "check-ini", ini])
         assert result.returncode == 0, "the headless INI has warnings"
         assert list((folder / "mods/routes").glob("*.flight")), "no route in the headless zip"
         for track in ("virage-reference.toml", "zones/jason-house.toml"):
@@ -131,7 +131,7 @@ def main(dist):
         check_runner(
             Path(temporary) / "wheel", environment / "Scripts/virage.exe", package / "tools"
         )
-        for tool in ("virage.dll", "BenchFlightRunner.exe"):
+        for tool in ("virage.dll", "VIrage-App.exe"):
             assert digest(package / "tools" / tool) == digest(app / "tools" / tool), tool
         for lic in ("windows-sys.txt", "THIRD_PARTY_LICENSES.txt"):
             assert (app / "licenses" / lic).is_file(), f"zip missing licenses/{lic}"

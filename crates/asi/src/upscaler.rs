@@ -9,7 +9,7 @@
 //! - Zero `user32`/`gdi32`/`dxgi` imports (works in both interactive and
 //!   headless builds).
 
-use benchflight_model::report::UpscalerRecord;
+use virage_model::report::UpscalerRecord;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 
 /// `(fixed lowercase DLL name, canonical technology tag)`.
@@ -67,7 +67,7 @@ pub fn detect_loaded() -> UpscalerRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benchflight_model::report::UPSCALER_METHOD;
+    use virage_model::report::UPSCALER_METHOD;
 
     #[test]
     fn probe_module_loaded_finds_kernel32_and_rejects_missing_dll() {

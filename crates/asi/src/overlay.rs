@@ -29,9 +29,9 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use benchflight_model::MOD_VERSION;
-use benchflight_model::config::{OverlayMode, RunKind};
-use benchflight_model::report::OverlayRecord;
+use virage_model::MOD_VERSION;
+use virage_model::config::{OverlayMode, RunKind};
+use virage_model::report::OverlayRecord;
 
 use crate::engine::{Phase, Status};
 
@@ -479,7 +479,7 @@ mod window {
     use std::sync::mpsc::Sender;
     use std::time::{Duration, Instant};
 
-    use benchflight_model::config::OverlayMode;
+    use virage_model::config::OverlayMode;
     use windows_sys::Win32::Foundation::{COLORREF, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
         BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen, CreateCompatibleBitmap,
