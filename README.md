@@ -7,7 +7,7 @@
 <p align="center"><sub>Two zones of the <a href="tracks/virage-reference.toml">reference track</a>: a coastal road at 180 km/h and a walk through Jason's house, both replayed the same way on every run.</sub></p>
 <p align="center"><strong>One fair, reproducible in-game benchmark across every compatibility layer — no terminal, no Python, and no save files needed.</strong></p>
 
-> **Branch note (`dev-v1`):** This is the unified **VIrage v1.0** branch consolidating [VIrage](docs/VIRAGE.md) and BenchFlight. The v1.0 rename ([#49](https://github.com/VIrage-bench/VIrage/issues/49)) is under way: the player files are `VIrage.asi`, `VIrage.ini` and `VIrage\` (an old `BenchFlight.ini` is still read), while the `BENCHFLIGHT_*` variables stay as shown here until their own step.
+> **Branch note (`dev-v1`):** This is the unified **VIrage v1.0** branch consolidating [VIrage](docs/VIRAGE.md) and BenchFlight. The v1.0 rename ([#49](https://github.com/VIrage-bench/VIrage/issues/49)) is under way: player files are `VIrage.asi`, `VIrage.ini` and `VIrage\` (an old `BenchFlight.ini` is still read), and environment overrides use `VIRAGE_*` (legacy `BENCHFLIGHT_*` aliases stay accepted across 1.x); document schema IDs follow in the next step.
 
 ---
 
@@ -96,7 +96,7 @@ VIrage works on Windows 10/11 x64 with title build **1.0.2.1** (`game_scarlett_m
 ### Live status overlay
 A small, click-through panel at the top right of the game window shows progress, warm-up, warnings, and where results were saved. It is a separate Win32 window (never drawn into the game's frames or hooked into D3D12/DXGI).
 
-Set **`overlay`** in the Companion App (or `VIrage.ini` / `BENCHFLIGHT_OVERLAY`):
+Set **`overlay`** in the Companion App (or `VIrage.ini` / `VIRAGE_OVERLAY`):
 - `on` (default): shown whenever the game window is in front.
 - `between_runs`: hidden during measurement and 2 s before it (**recommended for published results**, since any overlay window can change Windows DWM composition).
 - `off`: never shown.
@@ -128,7 +128,7 @@ Everything below is for power users, automated benchmark labs, port developers, 
 
 ### Output files & what is measured
 
-Results are written to `mods\VIrage\results\<YYYYMMDD-hhmmssZ>_<route>[_<label>]\` (or the folder passed in `BENCHFLIGHT_SERIES_DIR`). With `measured_runs >= 2`, one prewarm run (`prewarm.*`) runs first to warm caches and is excluded from averages. The session log is `mods\VIrage\VIrage.log` (rotated to `.log.1` above 4 MiB).
+Results are written to `mods\VIrage\results\<YYYYMMDD-hhmmssZ>_<route>[_<label>]\` (or the folder passed in `VIRAGE_SERIES_DIR`). With `measured_runs >= 2`, one prewarm run (`prewarm.*`) runs first to warm caches and is excluded from averages. The session log is `mods\VIrage\VIrage.log` (rotated to `.log.1` above 4 MiB).
 
 | File | Content |
 |---|---|
@@ -144,7 +144,7 @@ Results are written to `mods\VIrage\results\<YYYYMMDD-hhmmssZ>_<route>[_<label>]
 - **Memory (every 0.5 s):** process VRAM, VRAM budget, shared GPU memory, working set, and commit size.
 - **Background load (numbers only):** CPU, RAM, VRAM, and per-engine GPU contention of all other processes, process count (`K32EnumProcesses`), and `CLEAN` vs. `ELEVATED_BACKGROUND_LOAD`.
 - **Game settings (117 reflected fields):** graphics, advanced, and video blocks, base profile (`Series S` when `HKLM\...\OEM\ConsoleMode == 0x60`, otherwise `Series X`), applied output/render size, and scaling mode.
-- **Optional verification snapshots (`proof_screenshots = true` / `BENCHFLIGHT_SNAPSHOTS=1`):** captures up to two downscaled 640×360 post-measurement PNGs via `PrintWindow` only when the game window is in the foreground (never records desktop/other windows; unavailable snapshots stay `[INFO]` and never invalidate a run).
+- **Optional verification snapshots (`proof_screenshots = true` / `VIRAGE_SNAPSHOTS=1`):** captures up to two downscaled 640×360 post-measurement PNGs via `PrintWindow` only when the game window is in the foreground (never records desktop/other windows; unavailable snapshots stay `[INFO]` and never invalidate a run).
 - **System info:** Windows build, CPU, RAM, and every GPU with exact driver version.
 
 ### When a run is INVALID
@@ -198,25 +198,27 @@ For CI, benchmark labs, and launchers (especially with the **Headless package** 
 
 | Variable | INI key / meaning |
 |---|---|
-| `BENCHFLIGHT_AUTO=1` | `auto_start = true`: start automatically after `auto_start_delay_s` in a live world |
-| `BENCHFLIGHT_EXIT=1` | `exit_after_run = true`: quit the game once the series is written |
-| `BENCHFLIGHT_RUNS` | `measured_runs` (1–100; 0 allowed only with `BENCHFLIGHT_WARMUP_RUNS=1`) |
-| `BENCHFLIGHT_WARMUP_RUNS` | `warmup_runs` (`auto`, 0, or 1) |
-| `BENCHFLIGHT_BETWEEN_RUNS_PAUSE_S` | `between_runs_pause_s` (seconds between runs in one process) |
-| `BENCHFLIGHT_ROUTE` | `route` (relative `.flight` or VIrage `.toml` track) |
-| `BENCHFLIGHT_OUTPUT` | `output_dir` |
-| `BENCHFLIGHT_LABEL` | `label` (e.g. `kelvaroq-0.3.1-fsr`) |
-| `BENCHFLIGHT_PRESET` | `preset` (`custom`, `1080p-standard`, `1440p-high`) |
-| `BENCHFLIGHT_OVERLAY` | `overlay` (`on`, `between_runs`, `off`) |
-| `BENCHFLIGHT_SNAPSHOTS=1` | `proof_screenshots = true`: enable optional post-run foreground verification PNGs |
-| `BENCHFLIGHT_STRICT_SYS_PAUSE=1` | `strict_sys_pause = true`: invalidate any run with a streaming pause |
-| `BENCHFLIGHT_MAX_STREAMING_PAUSE_MS` | `max_streaming_pause_ms` (maximum tolerated single streaming pause in ms) |
-| `BENCHFLIGHT_SERIES_DIR` | Shared absolute folder for multi-process series (one game process per run) |
-| `BENCHFLIGHT_RUN_INDEX` | First measured run index for this process (1–9999) |
-| `BENCHFLIGHT_SERIES_RUNS` | Total planned measured runs across the multi-process series (1–100) |
+| `VIRAGE_AUTO=1` | `auto_start = true`: start automatically after `auto_start_delay_s` in a live world |
+| `VIRAGE_EXIT=1` | `exit_after_run = true`: quit the game once the series is written |
+| `VIRAGE_RUNS` | `measured_runs` (1–100; 0 allowed only with `VIRAGE_WARMUP_RUNS=1`) |
+| `VIRAGE_WARMUP_RUNS` | `warmup_runs` (`auto`, 0, or 1) |
+| `VIRAGE_BETWEEN_RUNS_PAUSE_S` | `between_runs_pause_s` (seconds between runs in one process) |
+| `VIRAGE_ROUTE` | `route` (relative `.flight` or VIrage `.toml` track) |
+| `VIRAGE_OUTPUT` | `output_dir` |
+| `VIRAGE_LABEL` | `label` (e.g. `kelvaroq-0.3.1-fsr`) |
+| `VIRAGE_PRESET` | `preset` (`custom`, `1080p-standard`, `1440p-high`) |
+| `VIRAGE_OVERLAY` | `overlay` (`on`, `between_runs`, `off`) |
+| `VIRAGE_SNAPSHOTS=1` | `proof_screenshots = true`: enable optional post-run foreground verification PNGs |
+| `VIRAGE_STRICT_SYS_PAUSE=1` | `strict_sys_pause = true`: invalidate any run with a streaming pause |
+| `VIRAGE_MAX_STREAMING_PAUSE_MS` | `max_streaming_pause_ms` (maximum tolerated single streaming pause in ms) |
+| `VIRAGE_SERIES_DIR` | Shared absolute folder for multi-process series (one game process per run) |
+| `VIRAGE_RUN_INDEX` | First measured run index for this process (1–9999) |
+| `VIRAGE_SERIES_RUNS` | Total planned measured runs across the multi-process series (1–100) |
 | `BENCHMARK_METRICS_DIR` | External collector JSONL directory (see [docs/collectors.md](docs/collectors.md)) |
 
-**Story-introduction skip:** With `BENCHFLIGHT_AUTO=1` and `BENCHFLIGHT_EXIT=1` (and when Direct Boot did not already prevent it), the DLL ends `story000` and its companion script (`0x72E73A29`) through the title's own end-script entry once the world is visible, waits 25 clean script ticks, and records the outcome in every run document. Without `exit_after_run`, start-up scripts are left untouched.
+*(Legacy `BENCHFLIGHT_*` names are still accepted as aliases across 1.x when the corresponding `VIRAGE_*` variable is unset, with one warning line in the DLL log.)*
+
+**Story-introduction skip:** With `VIRAGE_AUTO=1` and `VIRAGE_EXIT=1` (and when Direct Boot did not already prevent it), the DLL ends `story000` and its companion script (`0x72E73A29`) through the title's own end-script entry once the world is visible, waits 25 clean script ticks, and records the outcome in every run document. Without `exit_after_run`, start-up scripts are left untouched.
 
 **In-game harness exit codes (`exit_after_run = true`):**
 

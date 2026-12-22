@@ -207,6 +207,8 @@ def test_title_settings_without_the_save(launch, tmp_path):
 
 def test_run_starts_directly_with_virage_dll(launch, monkeypatch):
     monkeypatch.setenv("VICTORY_KEYS_FILE", "left over from another session")
+    monkeypatch.setenv("VIRAGE_LABEL", "left over virage setting")
+    monkeypatch.setenv("BENCHFLIGHT_LABEL", "left over legacy setting")
     code, report = launch("complete")
     assert (code, report["status"]) == (0, "complete"), report.get("reason")
     assert report["save_mode"] == "direct"
@@ -220,13 +222,14 @@ def test_run_starts_directly_with_virage_dll(launch, monkeypatch):
     assert environment["VICTORY_DATA_DIR"] == environment["KELVAROQ_DATA_DIR"] == str(run / "data")
     # It plays the whole track by itself and ends the game.
     # A copy of the track next to the DLL, which reads tracks only below its own folder.
-    assert environment["BENCHFLIGHT_ROUTE"] == "virage-track/sample.toml"
+    assert environment["VIRAGE_ROUTE"] == "virage-track/sample.toml"
     assert (run / "virage-track/sample.toml").is_file()
-    assert environment["BENCHFLIGHT_SERIES_DIR"] == str(run / record.SESSION_DIR)
-    assert environment["BENCHFLIGHT_AUTO"] == environment["BENCHFLIGHT_EXIT"] == "1"
-    assert (environment["BENCHFLIGHT_RUNS"], environment["BENCHFLIGHT_WARMUP_RUNS"]) == ("1", "0")
-    assert environment["BENCHFLIGHT_OVERLAY"] == "off"
-    assert not any(key.startswith(("VIRAGE_", "BENCHMARK_P")) for key in environment)
+    assert environment["VIRAGE_SERIES_DIR"] == str(run / record.SESSION_DIR)
+    assert environment["VIRAGE_AUTO"] == environment["VIRAGE_EXIT"] == "1"
+    assert (environment["VIRAGE_RUNS"], environment["VIRAGE_WARMUP_RUNS"]) == ("1", "0")
+    assert environment["VIRAGE_OVERLAY"] == "off"
+    assert "VIRAGE_LABEL" not in environment
+    assert not any(key.startswith(("BENCHFLIGHT_", "BENCHMARK_P")) for key in environment)
     # No input of any kind reaches the game.
     assert environment["VICTORY_KEYS"] == environment["KELVAROQ_KEYS"] == ""
     assert "VICTORY_KEYS_FILE" not in environment and "KELVAROQ_KEYS_FILE" not in environment

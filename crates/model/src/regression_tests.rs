@@ -302,12 +302,13 @@ fn b07_a_prewarm_only_process_meets_the_schema_minimum_of_run_of() {
     let mut cfg = Config::default();
     cfg.apply_env(
         |k| match k {
-            "BENCHFLIGHT_RUNS" => Some("0".into()),
-            "BENCHFLIGHT_WARMUP_RUNS" => Some("1".into()),
+            "VIRAGE_RUNS" => Some("0".into()),
+            "VIRAGE_WARMUP_RUNS" => Some("1".into()),
             _ => None,
         },
         &mut w,
     );
+    assert!(w.is_empty(), "{w:?}");
     assert_eq!((cfg.measured_runs, cfg.warmup_runs_effective()), (0, 1), "{w:?}");
     let mut pre = sample_report(0, 60.0, true);
     pre.is_warmup_run = true;

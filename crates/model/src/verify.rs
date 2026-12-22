@@ -1356,7 +1356,7 @@ pub fn verify_membership(runs: &[(String, Value)], summary_present: bool) -> Ver
     let mut idx: Vec<u64> = numbers.iter().map(|(n, _)| *n).collect();
     idx.sort_unstable();
     // Every document of a series names the same planned count, the prewarm
-    // run's included (a fresh-process prewarm gets BENCHFLIGHT_SERIES_RUNS too).
+    // run's included (a fresh-process prewarm gets VIRAGE_SERIES_RUNS too).
     let mut ofs: Vec<u64> = runs.iter().filter_map(|(_, d)| d.pointer("/run/of").and_then(Value::as_u64)).collect();
     ofs.sort_unstable();
     ofs.dedup();
@@ -1634,7 +1634,7 @@ pub(crate) mod tests {
         assert!(detail(&v, "run_numbers").starts_with("run(s) 4, 5, 6"), "{}", v.to_text());
 
         // A prewarm run flown in a process of its own without
-        // BENCHFLIGHT_SERIES_RUNS: the planned count is named, not a
+        // VIRAGE_SERIES_RUNS: the planned count is named, not a
         // phantom "beyond" error.
         let mut prewarm_of = good.clone();
         prewarm_of[0].1["run"]["of"] = json!(0);

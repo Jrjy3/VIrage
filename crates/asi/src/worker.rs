@@ -4,7 +4,7 @@
 //! Setup: log, INI + environment, route, system info, integrity hashes,
 //! patient image search, build verification, hooks. Then either the
 //! interactive loop (hotkey starts a series, again cancels) or the harness
-//! (`auto_start` / `BENCHFLIGHT_AUTO=1`: wait for a live world, fly the
+//! (`auto_start` / `VIRAGE_AUTO=1`: wait for a live world, fly the
 //! series, optionally exit with a status code).
 //!
 //! Every run is written as `prewarm.*` / `run_NN.*` (CSV first, parsed back,
@@ -1621,7 +1621,7 @@ fn run_passes(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) 
     }
     let mut ok = true;
     let count = ctx.passes.len();
-    // A launcher-named series folder (BENCHFLIGHT_SERIES_DIR) gets one
+    // A launcher-named series folder (VIRAGE_SERIES_DIR) gets one
     // subfolder per pass, so a pass never overwrites another's documents.
     let base_dir = ctx.config.series_dir.clone().filter(|_| count > 1);
     for i in 0..count {

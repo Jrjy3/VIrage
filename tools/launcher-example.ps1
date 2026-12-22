@@ -7,7 +7,7 @@
   1. Makes a new run folder under -RunRoot.
   2. Fills an empty mods folder for the port with the VIrage DLL, its INI,
      routes and tracks only (no other mod loads).
-  3. Starts the port with BENCHFLIGHT_* / BENCHMARK_* set, and waits.
+  3. Starts the port with VIRAGE_* / BENCHMARK_* set, and waits.
   4. Reads the exit code (0, 21, 22, other), checks virage-loaded.txt, runs
      VIrage-App verify, and checks that every run document is the
      track that was asked for (track_sha256).
@@ -67,14 +67,14 @@ if (-not (Test-Path (Join-Path $mods $rel))) { throw "no $rel in the package" }
 
 # 3. Start the port with the DLL's settings, then wait for the game to end.
 $environment = @{
-    BENCHFLIGHT_AUTO        = '1'
-    BENCHFLIGHT_EXIT        = '1'
-    BENCHFLIGHT_ROUTE       = $rel
-    BENCHFLIGHT_SERIES_DIR  = $series
-    BENCHFLIGHT_RUNS        = "$Runs"
-    BENCHFLIGHT_WARMUP_RUNS = "$WarmupRuns"
-    BENCHMARK_RUN_DIR       = $run
-    $ModsEnv                = $mods
+    VIRAGE_AUTO        = '1'
+    VIRAGE_EXIT        = '1'
+    VIRAGE_ROUTE       = $rel
+    VIRAGE_SERIES_DIR  = $series
+    VIRAGE_RUNS        = "$Runs"
+    VIRAGE_WARMUP_RUNS = "$WarmupRuns"
+    BENCHMARK_RUN_DIR  = $run
+    $ModsEnv           = $mods
 }
 foreach ($k in $environment.Keys) { [Environment]::SetEnvironmentVariable($k, $environment[$k], 'Process') }
 Write-Host "Run folder: $run"

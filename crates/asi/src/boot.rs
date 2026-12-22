@@ -1014,8 +1014,8 @@ mod tests {
                 );
                 assert_eq!(unattended(&config), auto && exit);
                 config.apply_env(|key| match key {
-                    "BENCHFLIGHT_AUTO" => Some((!auto).to_string()),
-                    "BENCHFLIGHT_EXIT" => Some((!exit).to_string()),
+                    "VIRAGE_AUTO" => Some((!auto).to_string()),
+                    "VIRAGE_EXIT" => Some((!exit).to_string()),
                     _ => None,
                 }, &mut warnings);
                 assert!(warnings.is_empty());
