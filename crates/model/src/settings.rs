@@ -628,7 +628,7 @@ pub fn short_fingerprint(fp: &str) -> String {
     format!("cfg#{}", &fp[..fp.len().min(12)])
 }
 
-/// The standard profile a run claims (`preset` in `BenchFlight.ini`).
+/// The standard profile a run claims (`preset` in `VIrage.ini`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Preset {
     /// No claim: always `CUSTOM / UNRANKED`.

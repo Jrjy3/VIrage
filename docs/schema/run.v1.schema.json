@@ -492,7 +492,7 @@
     },
     "config": {
       "type": "object",
-      "description": "Effective BenchFlight.ini settings, every key except route and label (members of their own) and output_dir (a path is never written into a report). preset: the standard profile the seal checks, custom = none.",
+      "description": "Effective VIrage.ini settings, every key except route and label (members of their own) and output_dir (a path is never written into a report). preset: the standard profile the seal checks, custom = none.",
       "required": [
         "hotkey",
         "auto_start",
@@ -517,11 +517,11 @@
             "between_runs",
             "off"
           ],
-          "description": "the configured overlay mode (BenchFlight.ini overlay); absent in documents written before it existed"
+          "description": "the configured overlay mode (VIrage.ini overlay); absent in documents written before it existed"
         },
         "proof_screenshots": {
           "type": "boolean",
-          "description": "whether post-run non-invasive verification snapshots are enabled (BenchFlight.ini proof_screenshots); absent in older documents"
+          "description": "whether post-run non-invasive verification snapshots are enabled (VIrage.ini proof_screenshots); absent in older documents"
         }
       }
     },
@@ -1678,7 +1678,7 @@
       "properties": {
         "mod_sha256": {
           "type": "string",
-          "description": "BenchFlight.asi that produced the run (empty if unreadable); compare with the GitHub release hashes"
+          "description": "VIrage.asi that produced the run (empty if unreadable); compare with the GitHub release hashes"
         },
         "port_binary_sha256": {
           "type": "string",

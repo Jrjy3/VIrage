@@ -75,7 +75,7 @@ impl RunMode {
     }
 }
 
-/// How the port loads `BenchFlight.asi` (ROADMAP A2/F3).
+/// How the port loads `VIrage.asi` (ROADMAP A2/F3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LoadMode {
     #[default]
@@ -157,7 +157,7 @@ impl PortProfile {
 }
 
 /// Benchmark run configuration edited in the GUI and converted to both
-/// `BenchFlight.ini` and `BENCHFLIGHT_*` process overrides.
+/// `VIrage.ini` and `BENCHFLIGHT_*` process overrides.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunSettings {
     pub route: String,
@@ -195,7 +195,7 @@ impl Default for RunSettings {
     }
 }
 
-/// Sanitizes free-form text into a valid `BenchFlight.ini` / `BENCHFLIGHT_LABEL`
+/// Sanitizes free-form text into a valid `VIrage.ini` / `BENCHFLIGHT_LABEL`
 /// token (`[A-Za-z0-9_.-]{0,48}`, no leading/trailing `.`).
 pub fn sanitize_label(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(48));
@@ -440,8 +440,9 @@ impl GuiConfig {
     }
 
     /// Resolves the active results root: explicit `results_root` if set,
-    /// otherwise `<mods_dir>\BenchFlight\results` when the active profile has
-    /// a mods folder, otherwise `./BenchFlight/results`.
+    /// otherwise `<mods_dir>\VIrage\results` when the active profile has
+    /// a mods folder (`<mods_dir>\BenchFlight\results` when only that one
+    /// exists: an install from before #49), otherwise `./VIrage/results`.
     pub fn effective_results_root(&self) -> PathBuf {
         self.effective_results_root_for(self.active_profile())
     }
@@ -455,9 +456,12 @@ impl GuiConfig {
         if let Some(p) = profile
             && !p.mods_dir.trim().is_empty()
         {
-            return Path::new(p.mods_dir.trim()).join("BenchFlight").join("results");
+            let mods = Path::new(p.mods_dir.trim());
+            let results = mods.join("VIrage").join("results");
+            let legacy = mods.join("BenchFlight").join("results");
+            return if !results.is_dir() && legacy.is_dir() { legacy } else { results };
         }
-        PathBuf::from("BenchFlight").join("results")
+        PathBuf::from("VIrage").join("results")
     }
 
     pub fn to_json(&self) -> Value {

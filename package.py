@@ -56,7 +56,7 @@ def copy_licenses(output):
 
 
 def package_headless(work, version):
-    """The headless BenchFlight.asi for port developers, built and checked (privacy, PE
+    """The headless VIrage.asi for port developers, built and checked (privacy, PE
     imports and exports) by tools/package.ps1 -Headless, as a zip of its own."""
     subprocess.run(
         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass"]
@@ -67,7 +67,7 @@ def package_headless(work, version):
         # path and miss its own modules (Get-FileHash); without it, it builds its own.
         env={k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"},
     )
-    [built] = (ROOT / "dist").glob("BenchFlight-*-headless")
+    [built] = (ROOT / "dist").glob("VIrage-*-headless")
     folder = work / f"virage-v{version}-headless-win-x64"
     shutil.move(built, folder)
     return folder

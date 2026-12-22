@@ -105,7 +105,7 @@ pub struct RunInputs<'a> {
     pub json: &'a str,
     pub csv: Option<&'a [u8]>,
     pub route: Option<&'a [u8]>,
-    /// Official `BenchFlight.asi` hashes (e.g. from the GitHub release).
+    /// Official `VIrage.asi` hashes (e.g. from the GitHub release).
     pub official_mod_sha256: &'a [String],
     pub restore_tolerance_m: Option<f64>,
     /// Optional folder holding post-run verification snapshots named in `snapshots.items`.

@@ -81,9 +81,9 @@ def check_headless(dist):
         for line in (folder / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines():
             expected, name = line.split(maxsplit=1)
             assert digest(folder / name.lstrip("*")) == expected, f"{name}: bad checksum"
-        needed = {name.lower() for name in imports((folder / "mods/BenchFlight.asi").read_bytes())}
+        needed = {name.lower() for name in imports((folder / "mods/VIrage.asi").read_bytes())}
         assert not needed & {"user32.dll", "gdi32.dll"}, f"headless DLL imports UI: {needed}"
-        ini = folder / "mods/BenchFlight.ini"
+        ini = folder / "mods/VIrage.ini"
         result = subprocess.run([folder / "VIrage-App.exe", "check-ini", ini])
         assert result.returncode == 0, "the headless INI has warnings"
         assert list((folder / "mods/routes").glob("*.flight")), "no route in the headless zip"

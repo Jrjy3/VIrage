@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `BenchFlight.ini` parser and environment overrides.
+//! `VIrage.ini` parser and environment overrides.
 //!
 //! A missing file or bad value never stops the mod: defaults apply and every
 //! problem is reported as a warning in the log and in the result notes.
@@ -121,7 +121,7 @@ impl Default for Config {
             auto_start_delay_s: 10.0,
             exit_after_run: false,
             route: PathBuf::from(r"routes\city_60s.flight"),
-            output_dir: PathBuf::from(r"BenchFlight\results"),
+            output_dir: PathBuf::from(r"VIrage\results"),
             label: String::new(),
             time_of_day: Override::Route,
             weather: Override::Route,
@@ -279,7 +279,8 @@ impl Config {
             let key = key.trim().to_ascii_lowercase();
             // Inline comments: `value ; comment`.
             let value = value.split([';', '#']).next().unwrap_or_default().trim();
-            if !section.is_empty() && section != "benchflight" {
+            // `[VIrage]`; `[BenchFlight]` is the BenchFlight 0.1 / VIrage 0.7 name.
+            if !section.is_empty() && section != "virage" && section != "benchflight" {
                 warnings.push(format!("ini line {n}: unknown section {}", shown_section(&section)));
                 continue;
             }
@@ -478,8 +479,8 @@ impl Config {
         }
         let b = |v: bool| if v { "true" } else { "false" };
         let mut out = String::from(
-            "; BenchFlight.ini as BenchFlight reads it (VIrage-App check-ini).\n\
-             ; See the shipped BenchFlight.ini for a description of every setting.\n\n[BenchFlight]\n",
+            "; VIrage.ini as VIrage reads it (VIrage-App check-ini).\n\
+             ; See the shipped VIrage.ini for a description of every setting.\n\n[VIrage]\n",
         );
         let lines = [
             ("hotkey", self.hotkey_name.clone()),
@@ -578,10 +579,10 @@ impl RunKind {
     }
 }
 
-/// The `BenchFlight.ini` shipped next to the `.asi` (all defaults).
-pub const SHIPPED_INI: &str = include_str!("../../../BenchFlight.ini");
-/// The `BenchFlight.ini` shipped with the headless (`--no-default-features`) build.
-pub const SHIPPED_HEADLESS_INI: &str = include_str!("../../../BenchFlight.headless.ini");
+/// The `VIrage.ini` shipped next to the `.asi` (all defaults).
+pub const SHIPPED_INI: &str = include_str!("../../../VIrage.ini");
+/// The `VIrage.ini` shipped with the headless (`--no-default-features`) build.
+pub const SHIPPED_HEADLESS_INI: &str = include_str!("../../../VIrage.headless.ini");
 
 fn fmt_num(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e15 {
@@ -600,8 +601,8 @@ mod tests {
         // Compiled into the .asi: other line ends would change mod_sha256
         // (.gitattributes pins them).
         for (name, ini) in [
-            ("BenchFlight.ini", SHIPPED_INI),
-            ("BenchFlight.headless.ini", SHIPPED_HEADLESS_INI),
+            ("VIrage.ini", SHIPPED_INI),
+            ("VIrage.headless.ini", SHIPPED_HEADLESS_INI),
         ] {
             let lf = ini.matches('\n').count();
             assert!(lf > 30, "{name}");

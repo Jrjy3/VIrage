@@ -6,7 +6,7 @@
  * Title build 1.0.2.1 (game_scarlett_master.exe), Windows x64.
  *
  * Order of calls, all on the port's own thread, never under the loader lock:
- *   1. LoadLibraryW the DLL (virage.dll, or BenchFlight.asi until #49).
+ *   1. LoadLibraryW the DLL (virage.dll, or VIrage.asi).
  *   2. Optional: virage_expect_title_mapped(VIRAGE_PORT_HEADER_VERSION).
  *      Callback-only mode: the DLL then never sets its entry gate and waits
  *      for step 4, so nothing writes the title before the port.

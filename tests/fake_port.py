@@ -73,8 +73,8 @@ assert os.environ["BENCHFLIGHT_AUTO"] == os.environ["BENCHFLIGHT_EXIT"] == "1"
 # The DLL reads the track relative to its own folder: the run, or the mods folder, and
 # writes its log there.
 root = Path(os.environ.get("FAKE_MODS_DIR_CHECK", run / "virage.dll")).parent
-(root / "BenchFlight").mkdir(exist_ok=True)
-(root / "BenchFlight/BenchFlight.log").write_text("loaded\n", encoding="utf-8")
+(root / "VIrage").mkdir(exist_ok=True)
+(root / "VIrage/VIrage.log").write_text("loaded\n", encoding="utf-8")
 track_bytes = (root / os.environ["BENCHFLIGHT_ROUTE"]).read_bytes()
 track = tomllib.loads(track_bytes.decode("utf-8"))
 # A plain track's hash is the hash of its bytes; wrong_route plays a DLL that flew another.

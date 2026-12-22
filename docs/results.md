@@ -26,12 +26,12 @@ directory under `runs/`.
 | File | Contents |
 | --- | --- |
 | `run.json` | Executable and `virage.dll` hashes, title-settings hash, track and hash, status, overall summary, and `passes`: each pass's settings, run document, QPC window, status and summary |
-| `virage/` | The VIrage DLL's series: per pass (`pass_NN_<name>/` when the track has several), the [run document](#two-levels-of-results) `run_01.json`, its frame times `run_01.csv`, `report.html`, and `series_summary.json` |
+| `virage/` | The VIrage DLL's series: per pass (`pass_NN_<name>/` when the track has several), the [run document](#two-levels-of-results) `run_01.json`, its frame times `run_01.csv`, `report.html`, and `series_summary.json`; also the DLL's log `VIrage.log` |
 | `diagnostics.etl` | Windows Performance Recorder trace when the run uses `--wpr` |
 | `metrics/*.jsonl` | Raw [external collector](collectors.md) samples |
 | `load.jsonl` | Background CPU/GPU usage (numbers only, no process names) |
 | `victory.log` | The port's log |
-| `BenchFlight/BenchFlight.log` | The VIrage DLL's log |
+| `virage/VIrage.log` | The VIrage DLL's log, next to its series |
 | `virage-loaded.txt` | Written by `virage.dll` as soon as it is in the game, and how it got there |
 
 Since v1.0 the runner measures nothing itself: the VIrage DLL flies every pass

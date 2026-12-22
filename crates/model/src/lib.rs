@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Shared, platform-independent BenchFlight model used by the `.asi` core and
-//! the companion runner: route files, `BenchFlight.ini`, frame statistics,
+//! the companion runner: route files, `VIrage.ini`, frame statistics,
 //! multi-run series aggregation and the versioned result schema.
 //!
 //! Nothing in this crate touches the game or Windows APIs, so all of it is

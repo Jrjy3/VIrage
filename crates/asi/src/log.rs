@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Queued logger. Any thread (including hook callbacks on the title's
 //! threads) only appends a line to an in-memory queue; the worker thread
-//! writes the queue to `BenchFlight\BenchFlight.log`. No file I/O ever runs
+//! writes the queue to `VIrage\VIrage.log`. No file I/O ever runs
 //! on a title thread, so logging cannot cause a measured hitch.
 //!
 //! Privacy: every line passes [`redact_user`], so an absolute path keeps
@@ -17,7 +17,7 @@ use std::time::Instant;
 
 const MAX_QUEUED: usize = 20_000;
 /// A log larger than this when a session opens it is moved to
-/// `BenchFlight.log.1` (replacing the older one): the log keeps the last
+/// `VIrage.log.1` (replacing the older one): the log keeps the last
 /// sessions without growing without end.
 pub const ROTATE_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -161,8 +161,8 @@ mod tests {
 
     #[test]
     fn log_lines_lose_the_account_name() {
-        let l = super::line("INFO", r"loaded C:\Users\Alice\Games\GTA6\mods\BenchFlight.asi");
-        assert!(l.ends_with(r"INFO  loaded <path>\BenchFlight.asi"), "{l}");
+        let l = super::line("INFO", r"loaded C:\Users\Alice\Games\GTA6\mods\VIrage.asi");
+        assert!(l.ends_with(r"INFO  loaded <path>\VIrage.asi"), "{l}");
         assert!(matches!(redact_user("plain line"), std::borrow::Cow::Borrowed(_)));
     }
 
@@ -183,7 +183,7 @@ mod tests {
     fn lines_survive_until_the_file_is_open() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("bf-log-{}", std::process::id()));
-        let path = dir.join("BenchFlight.log");
+        let path = dir.join("VIrage.log");
         crate::info!("before open {}", 1);
         super::flush();
         super::open(&path).unwrap();
@@ -198,8 +198,8 @@ mod tests {
     fn a_large_log_is_moved_aside_and_only_one_older_file_is_kept() {
         let dir = std::env::temp_dir().join(format!("bf-log-rotate-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("BenchFlight.log");
-        let older = dir.join("BenchFlight.log.1");
+        let path = dir.join("VIrage.log");
+        let older = dir.join("VIrage.log.1");
         std::fs::write(&path, "0123456789").unwrap();
         super::rotate(&path, 10);
         assert!(path.exists() && !older.exists(), "at the limit the log stays");
@@ -212,7 +212,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&older).unwrap(), "second session, 11+ bytes");
         super::rotate(&dir.join("missing.log"), 10);
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(names, ["BenchFlight.log.1"]);
+        assert_eq!(names, ["VIrage.log.1"]);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(super::ROTATE_BYTES, 4 * 1024 * 1024, "README: larger than 4 MiB");
     }

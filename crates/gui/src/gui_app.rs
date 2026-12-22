@@ -1165,7 +1165,7 @@ impl CompanionApp {
                 ui,
                 p,
                 "Packaged Mod Source",
-                Some("Auto-detected BenchFlight.asi beside this runner"),
+                Some("Auto-detected VIrage.asi beside this runner"),
                 |ui| {
                     pill_badge(
                         ui,
@@ -1187,7 +1187,7 @@ impl CompanionApp {
             if ui
                 .add(
                     egui::TextEdit::singleline(&mut self.source_asi_path)
-                        .hint_text(r"Path to packaged BenchFlight.asi")
+                        .hint_text(r"Path to packaged VIrage.asi")
                         .desired_width(f32::INFINITY),
                 )
                 .changed()
@@ -1350,13 +1350,13 @@ impl CompanionApp {
                         ui,
                         p,
                         "Non-Destructive Mod Deployment",
-                        Some("Atomic writes with automatic original BenchFlight.ini backup"),
+                        Some("Atomic writes with automatic original VIrage.ini backup"),
                         |ui| {
                             help_tip(
                                 ui,
                                 p,
                                 "Safe Install & Uninstall",
-                                "Installing copies BenchFlight.asi, all shipped routes, and BenchFlight.ini into the mods folder while backing up any pre-existing INI first. Uninstall cleanly restores your backup and always preserves benchmark results.",
+                                "Installing copies VIrage.asi, all shipped routes, and VIrage.ini into the mods folder while backing up any pre-existing INI first. An older BenchFlight.asi / BenchFlight.ini install is moved over. Uninstall cleanly restores your backup and always preserves benchmark results.",
                             );
                             pill_badge(
                                 ui,
@@ -1425,8 +1425,21 @@ impl CompanionApp {
                                         || "no new backup needed".to_owned(),
                                         |b| format!("backed up prior INI to {}", b.display()),
                                     );
+                                    let moved = if rep.removed_legacy.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(
+                                            ", moved over the old install: removed {}",
+                                            rep.removed_legacy
+                                                .iter()
+                                                .filter_map(|p| p.file_name())
+                                                .map(|n| n.to_string_lossy())
+                                                .collect::<Vec<_>>()
+                                                .join(", ")
+                                        )
+                                    };
                                     let line = format!(
-                                        "Installed {} ({} routes, sha256 {}..., {bak_note})",
+                                        "Installed {} ({} routes, sha256 {}..., {bak_note}{moved})",
                                         rep.asi_path.display(),
                                         rep.routes_written,
                                         &rep.asi_sha256[..12]
@@ -1453,7 +1466,7 @@ impl CompanionApp {
                             match restore_latest_ini_backup(&mods_path, game_opt.as_deref()) {
                                 Ok(restored) => {
                                     let msg =
-                                        format!("Restored BenchFlight.ini from {}", restored.display());
+                                        format!("Restored VIrage.ini from {}", restored.display());
                                     self.install_log.push(msg.clone());
                                     self.set_ok(msg);
                                 }
@@ -4648,7 +4661,7 @@ mod tests {
         let root_a = cfg.effective_results_root_for(Some(&cfg.profiles[0]));
         assert_eq!(
             root_a,
-            PathBuf::from(r"D:\Ports\A\mods\BenchFlight\results")
+            PathBuf::from(r"D:\Ports\A\mods\VIrage\results")
         );
     }
 }

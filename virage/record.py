@@ -364,8 +364,9 @@ class SaveWatch:
 SESSION_DIR = "virage"
 # The copy of the track the DLL reads, next to the DLL.
 TRACK_COPY = "virage-track"
-# The folder of the DLL's log, next to the DLL.
-DLL_LOG_DIR = "BenchFlight"
+# The folder of the DLL's log, next to the DLL. Windows does not tell it from
+# SESSION_DIR: in the run folder, the log sits with the series documents.
+DLL_LOG_DIR = "VIrage"
 # The note a track's run document carries: which pass of which track it measured.
 PASS_NOTE = re.compile(
     r"pass (?P<index>\d+)/(?P<count>\d+) of track .* \(track_sha256 (?P<sha256>[0-9a-f]{64})\)"
@@ -859,7 +860,7 @@ def record(args, passes):
         report["launch"]["inject"] = inject_dll
         if mods_dir:
             # The DLL writes its log next to it: brought into the run at the end, unless the
-            # mods folder had that folder already (the player's own BenchFlight install).
+            # mods folder had that folder already (the player's own VIrage install).
             log_dir = None if (mods_dir / DLL_LOG_DIR).exists() else mods_dir / DLL_LOG_DIR
             add_loader(boot_dll, mods_dir, report)
             report["launch"]["mods_dir"]["added"].extend(added)
@@ -926,7 +927,9 @@ def record(args, passes):
             remove_loader(mods_dir, added, report)
         if log_dir and log_dir.is_dir():
             try:
-                shutil.move(log_dir, run / DLL_LOG_DIR)
+                # Into the run's series folder (the same folder as VIrage\ there).
+                shutil.copytree(log_dir, run / SESSION_DIR, dirs_exist_ok=True)
+                shutil.rmtree(log_dir)
             except OSError as error:
                 message = f"Cannot move {log_dir} into the run: {error}"
                 report.setdefault("cleanup_errors", []).append(message)

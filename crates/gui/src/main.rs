@@ -12,7 +12,7 @@
 //! - `report <series folder>... [--out <file>]` writes one offline
 //!   `report.html` over the series folders: each folder is one side of the
 //!   comparison, named after the folder, and every run is verified first.
-//! - `check-ini <BenchFlight.ini>` prints every setting as BenchFlight reads
+//! - `check-ini <VIrage.ini>` prints every setting as BenchFlight reads
 //!   the file, and a warning for every line it does not accept.
 //! - `check-idle [options]` samples host background CPU/RAM/VRAM/GPU load
 //!   (numbers only, no process names) and waits until the host is idle or
@@ -55,7 +55,7 @@ VIrage-App [gui | --gui]
 VIrage-App verify <run_NN.json | series folder>... [--official <sha256>]... [--restore-tolerance <m>]
     Checks run documents with their CSV and route file, and in a folder also
     series_summary.json. Exit code 0 when every check passes, 1 otherwise.
-    --official: a SHA-256 of an official BenchFlight.asi release build
+    --official: a SHA-256 of an official VIrage.asi release build
     (repeatable); without it, mod_sha256 is shown for a manual comparison.
 
 VIrage-App report <series folder>... [--out <file>]
@@ -67,7 +67,7 @@ VIrage-App resolve-track <track.toml> [--json]
     and track_sha256 as JSON (schema virage.resolved_track v1). Exit code 2 when
     the track is invalid; the message names the mistake.
 
-VIrage-App check-ini <BenchFlight.ini>
+VIrage-App check-ini <VIrage.ini>
     Prints every setting as BenchFlight reads the file (defaults filled in) and
     a warning for every line it does not accept. Exit code 1 with warnings.
     BENCHFLIGHT_* environment variables are not applied here.
@@ -218,7 +218,7 @@ fn parse_args(args: &[String]) -> Result<Command, UsageError> {
         },
         "check-ini" => match rest {
             [file] => Ok(Command::CheckIni(PathBuf::from(file))),
-            _ => err("check-ini needs exactly one BenchFlight.ini"),
+            _ => err("check-ini needs exactly one VIrage.ini"),
         },
         "check-idle" => {
             let mut a = CheckIdleArgs::default();
@@ -835,7 +835,7 @@ pub(crate) mod tests {
             parse_args(&s(&["report", "a", "b", "--out", "r.html"])),
             Ok(Command::Report(ReportArgs { folders: vec!["a".into(), "b".into()], out: Some("r.html".into()) }))
         );
-        assert_eq!(parse_args(&s(&["check-ini", "BenchFlight.ini"])), Ok(Command::CheckIni("BenchFlight.ini".into())));
+        assert_eq!(parse_args(&s(&["check-ini", "VIrage.ini"])), Ok(Command::CheckIni("VIrage.ini".into())));
         for bad in [&["verify"][..], &["verify", "x", "--official", "12"], &["verify", "x", "--restore-tolerance", "-1"], &["verify", "x", "--frobnicate"], &["report"], &["report", "a", "--out"], &["check-ini"], &["check-ini", "a", "b"], &["fly"]] {
             assert!(parse_args(&s(bad)).is_err(), "{bad:?}");
         }

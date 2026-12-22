@@ -13,7 +13,7 @@
 //! disk and checked by the verifier first). Files are written atomically
 //! (temp + rename).
 //!
-//! The log is `BenchFlight\BenchFlight.log` next to the `.asi`, one block
+//! The log is `VIrage\VIrage.log` next to the `.asi`, one block
 //! per game session under a UTC header. It names files by their name or by
 //! their path below the mod folder, never by an absolute path, and names
 //! the host executable only after the build check passed. If that folder is
@@ -138,12 +138,12 @@ impl Paths {
 
     pub fn for_module(module: PathBuf, host_exe: PathBuf) -> Self {
         let root = module.parent().map(Path::to_path_buf).unwrap_or_default();
-        let stem = module.file_stem().map_or_else(|| "BenchFlight".into(), |s| s.to_os_string());
+        let stem = module.file_stem().map_or_else(|| "VIrage".into(), |s| s.to_os_string());
         let mut ini_name = stem;
         ini_name.push(".ini");
         Self {
             ini: root.join(ini_name),
-            log: root.join("BenchFlight").join("BenchFlight.log"),
+            log: root.join("VIrage").join("VIrage.log"),
             module,
             root,
             host_exe,
@@ -165,14 +165,30 @@ pub fn shown_dir(dir: &Path, root: &Path) -> String {
     }
 }
 
-/// `BenchFlight.ini` (missing file: shipped defaults + a warning).
+/// The settings file of BenchFlight 0.1 and VIrage 0.7, read when the
+/// `.asi`'s own `.ini` is missing (#49: write the new name, read both).
+pub const LEGACY_INI: &str = "BenchFlight.ini";
+
+/// `VIrage.ini` (named after the `.asi`). When it is missing, an old
+/// `BenchFlight.ini` next to it, with a warning; else the shipped defaults
+/// and a warning.
 pub fn load_config(ini: &Path, warnings: &mut Vec<String>) -> Config {
-    match std::fs::read(ini) {
-        Ok(bytes) => {
+    let legacy = ini.with_file_name(LEGACY_INI);
+    let read = std::fs::read(ini).ok().or_else(|| {
+        let bytes = std::fs::read(&legacy).ok()?;
+        warnings.push(format!(
+            "{} not found: read the old {LEGACY_INI} (rename it to {})",
+            file_name_of(ini),
+            file_name_of(ini)
+        ));
+        Some(bytes)
+    });
+    match read {
+        Some(bytes) => {
             let text = String::from_utf8_lossy(&bytes);
             Config::parse(&text, warnings)
         }
-        Err(_) => {
+        None => {
             // The file name only: no absolute path in a log or a report.
             warnings.push(format!("{} not found next to the .asi: using the built-in defaults", file_name_of(ini)));
             Config::parse(SHIPPED_INI, warnings)
@@ -928,7 +944,7 @@ mod ui {
         overlay::set_stage(Stage::Finished(Outcome {
             tone: Tone::Bad,
             headline: "Series not started: the results folder cannot be made".into(),
-            detail: "Details: BenchFlight.log".into(),
+            detail: "Details: VIrage.log".into(),
             since: Instant::now(),
         }));
     }
@@ -1041,7 +1057,7 @@ mod ui {
         /// What the overlay says at the end of the series.
         pub(super) fn outcome(&self, ok: bool, cancelled: bool, files_ok: bool, folder: &str) -> Outcome {
             let (tone, headline, detail) = if !files_ok {
-                (Tone::Bad, "A file of the series was not written".to_owned(), "Details: BenchFlight.log".to_owned())
+                (Tone::Bad, "A file of the series was not written".to_owned(), "Details: VIrage.log".to_owned())
             } else if cancelled {
                 (
                     Tone::Warn,
@@ -1058,7 +1074,7 @@ mod ui {
                 (
                     Tone::Bad,
                     format!("Finished: {} of {} measured runs valid", self.valid, self.measured),
-                    "Invalid runs are left out of the summary · details: BenchFlight.log".to_owned(),
+                    "Invalid runs are left out of the summary · details: VIrage.log".to_owned(),
                 )
             };
             Outcome { tone, headline, detail, since: Instant::now() }
@@ -1422,7 +1438,7 @@ fn setup(
         );
     }
     if !crate::module_pinned() {
-        return Err("BenchFlight.asi could not be pinned in memory, so no hook is installed (an unload would leave the title jumping into freed code)".into());
+        return Err("VIrage.asi could not be pinned in memory, so no hook is installed (an unload would leave the title jumping into freed code)".into());
     }
     // SAFETY: the image and every site were verified just above; the
     // start-up entries only if their own sites and globals checked out.
@@ -2496,7 +2512,7 @@ mod tests {
         let route = load_route(root, &config).unwrap();
         Context {
             env: effective_env(&config, &route.route),
-            paths: Paths::for_module(root.join("BenchFlight.asi"), root.join("Port.exe")),
+            paths: Paths::for_module(root.join("VIrage.asi"), root.join("Port.exe")),
             passes: vec![route.clone()],
             route,
             build: BuildInfo {
@@ -2538,11 +2554,14 @@ mod tests {
     #[test]
     fn paths_follow_the_module_name_including_unicode_folders() {
         let p = Paths::for_module(
-            PathBuf::from(r"D:\Spiele\Größe 端末\mods\BenchFlight.asi"),
+            PathBuf::from(r"D:\Spiele\Größe 端末\mods\VIrage.asi"),
             PathBuf::from(r"D:\Spiele\Port.exe"),
         );
-        assert_eq!(p.ini, PathBuf::from(r"D:\Spiele\Größe 端末\mods\BenchFlight.ini"));
-        assert_eq!(p.log, PathBuf::from(r"D:\Spiele\Größe 端末\mods\BenchFlight\BenchFlight.log"));
+        assert_eq!(p.ini, PathBuf::from(r"D:\Spiele\Größe 端末\mods\VIrage.ini"));
+        assert_eq!(p.log, PathBuf::from(r"D:\Spiele\Größe 端末\mods\VIrage\VIrage.log"));
+        // A 0.7 install keeps its BenchFlight.asi: its own INI is still found.
+        let old = Paths::for_module(PathBuf::from(r"C:\m\BenchFlight.asi"), PathBuf::new());
+        assert_eq!(old.ini, PathBuf::from(r"C:\m\BenchFlight.ini"));
         let renamed = Paths::for_module(PathBuf::from(r"C:\m\bench.asi"), PathBuf::new());
         assert_eq!(renamed.ini, PathBuf::from(r"C:\m\bench.ini"));
         // The live detection finds this test binary and its folder.
@@ -2554,9 +2573,9 @@ mod tests {
     fn missing_ini_and_missing_shipped_route_fall_back_with_notes() {
         let dir = temp_dir("fallback");
         let mut w = Vec::new();
-        let c = load_config(&dir.join("BenchFlight.ini"), &mut w);
+        let c = load_config(&dir.join("VIrage.ini"), &mut w);
         assert_eq!(c, Config::default());
-        assert_eq!(w[0], "BenchFlight.ini not found next to the .asi: using the built-in defaults");
+        assert_eq!(w[0], "VIrage.ini not found next to the .asi: using the built-in defaults");
         // routes\city_60s.flight is not on disk: the built-in copy is flown.
         let r = load_route(&dir, &c).unwrap();
         assert_eq!(r.route.name, "city_60s");
@@ -2574,6 +2593,22 @@ mod tests {
         std::fs::write(dir.join(r"routes\my_route.flight"), vec![b'#'; (MAX_ROUTE_BYTES + 1) as usize]).unwrap();
         let big = load_route(&dir, &custom).unwrap_err();
         assert!(big.contains("larger than") && !big.contains(&dir.display().to_string()), "{big}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_old_benchflight_ini_is_read_when_virage_ini_is_missing() {
+        let dir = temp_dir("legacy_ini");
+        std::fs::write(dir.join("BenchFlight.ini"), "[BenchFlight]\nmeasured_runs = 7\n").unwrap();
+        let mut w = Vec::new();
+        let c = load_config(&dir.join("VIrage.ini"), &mut w);
+        assert_eq!(c.measured_runs, 7);
+        assert_eq!(w, ["VIrage.ini not found: read the old BenchFlight.ini (rename it to VIrage.ini)"]);
+        // VIrage.ini wins when both are there, with no warning.
+        std::fs::write(dir.join("VIrage.ini"), "[VIrage]\nmeasured_runs = 4\n").unwrap();
+        let mut w = Vec::new();
+        assert_eq!(load_config(&dir.join("VIrage.ini"), &mut w).measured_runs, 4);
+        assert!(w.is_empty(), "{w:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3032,10 +3067,10 @@ mod tests {
         let t = Tally::of(&docs);
         assert_eq!((t.measured, t.valid), (3, 2), "the prewarm run is not counted");
         assert_eq!((t.avg_fps, t.low_1pct_fps), (Some(31.0), Some(21.0)), "means over the valid measured runs");
-        let folder = "BenchFlight\\results\\x";
+        let folder = "VIrage\\results\\x";
         let o = t.outcome(true, false, true, folder);
         assert_eq!((o.tone, o.headline.as_str()), (Tone::Good, "Done! Avg 31.0 FPS · 1% Low 21.0"));
-        assert_eq!(o.detail, "2 valid run(s) · saved to BenchFlight\\results\\x");
+        assert_eq!(o.detail, "2 valid run(s) · saved to VIrage\\results\\x");
         let o = t.outcome(false, false, true, folder);
         assert_eq!((o.tone, o.headline.as_str()), (Tone::Bad, "Finished: 2 of 3 measured runs valid"));
         let o = t.outcome(false, true, true, folder);

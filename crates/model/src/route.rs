@@ -116,7 +116,7 @@ impl FlightRoute {
                 }
                 ["mode", other] => {
                     return Err(format!(
-                        "line {n}: mode `{}` is not supported by BenchFlight.asi (use player_flight, camera or static_camera)",
+                        "line {n}: mode `{}` is not supported by VIrage.asi (use player_flight, camera or static_camera)",
                         shown(other)
                     ));
                 }
