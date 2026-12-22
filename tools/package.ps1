@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 <#
 .SYNOPSIS
-  Builds the BenchFlight release files and checks them before they are shared.
+  Builds the VIrage release files and checks them before they are shared.
 
 .DESCRIPTION
-  1. Release build of BenchFlight.asi (and VIrage-App.exe unless
+  1. Release build of VIrage.asi (and VIrage-App.exe unless
      -SkipRunner) with the static C runtime, in its own target folder
      (target\package) so the normal build cache stays untouched.
   2. Source paths compiled into the binaries (panic locations of crates from
@@ -14,7 +14,7 @@
      name, the Cargo home, the repository path and any Windows profile path
      (":\Users\"), each as UTF-8 and as UTF-16LE (non-ASCII names included)
      and with either slash; any hit stops the script.
-  4. The imports and exports of BenchFlight.asi are read from its PE headers:
+  4. The imports and exports of VIrage.asi are read from its PE headers:
      no C runtime DLL (static CRT), no graphics DLL and no pdh.dll (DXGI and
      PDH are loaded at run time from System32 only, nothing is hooked); under
      -Headless also no user32.dll or gdi32.dll; exactly the exports DllMain,
@@ -26,8 +26,8 @@
      machine 0x8664), with every section inside the file and every address
      read from bytes the file stores. The runner imports no C runtime DLL and
      exports nothing.
-  5. dist\BenchFlight-<version>[-headless]\ gets mods\BenchFlight.asi,
-     mods\BenchFlight.ini, mods\routes\*.flight, the runner (unless
+  5. dist\VIrage-<version>[-headless]\ gets mods\VIrage.asi,
+     mods\VIrage.ini, mods\routes\*.flight, the runner (unless
      -SkipRunner), LICENSE, README.md, SOURCE.txt (where the source code of
      exactly these binaries is, GPL-3.0 section 6) and SHA256SUMS.txt.
 
@@ -41,7 +41,7 @@
 param(
     # Build and package the mod only.
     [switch]$SkipRunner,
-    # Build the headless variant of BenchFlight.asi (--no-default-features, no Win32 UI imports).
+    # Build the headless variant of VIrage.asi (--no-default-features, no Win32 UI imports).
     [switch]$Headless
 )
 
@@ -283,17 +283,17 @@ function Read-PeDirectories([byte[]]$b) {
 }
 
 $mod = Read-PeDirectories ([IO.File]::ReadAllBytes($binaries[0]))
-Write-Host "BenchFlight.asi imports: $($mod.Imports -join ', ')"
-Write-Host "BenchFlight.asi exports: $($mod.Exports -join ', ')"
+Write-Host "VIrage.asi imports: $($mod.Imports -join ', ')"
+Write-Host "VIrage.asi exports: $($mod.Exports -join ', ')"
 $forbidden = $mod.Imports | Where-Object {
     $_ -match '^(vcruntime|msvcp|ucrtbase|concrt|vcomp|api-ms-win-crt-)' -or
     $_ -match '^(dxgi|d3d1[012]|d3d9|dcomp|gameinput|dbghelp|pdh)\.dll$' -or
     ($Headless -and $_ -match '^(user32|gdi32)\.dll$')
 }
-if ($forbidden) { throw "BenchFlight.asi must not import: $($forbidden -join ', ')" }
+if ($forbidden) { throw "VIrage.asi must not import: $($forbidden -join ', ')" }
 $expected = @('DllMain', 'InitializeASI', 'kelvaroq_on_title_mapped', 'victory_on_title_mapped', 'virage_expect_title_mapped', 'virage_on_title_mapped', 'virage_set_pre_exit_callback')
 if (-not $mod.Exports -or (Compare-Object -CaseSensitive @($mod.Exports | Sort-Object) @($expected | Sort-Object))) {
-    throw "BenchFlight.asi exports $($mod.Exports -join ', '); expected exactly $($expected -join ', ')"
+    throw "VIrage.asi exports $($mod.Exports -join ', '); expected exactly $($expected -join ', ')"
 }
 # The runner (the companion app and its command line): statically linked to
 # the C runtime, and exports nothing.
@@ -309,13 +309,13 @@ if (-not $SkipRunner) {
 
 $version = Get-WorkspaceVersion
 $suffix = if ($Headless) { '-headless' } else { '' }
-$dist = Join-Path $repo "dist\BenchFlight-$version$suffix"
+$dist = Join-Path $repo "dist\VIrage-$version$suffix"
 if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
 $mods = Join-Path $dist 'mods'
 New-Item -ItemType Directory -Force (Join-Path $mods 'routes') | Out-Null
-Copy-Item $binaries[0] (Join-Path $mods 'BenchFlight.asi')
-$iniSource = if ($Headless) { 'BenchFlight.headless.ini' } else { 'BenchFlight.ini' }
-Copy-Item (Join-Path $repo $iniSource) (Join-Path $mods 'BenchFlight.ini')
+Copy-Item $binaries[0] (Join-Path $mods 'VIrage.asi')
+$iniSource = if ($Headless) { 'VIrage.headless.ini' } else { 'VIrage.ini' }
+Copy-Item (Join-Path $repo $iniSource) (Join-Path $mods 'VIrage.ini')
 Copy-Item (Join-Path $repo 'routes\*.flight') (Join-Path $mods 'routes')
 # Tracks, with the zones they include: a launcher flies them by relative path (docs/launcher.md).
 Copy-Item (Join-Path $repo 'tracks') (Join-Path $mods 'tracks') -Recurse
@@ -341,7 +341,7 @@ try {
 } catch {
     $commit = $null
 }
-$label = if ($Headless) { "BenchFlight $version (headless)" } else { "BenchFlight $version" }
+$label = if ($Headless) { "VIrage $version (headless)" } else { "VIrage $version" }
 $source = @(
     $label,
     '',

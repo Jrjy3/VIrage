@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Link settings for the mod DLL.
 //!
-//! BenchFlight.asi is only ever loaded at run time (ASI loader, proxy shim
+//! VIrage.asi is only ever loaded at run time (ASI loader, proxy shim
 //! or `LoadLibraryW`); nothing links against it. MSVC's link.exe would still
 //! write an import library and an export file for its exports
 //! (`DllMain`, `InitializeASI`, `victory_on_title_mapped`,

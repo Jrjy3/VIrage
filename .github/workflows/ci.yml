@@ -32,15 +32,15 @@ jobs:
       - run: cargo clippy -p virage-asi --no-default-features --all-targets --locked -- -D warnings
       - run: powershell -ExecutionPolicy Bypass -File tools\package.ps1
       - run: powershell -ExecutionPolicy Bypass -File tools\package.ps1 -Headless
-      - name: Verify packaged BenchFlight.ini (default & headless)
+      - name: Verify packaged VIrage.ini (default & headless)
         run: |
-          $pkg = Get-ChildItem -Directory dist\BenchFlight-* | Where-Object { $_.Name -notlike '*-headless' } | Select-Object -First 1
-          if (-not $pkg) { throw 'default BenchFlight package folder not found in dist\' }
-          & (Join-Path $pkg.FullName 'VIrage-App.exe') check-ini (Join-Path $pkg.FullName 'mods\BenchFlight.ini')
+          $pkg = Get-ChildItem -Directory dist\VIrage-* | Where-Object { $_.Name -notlike '*-headless' } | Select-Object -First 1
+          if (-not $pkg) { throw 'default VIrage package folder not found in dist\' }
+          & (Join-Path $pkg.FullName 'VIrage-App.exe') check-ini (Join-Path $pkg.FullName 'mods\VIrage.ini')
           if ($LASTEXITCODE -ne 0) { throw "default check-ini failed ($LASTEXITCODE)" }
-          $headless = Get-ChildItem -Directory dist\BenchFlight-*-headless | Select-Object -First 1
-          if (-not $headless) { throw 'headless BenchFlight package folder not found in dist\' }
-          & (Join-Path $headless.FullName 'VIrage-App.exe') check-ini (Join-Path $headless.FullName 'mods\BenchFlight.ini')
+          $headless = Get-ChildItem -Directory dist\VIrage-*-headless | Select-Object -First 1
+          if (-not $headless) { throw 'headless VIrage package folder not found in dist\' }
+          & (Join-Path $headless.FullName 'VIrage-App.exe') check-ini (Join-Path $headless.FullName 'mods\VIrage.ini')
           if ($LASTEXITCODE -ne 0) { throw "headless check-ini failed ($LASTEXITCODE)" }
 
   rust-headless-linux:

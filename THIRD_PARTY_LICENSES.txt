@@ -4,7 +4,7 @@ Third-Party Software Notices and Licenses
 BenchFlight / VIrage is licensed under the GNU General Public License,
 version 3 or (at your option) any later version (see LICENSE).
 
-The Windows release binaries (`BenchFlight.asi` and `VIrage-App.exe`)
+The Windows release binaries (`VIrage.asi` and `VIrage-App.exe`)
 statically link Rust crates from crates.io under GPL-3.0-compatible open-source
 licenses. No third-party font files are embedded in `VIrage-App.exe`;
 the native Windows GUI loads standard Windows system fonts from

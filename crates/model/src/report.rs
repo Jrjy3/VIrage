@@ -278,7 +278,7 @@ pub fn telemetry_rows(doc: &Value) -> Option<Vec<TelemetryRow>> {
 /// Transparent integrity data: plain SHA-256 values, no secret keys.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Integrity {
-    /// The running `BenchFlight.asi` file.
+    /// The running `VIrage.asi` file.
     pub mod_sha256: String,
     /// The port executable that hosts the title (the process image).
     pub port_binary_sha256: String,

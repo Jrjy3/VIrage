@@ -14,7 +14,7 @@
   Exits 0 only if all of that passes.
 
 .PARAMETER Package
-  The unpacked headless zip (mods\BenchFlight.asi, VIrage-App.exe, ...).
+  The unpacked headless zip (mods\VIrage.asi, VIrage-App.exe, ...).
 .PARAMETER Track
   Relative to the DLL folder: routes\city_60s.flight or tracks\virage-reference.toml.
 .PARAMETER Port
@@ -59,8 +59,8 @@ $series = Join-Path $run 'series'
 New-Item -ItemType Directory -Force $mods, $series | Out-Null
 
 # 2. Only VIrage in it: the DLL, its INI, routes and tracks.
-Copy-Item (Join-Path $Package 'mods\BenchFlight.asi') (Join-Path $mods $DllName)
-Copy-Item (Join-Path $Package 'mods\BenchFlight.ini') $mods
+Copy-Item (Join-Path $Package 'mods\VIrage.asi') (Join-Path $mods $DllName)
+Copy-Item (Join-Path $Package 'mods\VIrage.ini') $mods
 Copy-Item (Join-Path $Package 'mods\routes') $mods -Recurse
 Copy-Item (Join-Path $Package 'mods\tracks') $mods -Recurse
 if (-not (Test-Path (Join-Path $mods $rel))) { throw "no $rel in the package" }
@@ -95,7 +95,7 @@ if (-not (Test-Path (Join-Path $run 'virage-loaded.txt'))) { $failures += 'the V
 switch ($code) {
     0 { }
     21 { $failures += 'game exit 21: run_invalid (a run was rejected or not written)' }
-    22 { $failures += 'game exit 22: setup_failed (the DLL could not start; see mods\BenchFlight\BenchFlight.log)' }
+    22 { $failures += 'game exit 22: setup_failed (the DLL could not start; see mods\VIrage\VIrage.log)' }
     default { $failures += "game exit $code`: the game crashed or was closed" }
 }
 $documents = @(Get-ChildItem $series -Filter 'run_*.json' -Recurse)

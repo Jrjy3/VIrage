@@ -296,7 +296,7 @@ pub fn lines(v: &View, st: &Status, now: Instant) -> Vec<Line> {
         Stage::Failed { reason, .. } => {
             out.push(line("BenchFlight is off for this session", Tone::Bad));
             out.push(line(reason.clone(), Tone::Dim));
-            out.push(line("Details: BenchFlight.log", Tone::Dim));
+            out.push(line("Details: VIrage.log", Tone::Dim));
         }
         Stage::Waiting { startup } => {
             out.push(line(
@@ -1104,7 +1104,7 @@ mod window {
                     vec![
                         line("BenchFlight v0.1.0 · city_60s", Tone::Title),
                         line("Done! Avg 31.6 FPS · 1% Low 22.0", Tone::Good),
-                        line("3 valid run(s) · saved to BenchFlight\\results\\20261214-101500Z_city_60s", Tone::Dim),
+                        line("3 valid run(s) · saved to VIrage\\results\\20261214-101500Z_city_60s", Tone::Dim),
                         line("Press F6 for a new series", Tone::Dim),
                     ],
                 ),
@@ -1114,7 +1114,7 @@ mod window {
                         line("BenchFlight v0.1.0", Tone::Title),
                         line("BenchFlight is off for this session", Tone::Bad),
                         line("build check failed: identity: the image is not title build 1.0.2.1", Tone::Dim),
-                        line("Details: BenchFlight.log", Tone::Dim),
+                        line("Details: VIrage.log", Tone::Dim),
                     ],
                 ),
             ];

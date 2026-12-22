@@ -60,7 +60,7 @@ For collection changes, check the raw format, timestamps and whether partial dat
 
 ## How the VIrage DLL boots on each port
 
-The direct boot (no save, no front end, no prologue) must patch the title after the port maps it and before its first instruction. The VIrage DLL (built from `crates/asi`, still shipped as `BenchFlight.asi` until #49) gets there in one of two ways, and logs which one as `boot (<timing>)`:
+The direct boot (no save, no front end, no prologue) must patch the title after the port maps it and before its first instruction. The VIrage DLL (built from `crates/asi`, shipped as `mods\VIrage.asi`) gets there in one of two ways, and logs which one as `boot (<timing>)`:
 
 | Port | How it loads the VIrage DLL | Boot timing |
 | --- | --- | --- |

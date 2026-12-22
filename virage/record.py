@@ -365,7 +365,7 @@ SESSION_DIR = "virage"
 # The copy of the track the DLL reads, next to the DLL.
 TRACK_COPY = "virage-track"
 # The folder of the DLL's log, next to the DLL.
-DLL_LOG_DIR = "BenchFlight"
+DLL_LOG_DIR = "VIrage"
 # The note a track's run document carries: which pass of which track it measured.
 PASS_NOTE = re.compile(
     r"pass (?P<index>\d+)/(?P<count>\d+) of track .* \(track_sha256 (?P<sha256>[0-9a-f]{64})\)"
@@ -859,7 +859,7 @@ def record(args, passes):
         report["launch"]["inject"] = inject_dll
         if mods_dir:
             # The DLL writes its log next to it: brought into the run at the end, unless the
-            # mods folder had that folder already (the player's own BenchFlight install).
+            # mods folder had that folder already (the player's own VIrage install).
             log_dir = None if (mods_dir / DLL_LOG_DIR).exists() else mods_dir / DLL_LOG_DIR
             add_loader(boot_dll, mods_dir, report)
             report["launch"]["mods_dir"]["added"].extend(added)

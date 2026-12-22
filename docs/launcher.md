@@ -15,8 +15,8 @@ Take the **headless** zip of a release, `virage-v<version>-headless-win-x64.zip`
 
 | File | What it is |
 | --- | --- |
-| `mods/BenchFlight.asi` | The VIrage DLL, without Win32 UI imports. Rename it to what your loader expects (`.dll`, `.asi`): the name does not matter |
-| `mods/BenchFlight.ini` | Default settings. Your launcher may ship its own (see below) |
+| `mods/VIrage.asi` | The VIrage DLL, without Win32 UI imports. Rename it to what your loader expects (`.dll`, `.asi`): the name does not matter |
+| `mods/VIrage.ini` | Default settings. Your launcher may ship its own (see below) |
 | `mods/routes/*.flight`, `mods/tracks/**.toml` | The routes and tracks the DLL can fly |
 | `VIrage-App.exe` | Verifier and report tool (`verify`, `report`, `check-ini`) |
 | `sdk/` | `virage.h`, for ports that call the DLL (see [Development](development.md#for-a-new-port-the-neutral-export)) |
@@ -31,7 +31,7 @@ you unpack it.
 | Step | Who | How |
 | --- | --- | --- |
 | Make an empty run folder | Launcher | One new absolute folder on a local drive per benchmark, e.g. `%LOCALAPPDATA%\<port>\benchmarks\<UTC time>` |
-| Put the DLL, INI and tracks in place | Launcher | The DLL folder must hold `BenchFlight.ini`, `routes/` and `tracks/`, next to the DLL |
+| Put the DLL, INI and tracks in place | Launcher | The DLL folder must hold `VIrage.ini`, `routes/` and `tracks/`, next to the DLL |
 | Turn the player's other mods off | Launcher | Only the VIrage DLL loads during a benchmark. Other mods change what is measured |
 | Start the game with the DLL and the settings below | Launcher | Environment variables of the game process |
 | Fly the track, measure, check each run, write the files, end the game | DLL | `auto_start` + `exit_after_run` |
@@ -40,14 +40,14 @@ you unpack it.
 
 ## Start a run
 
-Set these in the game's environment. They override `BenchFlight.ini`:
+Set these in the game's environment. They override `VIrage.ini`:
 
 | Variable | Value | Why |
 | --- | --- | --- |
 | `BENCHFLIGHT_AUTO` | `1` | Start the series without a key press |
 | `BENCHFLIGHT_EXIT` | `1` | End the game when the series is done, with an exit code (below) |
 | `BENCHFLIGHT_ROUTE` | `tracks/virage-reference.toml`, `routes/city_60s.flight`, … | What to fly. **Relative to the DLL folder, without `..`.** An absolute path is ignored with a warning, and the DLL then flies `city_60s` |
-| `BENCHFLIGHT_SERIES_DIR` | The run folder (absolute, local drive) | The DLL writes the series there instead of `BenchFlight\results\…` next to it |
+| `BENCHFLIGHT_SERIES_DIR` | The run folder (absolute, local drive) | The DLL writes the series there instead of `VIrage\results\…` next to it |
 | `BENCHFLIGHT_RUNS` | `0` to `100` | Measured runs; `0` runs prewarming only (optional; INI default otherwise) |
 | `BENCHFLIGHT_WARMUP_RUNS` | `0`, `1`, or `auto` | Unmeasured runs first (optional) |
 | `BENCHMARK_RUN_DIR` | The run folder | The DLL appends a line to `virage-loaded.txt` there as soon as it loads: proof it was loaded, and how |
@@ -56,7 +56,7 @@ Set these in the game's environment. They override `BenchFlight.ini`:
 
 Other overrides exist (`BENCHFLIGHT_LABEL`, `BENCHFLIGHT_PRESET`,
 `BENCHFLIGHT_OVERLAY`, …): see `crates/model/src/config.rs`. Check a custom
-INI before you ship it with `VIrage-App check-ini BenchFlight.ini`
+INI before you ship it with `VIrage-App check-ini VIrage.ini`
 (exit 0 = no warnings).
 
 ### Default tracks

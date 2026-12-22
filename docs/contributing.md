@@ -34,7 +34,7 @@ written here is what they follow.
    - when the DLL, the runner or packaging change:
      `powershell -ExecutionPolicy Bypass -File tools\package.ps1` and the same
      with `-Headless`, then `VIrage-App.exe check-ini` on each
-     package's `mods\BenchFlight.ini`
+     package's `mods\VIrage.ini`
    - when tracks, packaging or the runner change:
      `uv run --locked --group release python package.py` then
      `uv run --locked python tests/check_package.py`
@@ -101,9 +101,9 @@ saves, game files or anything that identifies a player.
 ## Writing
 
 - New text in code, documentation, issues and pull requests uses the name
-  **VIrage**. Existing names (`virage-asi`, `BenchFlight.asi`,
-  `BenchFlightRunner`, `BENCHFLIGHT_*`) stay until the rename (#49), which
-  keeps aliases.
+  **VIrage**. Old names (`BenchFlight.asi`, `BenchFlight.ini`,
+  `BenchFlightRunner`, `BENCHFLIGHT_*`) are still read during the rename
+  (#49) and for all of 1.x: write the new name, read both.
 - Follow the [project constitution](../.specify/memory/constitution.md) when a
   change touches a scenario or an output format: a track's fingerprint, a
   schema member or an exit code keeps its meaning once published.

@@ -31,7 +31,7 @@ directory under `runs/`.
 | `metrics/*.jsonl` | Raw [external collector](collectors.md) samples |
 | `load.jsonl` | Background CPU/GPU usage (numbers only, no process names) |
 | `victory.log` | The port's log |
-| `BenchFlight/BenchFlight.log` | The VIrage DLL's log |
+| `VIrage/VIrage.log` | The VIrage DLL's log |
 | `virage-loaded.txt` | Written by `virage.dll` as soon as it is in the game, and how it got there |
 
 Since v1.0 the runner measures nothing itself: the VIrage DLL flies every pass

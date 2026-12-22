@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! BenchFlight.asi: deterministic city-flight benchmark for title build
+//! VIrage.asi: deterministic city-flight benchmark for title build
 //! 1.0.2.1, independent of the port (Legend, LarpCity, ...) it is loaded in.
 //!
 //! `DllMain` only pins the module and starts the worker thread (no file I/O,

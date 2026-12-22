@@ -7,7 +7,7 @@
 <p align="center"><sub>Two zones of the <a href="tracks/virage-reference.toml">reference track</a>: a coastal road at 180 km/h and a walk through Jason's house, both replayed the same way on every run.</sub></p>
 <p align="center"><strong>One fair, reproducible in-game benchmark across every compatibility layer — no terminal, no Python, and no save files needed.</strong></p>
 
-> **Branch note (`dev-v1`):** This is the unified **VIrage v1.0** branch consolidating [VIrage](docs/VIRAGE.md) and BenchFlight. Binary and config names (`BenchFlight.asi`, `VIrage-App.exe`, `BENCHFLIGHT_*`) stay as shown here until the late-stage v1.0 rename ([#49](https://github.com/VIrage-bench/VIrage/issues/49)).
+> **Branch note (`dev-v1`):** This is the unified **VIrage v1.0** branch consolidating [VIrage](docs/VIRAGE.md) and BenchFlight. The v1.0 rename ([#49](https://github.com/VIrage-bench/VIrage/issues/49)) is under way: the player files are `VIrage.asi`, `VIrage.ini` and `VIrage\` (an old `BenchFlight.ini` is still read), while the `BENCHFLIGHT_*` variables stay as shown here until their own step.
 
 ---
 
@@ -17,9 +17,9 @@ You do **not** need Cargo, Rust, Python, Git, or PowerShell. Everything works th
 
 ### 1. Download
 1. Open the [Releases page](https://github.com/VIrage-bench/VIrage/releases) *(or download the latest `package` artifact from GitHub Actions while `dev-v1` is in pre-release)*.
-2. Download the bundle that includes **`VIrage-App.exe` and `mods\BenchFlight.asi`** so one-click install works in Step 4:
-   - **`virage-v<version>-headless-win-x64.zip`** — ready-to-use automated bundle (`VIrage-App.exe`, `mods\BenchFlight.asi`, `mods\BenchFlight.ini`, and `mods\routes\`; starts automatically and exits after the run, without F6 or the live overlay).
-   - *(Want the interactive **F6 + live overlay** `BenchFlight.asi` build? Until unified v1.0 release packaging lands in [#45](https://github.com/VIrage-bench/VIrage/issues/45) / [#49](https://github.com/VIrage-bench/VIrage/issues/49), build `dist\BenchFlight-<version>\` with `tools\package.ps1` below. If you instead want the command-line multi-zone track runner `virage.exe`, grab `virage-v<version>-win-x64.zip` — see [docs/usage.md](docs/usage.md).)*
+2. Download the bundle that includes **`VIrage-App.exe` and `mods\VIrage.asi`** so one-click install works in Step 4:
+   - **`virage-v<version>-headless-win-x64.zip`** — ready-to-use automated bundle (`VIrage-App.exe`, `mods\VIrage.asi`, `mods\VIrage.ini`, and `mods\routes\`; starts automatically and exits after the run, without F6 or the live overlay).
+   - *(Want the interactive **F6 + live overlay** `VIrage.asi` build? Until unified v1.0 release packaging lands in [#45](https://github.com/VIrage-bench/VIrage/issues/45) / [#49](https://github.com/VIrage-bench/VIrage/issues/49), build `dist\VIrage-<version>\` with `tools\package.ps1` below. If you instead want the command-line multi-zone track runner `virage.exe`, grab `virage-v<version>-win-x64.zip` — see [docs/usage.md](docs/usage.md).)*
 
 ### 2. Unpack (and where to put it)
 1. Right-click the ZIP file → **Extract All…**
@@ -38,7 +38,7 @@ You do **not** need Cargo, Rust, Python, Git, or PowerShell. Everything works th
    - your port's **`mods\`** folder.
 2. Click **`Install / Update Mod + Routes + INI`**.
 
-*Safe by design:* the app refuses to write into your game folder, backs up any existing `BenchFlight.ini`, and preserves custom/edited routes and hand-edited `BenchFlight.ini` files when you uninstall later.
+*Safe by design:* the app refuses to write into your game folder, backs up any existing `VIrage.ini`, and preserves custom/edited routes and hand-edited `VIrage.ini` files when you uninstall later.
 
 ### 5. Start a Benchmark
 Pick whichever way you prefer — don't touch mouse or keyboard while the flight is running:
@@ -46,23 +46,23 @@ Pick whichever way you prefer — don't touch mouse or keyboard while the flight
 - **Option A — Launch straight from the app (easiest):**
   1. Open the **Benchmark** tab, choose a route (default: 60-second city flight) and preset, and click **`Start Benchmark Series`** — or queue several runs in the **Benchmark Queue** panel using **`Add to Queue`** and **`Run Queue`**.
   2. *(Optional: the app waits until your PC is idle so background programs don't ruin your FPS.)*
-- **Option B — Start inside the game with F6** *(interactive `BenchFlight.asi` build)*:
+- **Option B — Start inside the game with F6** *(interactive `VIrage.asi` build)*:
   1. Start your port normally and load into the game world (standing on foot, not in a car, no menu open).
-  2. Press **F6** (change the key anytime in the app or `BenchFlight.ini`).
+  2. Press **F6** (change the key anytime in the app or `VIrage.ini`).
   3. Wait ~10 s for warm-up, then let the 60 s flight finish (short beeps mark start and end).
   4. Press **F6** again anytime to cancel — your character, camera, time of day, and weather are put back automatically.
 
 ### 6. View Your Results (or Uninstall)
-- **Results:** Open the **Results** tab, select one or more run folders, and click **`Build & Open report.html (N)`** (or double-click `mods\BenchFlight\results\<date>_<route>\report.html`) to view FPS graphs, 1% and 0.1% lows, your Settings Seal, A/B comparisons, and the side-by-side Excel/CSV comparison table.
-- **Uninstall cleanly:** Open the **Profiles** tab in **`VIrage-App.exe`** and click **`Uninstall Mod`** — it removes only the benchmark files, restores your original `BenchFlight.ini` backup (or preserves an edited `BenchFlight.ini` if no backup exists), and leaves your custom/edited routes untouched.
+- **Results:** Open the **Results** tab, select one or more run folders, and click **`Build & Open report.html (N)`** (or double-click `mods\VIrage\results\<date>_<route>\report.html`) to view FPS graphs, 1% and 0.1% lows, your Settings Seal, A/B comparisons, and the side-by-side Excel/CSV comparison table.
+- **Uninstall cleanly:** Open the **Profiles** tab in **`VIrage-App.exe`** and click **`Uninstall Mod`** — it removes only the benchmark files, restores your original `VIrage.ini` backup (or preserves an edited `VIrage.ini` if no backup exists), and leaves your custom/edited routes untouched.
 
 <details>
 <summary><strong>Manual install / uninstall (without opening the Companion App)</strong></summary>
 
-1. Open the extracted ZIP's `mods\` folder and copy `BenchFlight.asi`, `BenchFlight.ini`, and the `routes\` folder into your port's `mods\` folder.
+1. Open the extracted ZIP's `mods\` folder and copy `VIrage.asi`, `VIrage.ini`, and the `routes\` folder into your port's `mods\` folder.
 2. Start the game, load into the world on foot, and press **F6**.
-3. Results are saved in `mods\BenchFlight\results\<timestamp>_<route>\` — double-click `report.html` inside that folder.
-4. To uninstall manually, delete `BenchFlight.asi`, `BenchFlight.ini`, `routes\`, and `BenchFlight\` from your port's `mods\` folder.
+3. Results are saved in `mods\VIrage\results\<timestamp>_<route>\` — double-click `report.html` inside that folder.
+4. To uninstall manually, delete `VIrage.asi`, `VIrage.ini`, `routes\`, and `VIrage\` from your port's `mods\` folder.
 
 </details>
 
@@ -96,7 +96,7 @@ VIrage works on Windows 10/11 x64 with title build **1.0.2.1** (`game_scarlett_m
 ### Live status overlay
 A small, click-through panel at the top right of the game window shows progress, warm-up, warnings, and where results were saved. It is a separate Win32 window (never drawn into the game's frames or hooked into D3D12/DXGI).
 
-Set **`overlay`** in the Companion App (or `BenchFlight.ini` / `BENCHFLIGHT_OVERLAY`):
+Set **`overlay`** in the Companion App (or `VIrage.ini` / `BENCHFLIGHT_OVERLAY`):
 - `on` (default): shown whenever the game window is in front.
 - `between_runs`: hidden during measurement and 2 s before it (**recommended for published results**, since any overlay window can change Windows DWM composition).
 - `off`: never shown.
@@ -128,7 +128,7 @@ Everything below is for power users, automated benchmark labs, port developers, 
 
 ### Output files & what is measured
 
-Results are written to `mods\BenchFlight\results\<YYYYMMDD-hhmmssZ>_<route>[_<label>]\` (or the folder passed in `BENCHFLIGHT_SERIES_DIR`). With `measured_runs >= 2`, one prewarm run (`prewarm.*`) runs first to warm caches and is excluded from averages. The session log is `mods\BenchFlight\BenchFlight.log` (rotated to `.log.1` above 4 MiB).
+Results are written to `mods\VIrage\results\<YYYYMMDD-hhmmssZ>_<route>[_<label>]\` (or the folder passed in `BENCHFLIGHT_SERIES_DIR`). With `measured_runs >= 2`, one prewarm run (`prewarm.*`) runs first to warm caches and is excluded from averages. The session log is `mods\VIrage\VIrage.log` (rotated to `.log.1` above 4 MiB).
 
 | File | Content |
 |---|---|
@@ -181,14 +181,14 @@ Launching `VIrage-App.exe` with no arguments opens the Companion App GUI. Passin
 ```powershell
 VIrage-App verify <run_NN.json | result folder>... [--official <sha256>]... [--restore-tolerance <m>]
 VIrage-App report <result folder>... [--out <file>]
-VIrage-App check-ini <BenchFlight.ini>
+VIrage-App check-ini <VIrage.ini>
 VIrage-App check-idle [--max-cpu <pct>] [--max-gpu <pct>] [--min-ram-mib <mib>] [--timeout <s>] [--exclude-pid <pid>] [--stream]
 VIrage-App resolve-track <track.toml> [--json]
 ```
 
 - **`verify`**: checks every SHA-256 hash, recomputes all statistics and `inst_fps` from raw CSV, verifies route coverage (`route_path` / `route_complete`), checks FG/background/settings/INI rules/collectors/snapshots, validates whole series folder membership, and fails if any absolute path appears.
 - **`report`**: verifies every run first and generates an offline comparison `report.html` with downloadable PNG/SVG cards.
-- **`check-ini`**: validates a `BenchFlight.ini` and reports any unknown/invalid keys.
+- **`check-ini`**: validates a `VIrage.ini` and reports any unknown/invalid keys.
 - **`check-idle`**: native PDH/Win32 host-idle gate (numbers only, zero process names; replaces legacy PowerShell load sampling).
 - **`resolve-track`**: parses a VIrage `.toml` track, resolves its passes/checkpoints/environment schedule, and prints its canonical SHA-256 fingerprint (or structured `--json`).
 - **Runner CLI exit codes:** `0` = pass / report written, `1` = verification or check failed, `2` = CLI usage error, `3` = runtime/I/O/counter error.
@@ -237,18 +237,18 @@ Every run document seals five SHA-256 hashes: `mod_sha256`, `port_binary_sha256`
 
 *Scope of integrity hashes:* Because the tool is open source with no secret signing keys, hashes prevent accidental edits, stale recalculated numbers, and mismatched files, and identify which build/port a result claims — they cannot stop a deliberate forgery that rewrites the CSV and recomputes all hashes.
 
-*Privacy enforcement:* Paths in logs and error messages keep only the final filename (`<path>\BenchFlight.ini`), a unit privacy test fails if any Rust source references Win32 APIs returning process/window/user names, and `tools\package.ps1` scans every release binary in UTF-8 and UTF-16LE for builder paths and account names.
+*Privacy enforcement:* Paths in logs and error messages keep only the final filename (`<path>\VIrage.ini`), a unit privacy test fails if any Rust source references Win32 APIs returning process/window/user names, and `tools\package.ps1` scans every release binary in UTF-8 and UTF-16LE for builder paths and account names.
 
 ### For Port Developers
 
-- **Clean loading:** Load `mods\BenchFlight.asi` via `*_LOAD_DLLS`, a mods folder, or `LoadLibraryW`:
+- **Clean loading:** Load `mods\VIrage.asi` via `*_LOAD_DLLS`, a mods folder, or `LoadLibraryW`:
   ```c
   wchar_t path[MAX_PATH];
   GetModuleFileNameW(NULL, path, MAX_PATH);
-  wcscpy(wcsrchr(path, L'\\') + 1, L"mods\\BenchFlight.asi");
+  wcscpy(wcsrchr(path, L'\\') + 1, L"mods\\VIrage.asi");
   LoadLibraryW(path);
   ```
-- **Direct boot callbacks:** `BenchFlight.asi` exports `victory_on_title_mapped` and `kelvaroq_on_title_mapped` (32-byte `TitleInfo` ABI; `exe_path = NULL` supported) so ports can invoke direct boot after mapping/patching build 1.0.2.1 and before the title's first instruction. Ports without a callback (such as VODKA) are supported automatically via the one-shot entry gate ([docs/development.md](docs/development.md)).
+- **Direct boot callbacks:** `VIrage.asi` exports `victory_on_title_mapped` and `kelvaroq_on_title_mapped` (32-byte `TitleInfo` ABI; `exe_path = NULL` supported) so ports can invoke direct boot after mapping/patching build 1.0.2.1 and before the title's first instruction. Ports without a callback (such as VODKA) are supported automatically via the one-shot entry gate ([docs/development.md](docs/development.md)).
 - **Headless builds & one-click launcher integration:** Ship `virage-v<version>-headless-win-x64.zip` (zero UI/GDI/User32/DXGI/CRT DLL imports, verified by CI). External renderer/port telemetry plugs in via `BENCHMARK_METRICS_DIR` ([docs/collectors.md](docs/collectors.md)).
 - **Safety:** `DllMain` only pins the module and starts a worker thread; hooks verify every target byte before patching, use W^X + SEH unwind tables, never hook DXGI/D3D12, never chain foreign hooks, and never use `CreateRemoteThread`.
 
@@ -271,14 +271,14 @@ cargo test -p virage-asi --no-default-features --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo clippy -p virage-asi --no-default-features --all-targets --locked -- -D warnings
 
-# Build interactive release package -> dist\BenchFlight-<version>\
+# Build interactive release package -> dist\VIrage-<version>\
 powershell -ExecutionPolicy Bypass -File tools\package.ps1
 
-# Build headless release package -> dist\BenchFlight-<version>-headless\
+# Build headless release package -> dist\VIrage-<version>-headless\
 powershell -ExecutionPolicy Bypass -File tools\package.ps1 -Headless
 ```
 
-`tools\package.ps1` builds with the static C runtime, strips and scans binaries for build-machine paths/usernames, verifies PE imports and exports, and outputs `dist\BenchFlight-<version>[-headless]\` containing `mods\`, `VIrage-App.exe` (unless `-SkipRunner`), `LICENSE`, `THIRD_PARTY_LICENSES.txt`, `README.md`, `SOURCE.txt`, and `SHA256SUMS.txt`. **Always share packages built via `tools\package.ps1`** — a raw `cargo build --release` embeds local paths.
+`tools\package.ps1` builds with the static C runtime, strips and scans binaries for build-machine paths/usernames, verifies PE imports and exports, and outputs `dist\VIrage-<version>[-headless]\` containing `mods\`, `VIrage-App.exe` (unless `-SkipRunner`), `LICENSE`, `THIRD_PARTY_LICENSES.txt`, `README.md`, `SOURCE.txt`, and `SHA256SUMS.txt`. **Always share packages built via `tools\package.ps1`** — a raw `cargo build --release` embeds local paths.
 
 ### Documentation Index
 
