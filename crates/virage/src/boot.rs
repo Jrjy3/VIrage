@@ -159,7 +159,7 @@ fn wrap_start_script() {
 /// code cave used by another module. `None` means the title is not the build we
 /// support; `Some(false)` is the LMB-compatible path.
 fn file_save_patch_mode(file_worker_available: bool, file_helper_available: bool) -> Option<bool> {
-    if !file_helper_available && !file_worker_available {
+    if !file_worker_available {
         None
     } else {
         Some(file_helper_available)
@@ -201,7 +201,7 @@ pub fn install(base: usize) -> bool {
     }
     if !patch_file_saves {
         eprintln!(
-            "virage: file helper is occupied by another module; skipping file-save worker patch"
+            "virage: file helper is occupied by another module; skipping file-save worker patch; the title's own save writes stay on"
         );
     }
     let written = write(base + PHASE3_WAIT.0 + 2, &JMP)
@@ -264,6 +264,7 @@ mod tests {
     fn an_occupied_file_helper_only_disables_the_file_save_patch() {
         assert_eq!(file_save_patch_mode(true, true), Some(true));
         assert_eq!(file_save_patch_mode(true, false), Some(false));
+        assert_eq!(file_save_patch_mode(false, true), None);
         assert_eq!(file_save_patch_mode(false, false), None);
     }
 }
