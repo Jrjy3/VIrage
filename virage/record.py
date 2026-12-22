@@ -364,7 +364,8 @@ class SaveWatch:
 SESSION_DIR = "virage"
 # The copy of the track the DLL reads, next to the DLL.
 TRACK_COPY = "virage-track"
-# The folder of the DLL's log, next to the DLL.
+# The folder of the DLL's log, next to the DLL. Windows does not tell it from
+# SESSION_DIR: in the run folder, the log sits with the series documents.
 DLL_LOG_DIR = "VIrage"
 # The note a track's run document carries: which pass of which track it measured.
 PASS_NOTE = re.compile(
@@ -926,7 +927,9 @@ def record(args, passes):
             remove_loader(mods_dir, added, report)
         if log_dir and log_dir.is_dir():
             try:
-                shutil.move(log_dir, run / DLL_LOG_DIR)
+                # Into the run's series folder (the same folder as VIrage\ there).
+                shutil.copytree(log_dir, run / SESSION_DIR, dirs_exist_ok=True)
+                shutil.rmtree(log_dir)
             except OSError as error:
                 message = f"Cannot move {log_dir} into the run: {error}"
                 report.setdefault("cleanup_errors", []).append(message)
