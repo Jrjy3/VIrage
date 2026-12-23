@@ -1225,6 +1225,17 @@ pub(crate) fn session_config() -> &'static (Config, Vec<String>) {
 
 /// Entry of the worker thread.
 pub fn run() {
+    // A gate set at load time (#131) fires on the title's start-up thread,
+    // which suspends the other threads to patch: stay idle until it is done
+    // (no heap, no file, no lock), as a suspended thread holding one of them
+    // would stop the title. Bounded: the title normally starts at once.
+    let idle_since = Instant::now();
+    while crate::entry_gate::load_gate() == crate::entry_gate::LoadGate::Set
+        && !crate::entry_gate::done()
+        && idle_since.elapsed() < Duration::from_secs(60)
+    {
+        sleep(Duration::from_millis(1));
+    }
     log::install_panic_hook();
     crate::mark_runner_loaded("load-time thread\n");
     let paths = Paths::detect();
@@ -1233,6 +1244,13 @@ pub fn run() {
     let _ = log::open(&paths.log);
     info!("==================== session {} ====================", now_utc_ms());
     info!("BenchFlight {MOD_VERSION} (GPL-3.0-or-later) loaded as {}", file_name_of(&paths.module));
+    info!(
+        "boot (entry_gate): load time {:?} (frame timestamp {:#x}), gate stage {}, worker waited {} ms",
+        crate::entry_gate::load_gate(),
+        crate::entry_gate::SEEN_FRAME_QPC.load(Ordering::Acquire),
+        crate::entry_gate::STAGE.load(Ordering::Acquire),
+        idle_since.elapsed().as_millis()
+    );
     let (config, warnings) = session_config().clone();
     for w in &warnings {
         warn!("{w}");
@@ -1365,7 +1383,21 @@ fn setup(
                 if !called {
                     info!("boot (entry_gate): not set: callback-only mode, waiting for the port's call");
                 }
+            } else if crate::entry_gate::installed() {
+                info!("boot (entry_gate): gate set on the title's entry point at load time");
             } else if !called {
+                match crate::entry_gate::load_gate() {
+                    crate::entry_gate::LoadGate::TitleStarted => {
+                        info!("boot (entry_gate): not set at load time: the title had already started")
+                    }
+                    crate::entry_gate::LoadGate::EntryChanged => {
+                        info!("boot (entry_gate): not set at load time: the entry point bytes differ")
+                    }
+                    crate::entry_gate::LoadGate::Failed => {
+                        warn!("boot (entry_gate): could not be set at load time")
+                    }
+                    _ => {}
+                }
                 if title_running() {
                     info!("boot (entry_gate): not set: title code already running");
                 } else {
@@ -1379,9 +1411,22 @@ fn setup(
             while !crate::CALLBACK_FINISHED.load(Ordering::Acquire)
                 && boot::prepared().is_none()
                 && !crate::entry_gate::done()
-                && !(!port_will_call && polls.is_multiple_of(10) && title_running())
+                // A set gate holds the title at its entry: wait for it, as
+                // title code may already run on other threads of the port.
+                && !(!port_will_call
+                    && !crate::entry_gate::installed()
+                    && polls.is_multiple_of(10)
+                    && title_running())
             {
                 polls = polls.wrapping_add(1);
+                if polls.is_multiple_of(5000) {
+                    info!(
+                        "boot: still waiting (gate stage {}, done {})",
+                        crate::entry_gate::STAGE.load(Ordering::Acquire),
+                        crate::entry_gate::done()
+                    );
+                    log::flush();
+                }
                 let waiting_for =
                     if port_will_call { "the port's virage_on_title_mapped call" } else { "title code to start" };
                 if STOP.load(Ordering::Relaxed) {
