@@ -1,6 +1,6 @@
 [project]
 name = "virage-bench"
-version = "0.7.0"
+version = "1.0.0"
 description = "Reproducible benchmark runner for a recent, widely known retail game on Windows"
 readme = "packaging/PYPI.md"
 requires-python = ">=3.12"

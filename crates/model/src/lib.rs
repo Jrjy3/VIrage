@@ -32,6 +32,3 @@ pub mod verify;
 
 #[cfg(test)]
 mod regression_tests;
-
-/// Mod version written into every result file.
-pub const MOD_VERSION: &str = env!("CARGO_PKG_VERSION");

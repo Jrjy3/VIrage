@@ -29,7 +29,6 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use virage_model::MOD_VERSION;
 use virage_model::config::{OverlayMode, RunKind};
 use virage_model::report::OverlayRecord;
 
@@ -284,7 +283,7 @@ fn secs(d: Duration) -> f64 {
 /// The lines of the panel.
 pub fn lines(v: &View, st: &Status, now: Instant) -> Vec<Line> {
     let mut out = vec![line(
-        if v.route.is_empty() { format!("BenchFlight v{MOD_VERSION}") } else { format!("BenchFlight v{MOD_VERSION} · {}", v.route) },
+        if v.route.is_empty() { format!("BenchFlight v{}", env!("CARGO_PKG_VERSION")) } else { format!("BenchFlight v{} · {}", env!("CARGO_PKG_VERSION"), v.route) },
         Tone::Title,
     )];
     let in_series = matches!(
@@ -1216,7 +1215,7 @@ mod tests {
         let now = Instant::now();
         let ready = series_view(Stage::Ready { since: now });
         let t = texts(&ready, &idle_status());
-        assert_eq!(t[0], format!("BenchFlight v{MOD_VERSION} · city_60s"));
+        assert_eq!(t[0], format!("BenchFlight v{} · city_60s", env!("CARGO_PKG_VERSION")));
         assert_eq!(t[1], "Ready · Press F6 to start (prewarm + 3 runs)");
 
         let mut st = status(Phase::Warmup);

@@ -31,7 +31,7 @@ def document(path, start, note, valid=True):
     path.parent.mkdir(parents=True, exist_ok=True)
     frames = PASS_SECONDS * FPS
     data = {
-        "schema": "benchflight.run",
+        "schema": "virage.run",
         "valid": valid,
         "invalid_reason": None if valid else "camera left the route",
         "run": {

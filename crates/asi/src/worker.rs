@@ -39,7 +39,7 @@ use virage_model::report::{
 };
 use virage_model::route::{ArcSpline, FlightRoute, MAX_ROUTE_BYTES, SHIPPED_ROUTES};
 use virage_model::settings::{PrewarmRef, Preset, SettingsRecord, Snapshot, snapshot_problems};
-use virage_model::{MOD_VERSION, html, series};
+use virage_model::{html, series};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -1232,7 +1232,7 @@ pub fn run() {
     // not logged (BenchFlight writes nothing outside its own folder).
     let _ = log::open(&paths.log);
     info!("==================== session {} ====================", now_utc_ms());
-    info!("BenchFlight {MOD_VERSION} (GPL-3.0-or-later) loaded as {}", file_name_of(&paths.module));
+    info!("BenchFlight {} (GPL-3.0-or-later) loaded as {}", env!("CARGO_PKG_VERSION"), file_name_of(&paths.module));
     let (config, warnings) = session_config().clone();
     for w in &warnings {
         warn!("{w}");
@@ -2765,7 +2765,7 @@ mod tests {
             assert!(txt.contains("city_60s"));
             assert!(txt.contains("Frame generation: FG:Off (presented "), "{txt}");
             assert!(txt.contains("Background: "), "{txt}");
-            assert!(String::from_utf8_lossy(&csv).starts_with("# benchflight_csv: 1\n"));
+            assert!(String::from_utf8_lossy(&csv).starts_with("# virage_csv: 1\n"));
             assert!(doc["background"]["system_cleanliness"].is_string(), "{:#}", doc["background"]);
             assert_eq!(doc["frame_generation"]["status"], Value::String("ok".into()));
             docs.push((file, doc));

@@ -582,7 +582,7 @@ pub fn render_checked(runs: &[ReportRun], sides: &[SideCheck], generated_utc: &s
         })
         .unwrap_or_else(crate::report::definitions_json);
     let data = json!({
-        "version": crate::MOD_VERSION,
+        "version": env!("CARGO_PKG_VERSION"),
         "generated": generated_utc,
         "hitch_ms": crate::stats::HITCH_THRESHOLDS_MS,
         "groups": groups_json,
@@ -642,7 +642,7 @@ mod tests {
         }
         assert!(!html.contains(DATA_MARKER));
         let d = data_of(&html);
-        assert_eq!(d["version"], json!(crate::MOD_VERSION));
+        assert_eq!(d["version"], json!(env!("CARGO_PKG_VERSION")));
         assert_eq!(d["groups"].as_array().unwrap().len(), 2);
         assert_eq!(d["groups"][0]["name"], json!("Legend-1.2"));
         assert!(d["groups"][0]["compare"].is_null(), "A is the baseline");
