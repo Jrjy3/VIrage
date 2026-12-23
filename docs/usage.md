@@ -105,7 +105,7 @@ Set port options through its environment, `--arg=VALUE` or `--victory-arg=VALUE`
 
 | Variable | Use |
 | --- | --- |
-| `BENCHFLIGHT_*`, `BENCHMARK_*` | Set by the runner for each run (track, run folder, harness mode). Do not set them by hand; the runner drops any left in the shell. |
+| `VIRAGE_*`, `BENCHMARK_*` (and legacy `BENCHFLIGHT_*`) | Set by the runner for each run (track, run folder, harness mode). Do not set them by hand; the runner drops any left in the shell. |
 
 
 ## Record with the Kelvaroq engine

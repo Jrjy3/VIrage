@@ -70,7 +70,7 @@ VIrage-App resolve-track <track.toml> [--json]
 VIrage-App check-ini <VIrage.ini>
     Prints every setting as BenchFlight reads the file (defaults filled in) and
     a warning for every line it does not accept. Exit code 1 with warnings.
-    BENCHFLIGHT_* environment variables are not applied here.
+    VIRAGE_* (and legacy BENCHFLIGHT_*) environment variables are not applied here.
 
 VIrage-App check-idle [--timeout <secs>] [--interval-ms <ms>] [--consecutive <n>]
                              [--max-cpu <pct>] [--max-gpu <pct>] [--max-vram-mib <mib>]
@@ -377,9 +377,14 @@ pub(crate) fn evaluate_idle(sample: &IdleReading, args: &CheckIdleArgs) -> (bool
 }
 
 #[cfg(any(windows, test))]
+const IDLE_SCHEMA: &str = "virage.idle";
+#[cfg(any(windows, test))]
+const IDLE_SAMPLE_SCHEMA: &str = "virage.idle.sample";
+
+#[cfg(any(windows, test))]
 fn idle_sample_json(sample: &IdleReading, idle: bool, reasons: &[String]) -> Value {
     json!({
-        "schema": "benchflight.idle.sample",
+        "schema": IDLE_SAMPLE_SCHEMA,
         "schema_version": 1,
         "privacy": "numbers only: no process name, window title, path or user name is read or stored",
         "qpc_ticks": sample.qpc_ticks,
@@ -421,7 +426,7 @@ fn idle_result_json(args: &CheckIdleArgs, summary: &IdleSummary<'_>) -> Value {
         idle_sample_json(s, sample_idle, &sample_reasons)
     });
     json!({
-        "schema": "benchflight.idle",
+        "schema": IDLE_SCHEMA,
         "schema_version": 1,
         "privacy": "numbers only: no process name, window title, path or user name is read or stored",
         "status": status,
@@ -1107,7 +1112,7 @@ pub(crate) mod tests {
         );
 
         let sample_doc = idle_sample_json(&busy, idle, &reasons);
-        assert_eq!(sample_doc["schema"], json!("benchflight.idle.sample"));
+        assert_eq!(sample_doc["schema"], json!("virage.idle.sample"));
         assert_eq!(sample_doc["idle"], json!(false));
         assert_eq!(sample_doc["overloaded"], json!(true));
         assert_eq!(sample_doc["qpc_ns"], json!(10_000_000_000u64));
@@ -1123,9 +1128,9 @@ pub(crate) mod tests {
                 last_sample: Some(&busy),
             },
         );
-        assert_eq!(result_doc["schema"], json!("benchflight.idle"));
+        assert_eq!(result_doc["schema"], json!("virage.idle"));
         assert_eq!(result_doc["status"], json!("BUSY"));
-        assert_eq!(result_doc["last_sample"]["schema"], json!("benchflight.idle.sample"));
+        assert_eq!(result_doc["last_sample"]["schema"], json!("virage.idle.sample"));
         assert_eq!(result_doc["thresholds"]["max_vram_mib"], json!(2048.0));
     }
 }

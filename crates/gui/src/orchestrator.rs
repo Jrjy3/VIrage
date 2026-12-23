@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Multi-process series orchestration: builds exact `BENCHFLIGHT_*` launch
+//! Multi-process series orchestration: builds exact `VIRAGE_*` launch
 //! plans for `SameSession`, `RestartAfterPrewarm`, and `FreshProcessPerRun`
 //! (ROADMAP F2 / F2b / F3) and executes them on a cancellable background thread.
 
@@ -125,41 +125,41 @@ pub fn build_launch_plan(
 
     let base_env = |runs: u32, warmup: u32, first_index: u32| -> Vec<(String, String)> {
         let mut env = vec![
-            ("BENCHFLIGHT_AUTO".to_owned(), "1".to_owned()),
-            ("BENCHFLIGHT_EXIT".to_owned(), "1".to_owned()),
-            ("BENCHFLIGHT_ROUTE".to_owned(), settings.route.trim().to_owned()),
-            ("BENCHFLIGHT_PRESET".to_owned(), settings.preset.key().to_owned()),
-            ("BENCHFLIGHT_OVERLAY".to_owned(), settings.overlay.key().to_owned()),
+            ("VIRAGE_AUTO".to_owned(), "1".to_owned()),
+            ("VIRAGE_EXIT".to_owned(), "1".to_owned()),
+            ("VIRAGE_ROUTE".to_owned(), settings.route.trim().to_owned()),
+            ("VIRAGE_PRESET".to_owned(), settings.preset.key().to_owned()),
+            ("VIRAGE_OVERLAY".to_owned(), settings.overlay.key().to_owned()),
             (
-                "BENCHFLIGHT_SNAPSHOTS".to_owned(),
+                "VIRAGE_SNAPSHOTS".to_owned(),
                 if settings.proof_screenshots { "true" } else { "false" }.to_owned(),
             ),
             (
-                "BENCHFLIGHT_STRICT_SYS_PAUSE".to_owned(),
+                "VIRAGE_STRICT_SYS_PAUSE".to_owned(),
                 if settings.strict_sys_pause { "true" } else { "false" }.to_owned(),
             ),
             (
-                "BENCHFLIGHT_MAX_STREAMING_PAUSE_MS".to_owned(),
+                "VIRAGE_MAX_STREAMING_PAUSE_MS".to_owned(),
                 format!("{max_stream_ms:.1}"),
             ),
             (
-                "BENCHFLIGHT_BETWEEN_RUNS_PAUSE_S".to_owned(),
+                "VIRAGE_BETWEEN_RUNS_PAUSE_S".to_owned(),
                 format!("{pause_s:.1}"),
             ),
             (
-                "BENCHFLIGHT_SERIES_DIR".to_owned(),
+                "VIRAGE_SERIES_DIR".to_owned(),
                 series_dir.to_string_lossy().into_owned(),
             ),
             (
-                "BENCHFLIGHT_SERIES_RUNS".to_owned(),
+                "VIRAGE_SERIES_RUNS".to_owned(),
                 settings.measured_runs.to_string(),
             ),
-            ("BENCHFLIGHT_RUNS".to_owned(), runs.to_string()),
-            ("BENCHFLIGHT_WARMUP_RUNS".to_owned(), warmup.to_string()),
-            ("BENCHFLIGHT_RUN_INDEX".to_owned(), first_index.to_string()),
+            ("VIRAGE_RUNS".to_owned(), runs.to_string()),
+            ("VIRAGE_WARMUP_RUNS".to_owned(), warmup.to_string()),
+            ("VIRAGE_RUN_INDEX".to_owned(), first_index.to_string()),
         ];
         if !effective_label.is_empty() {
-            env.push(("BENCHFLIGHT_LABEL".to_owned(), effective_label.clone()));
+            env.push(("VIRAGE_LABEL".to_owned(), effective_label.clone()));
         }
         env
     };
@@ -289,32 +289,34 @@ impl SeriesRunner {
                 if let Some(wd) = &step.working_dir {
                     cmd.current_dir(wd);
                 }
-                // Strip any inherited `BENCHFLIGHT_*` overrides from the parent
-                // shell so only this step's explicit launch plan applies.
-                for inherited_key in [
-                    "BENCHFLIGHT_AUTO",
-                    "BENCHFLIGHT_AUTO_DELAY",
-                    "BENCHFLIGHT_EXIT",
-                    "BENCHFLIGHT_ROUTE",
-                    "BENCHFLIGHT_OUTPUT",
-                    "BENCHFLIGHT_LABEL",
-                    "BENCHFLIGHT_TIME",
-                    "BENCHFLIGHT_WEATHER",
-                    "BENCHFLIGHT_DOF",
-                    "BENCHFLIGHT_RUNS",
-                    "BENCHFLIGHT_WARMUP_RUNS",
-                    "BENCHFLIGHT_BETWEEN_RUNS_PAUSE_S",
-                    "BENCHFLIGHT_PRESET",
-                    "BENCHFLIGHT_OVERLAY",
-                    "BENCHFLIGHT_SNAPSHOTS",
-                    "BENCHFLIGHT_STRICT_SYS_PAUSE",
-                    "BENCHFLIGHT_MAX_STREAMING_PAUSE_MS",
-                    "BENCHFLIGHT_IMAGE_WAIT",
-                    "BENCHFLIGHT_SERIES_DIR",
-                    "BENCHFLIGHT_SERIES_RUNS",
-                    "BENCHFLIGHT_RUN_INDEX",
+                // Strip any inherited `VIRAGE_*` or legacy `BENCHFLIGHT_*`
+                // overrides from the parent shell so only this step's explicit
+                // launch plan applies.
+                for suffix in [
+                    "AUTO",
+                    "AUTO_DELAY",
+                    "EXIT",
+                    "ROUTE",
+                    "OUTPUT",
+                    "LABEL",
+                    "TIME",
+                    "WEATHER",
+                    "DOF",
+                    "RUNS",
+                    "WARMUP_RUNS",
+                    "BETWEEN_RUNS_PAUSE_S",
+                    "PRESET",
+                    "OVERLAY",
+                    "SNAPSHOTS",
+                    "STRICT_SYS_PAUSE",
+                    "MAX_STREAMING_PAUSE_MS",
+                    "IMAGE_WAIT",
+                    "SERIES_DIR",
+                    "SERIES_RUNS",
+                    "RUN_INDEX",
                 ] {
-                    cmd.env_remove(inherited_key);
+                    cmd.env_remove(format!("VIRAGE_{suffix}"));
+                    cmd.env_remove(format!("BENCHFLIGHT_{suffix}"));
                 }
                 for (k, v) in &step.env {
                     cmd.env(k, v);
@@ -505,6 +507,11 @@ mod tests {
         };
         let steps = build_launch_plan(&profile, &s_same, series_dir).unwrap();
         assert_eq!(steps.len(), 1);
+        assert!(
+            steps[0].env.iter().all(|(k, _)| k.starts_with("VIRAGE_")),
+            "launch plan must emit VIRAGE_* variables: {:?}",
+            steps[0].env
+        );
         assert_eq!(steps[0].args, vec!["--mode", "benchmark fast", "--no-intro"]);
         let c0 = apply_step_env(&steps[0]);
         assert!(c0.auto_start && c0.exit_after_run && c0.proof_screenshots && c0.strict_sys_pause);

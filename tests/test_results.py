@@ -120,11 +120,12 @@ def test_no_documents_give_no_summary(tmp_path):
     assert [entry["status"] for entry in report["passes"]] == ["not_run", "not_run"]
 
 
+@pytest.mark.parametrize("schema", ["virage.idle.sample", "benchflight.idle.sample"])
 @pytest.mark.parametrize(("gpu", "overloaded"), [(15, False), (25, True), (None, False)])
-def test_background_load_keeps_virage_semantics(gpu, overloaded):
+def test_background_load_keeps_virage_semantics(schema, gpu, overloaded):
     # One `VIrage-App check-idle --stream` line; the game is already left out.
     line = {
-        "schema": "benchflight.idle.sample",
+        "schema": schema,
         "background_cpu_pct": 5.0,
         "background_gpu_pct": gpu,
         "invalid_gpu_counters": 1,

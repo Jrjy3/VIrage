@@ -4,7 +4,7 @@
 //! Setup: log, INI + environment, route, system info, integrity hashes,
 //! patient image search, build verification, hooks. Then either the
 //! interactive loop (hotkey starts a series, again cancels) or the harness
-//! (`auto_start` / `BENCHFLIGHT_AUTO=1`: wait for a live world, fly the
+//! (`auto_start` / `VIRAGE_AUTO=1`: wait for a live world, fly the
 //! series, optionally exit with a status code).
 //!
 //! Every run is written as `prewarm.*` / `run_NN.*` (CSV first, parsed back,
@@ -39,7 +39,7 @@ use virage_model::report::{
 };
 use virage_model::route::{ArcSpline, FlightRoute, MAX_ROUTE_BYTES, SHIPPED_ROUTES};
 use virage_model::settings::{PrewarmRef, Preset, SettingsRecord, Snapshot, snapshot_problems};
-use virage_model::{MOD_VERSION, html, series};
+use virage_model::{html, series};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -1248,7 +1248,7 @@ pub fn run() {
     // not logged (BenchFlight writes nothing outside its own folder).
     let _ = log::open(&paths.log);
     info!("==================== session {} ====================", now_utc_ms());
-    info!("BenchFlight {MOD_VERSION} (GPL-3.0-or-later) loaded as {}", file_name_of(&paths.module));
+    info!("BenchFlight {} (GPL-3.0-or-later) loaded as {}", env!("CARGO_PKG_VERSION"), file_name_of(&paths.module));
     info!(
         "boot (entry_gate): load time {:?} (frame timestamp {:#x}), gate stage {}, worker waited {} ms",
         crate::entry_gate::load_gate(),
@@ -1683,7 +1683,7 @@ fn run_passes(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) 
     }
     let mut ok = true;
     let count = ctx.passes.len();
-    // A launcher-named series folder (BENCHFLIGHT_SERIES_DIR) gets one
+    // A launcher-named series folder (VIRAGE_SERIES_DIR) gets one
     // subfolder per pass, so a pass never overwrites another's documents.
     let base_dir = ctx.config.series_dir.clone().filter(|_| count > 1);
     for i in 0..count {
@@ -2827,7 +2827,7 @@ mod tests {
             assert!(txt.contains("city_60s"));
             assert!(txt.contains("Frame generation: FG:Off (presented "), "{txt}");
             assert!(txt.contains("Background: "), "{txt}");
-            assert!(String::from_utf8_lossy(&csv).starts_with("# benchflight_csv: 1\n"));
+            assert!(String::from_utf8_lossy(&csv).starts_with("# virage_csv: 1\n"));
             assert!(doc["background"]["system_cleanliness"].is_string(), "{:#}", doc["background"]);
             assert_eq!(doc["frame_generation"]["status"], Value::String("ok".into()));
             docs.push((file, doc));

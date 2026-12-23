@@ -14,7 +14,9 @@ use virage_model::route::SHIPPED_ROUTES;
 use virage_model::settings::Preset;
 use serde_json::{Value, json};
 
-pub const GUI_CONFIG_SCHEMA: &str = "benchflight.gui.config";
+pub const GUI_CONFIG_SCHEMA: &str = "virage.gui.config";
+/// Legacy v0.1 GUI config schema accepted across 1.x (#49).
+pub const LEGACY_GUI_CONFIG_SCHEMA: &str = "benchflight.gui.config";
 pub const GUI_CONFIG_VERSION: u64 = 1;
 pub const GUI_CONFIG_FILENAME: &str = "benchflight_gui.json";
 
@@ -29,7 +31,7 @@ pub enum RunMode {
     /// warm shader/asset cache.
     RestartAfterPrewarm,
     /// Optional prewarm-only process first, then one fresh port process per
-    /// measured run (`BENCHFLIGHT_RUN_INDEX=1..=N`).
+    /// measured run (`VIRAGE_RUN_INDEX=1..=N`).
     FreshProcessPerRun,
 }
 
@@ -157,7 +159,7 @@ impl PortProfile {
 }
 
 /// Benchmark run configuration edited in the GUI and converted to both
-/// `VIrage.ini` and `BENCHFLIGHT_*` process overrides.
+/// `VIrage.ini` and `VIRAGE_*` process overrides.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunSettings {
     pub route: String,
@@ -195,7 +197,7 @@ impl Default for RunSettings {
     }
 }
 
-/// Sanitizes free-form text into a valid `VIrage.ini` / `BENCHFLIGHT_LABEL`
+/// Sanitizes free-form text into a valid `VIrage.ini` / `VIRAGE_LABEL`
 /// token (`[A-Za-z0-9_.-]{0,48}`, no leading/trailing `.`).
 pub fn sanitize_label(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(48));
@@ -518,7 +520,17 @@ impl GuiConfig {
             Err(e) => return (Self::default(), Some(format!("could not read {}: {e}", path.display()))),
         };
         match serde_json::from_str::<Value>(&text) {
-            Ok(v) => (Self::from_json(&v), None),
+            Ok(v) => {
+                let note = match v.get("schema") {
+                    None => None,
+                    Some(Value::String(s)) if s == GUI_CONFIG_SCHEMA || s == LEGACY_GUI_CONFIG_SCHEMA => None,
+                    Some(other) => Some(format!(
+                        "unrecognized schema {other} in {} (expected {GUI_CONFIG_SCHEMA}; loading known fields)",
+                        path.display()
+                    )),
+                };
+                (Self::from_json(&v), note)
+            }
             Err(e) => (
                 Self::default(),
                 Some(format!("invalid JSON in {} (using defaults): {e}", path.display())),
@@ -636,6 +648,24 @@ mod tests {
         let (fallback, warn) = GuiConfig::load(&cfg_path);
         assert!(warn.is_some());
         assert_eq!(fallback, GuiConfig::default());
+
+        // Legacy `benchflight.gui.config` file loads cleanly and re-saves as `virage.gui.config`.
+        let mut legacy = cfg.to_json();
+        legacy["schema"] = json!(LEGACY_GUI_CONFIG_SCHEMA);
+        std::fs::write(&cfg_path, serde_json::to_string_pretty(&legacy).unwrap()).unwrap();
+        let (from_legacy, warn) = GuiConfig::load(&cfg_path);
+        assert!(warn.is_none(), "{warn:?}");
+        assert_eq!(from_legacy, cfg);
+        from_legacy.save(&cfg_path).unwrap();
+        let resaved: Value = serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(resaved["schema"], json!(GUI_CONFIG_SCHEMA));
+
+        // Non-string schema value produces a clear warning instead of silently passing.
+        let mut bad_schema = cfg.to_json();
+        bad_schema["schema"] = json!(2);
+        std::fs::write(&cfg_path, serde_json::to_string_pretty(&bad_schema).unwrap()).unwrap();
+        let (_, bad_warn) = GuiConfig::load(&cfg_path);
+        assert!(bad_warn.as_deref().is_some_and(|w| w.contains("unrecognized schema 2")), "{bad_warn:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -266,8 +266,17 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
             return v;
         }
     };
+    let schema = doc.get("schema").and_then(Value::as_str).unwrap_or("?");
     match validate_run(&doc) {
-        Ok(()) => v.add("schema", true, "benchflight.run v1"),
+        Ok(()) => v.add(
+            "schema",
+            true,
+            if schema == report::LEGACY_RUN_SCHEMA {
+                format!("{schema} v{} (legacy schema)", report::SCHEMA_VERSION)
+            } else {
+                format!("{schema} v{}", report::SCHEMA_VERSION)
+            },
+        ),
         Err(e) => v.add("schema", false, e.join("; ")),
     }
     privacy_check(&mut v, &doc);
@@ -831,10 +840,11 @@ fn definitions_match(stored: &Value, want: &Value, doc: &Value) -> bool {
 /// when the document comes from this version.
 fn check_constants(v: &mut Verification, doc: &Value) {
     let version = doc.pointer("/mod/version").and_then(Value::as_str).unwrap_or("?");
-    if version != crate::MOD_VERSION {
+    let mod_name = doc.pointer("/mod/name").and_then(Value::as_str).unwrap_or("?");
+    if version != env!("CARGO_PKG_VERSION") {
         v.info(
             "constants",
-            format!("written by BenchFlight {version}, this verifier is {}: measurement, definitions and thresholds not compared", crate::MOD_VERSION),
+            format!("written by {mod_name} {version}, this verifier is {}: measurement, definitions and thresholds not compared", env!("CARGO_PKG_VERSION")),
         );
         return;
     }
@@ -850,7 +860,8 @@ fn check_constants(v: &mut Verification, doc: &Value) {
         ("telemetry.interval_s", &doc["telemetry"]["interval_s"], json!(report::TELEMETRY_INTERVAL_S)),
         ("telemetry.columns", &doc["telemetry"]["columns"], json!(report::TELEMETRY_COLUMNS)),
         ("warmup.excluded_from_stats", &doc["warmup"]["excluded_from_stats"], json!(true)),
-        ("mod.name", &doc["mod"]["name"], json!("BenchFlight")),
+        ("schema", &doc["schema"], json!(report::RUN_SCHEMA)),
+        ("mod.name", &doc["mod"]["name"], json!(report::MOD_NAME)),
     ]
     .into_iter()
     .filter(|(_, stored, want)| !json_close(stored, want))
@@ -859,9 +870,9 @@ fn check_constants(v: &mut Verification, doc: &Value) {
         "constants",
         bad.is_empty(),
         if bad.is_empty() {
-            format!("measurement, definitions and thresholds of BenchFlight {version}")
+            format!("measurement, definitions and thresholds of {} {version}", report::MOD_NAME)
         } else {
-            format!("{} differ from BenchFlight {version}", bad.join(", "))
+            format!("{} differ from {} {version}", bad.join(", "), report::MOD_NAME)
         },
     );
 }
@@ -1227,8 +1238,9 @@ pub fn verify_series(summary_json: &str, runs: &[(String, Value)]) -> Verificati
     );
     // Every other member: counts, prewarm, series ID, label, host, route,
     // notes, the hash list. `runs_planned` has its check above, `mod` is
-    // the writer's (its version may be older than this verifier's).
-    let checked = ["metrics", "warnings", "comparability", "runs", "runs_planned", "mod", "integrity"];
+    // the writer's (its version or legacy name may differ from this verifier's),
+    // and `schema` accepts both `virage.series` and legacy `benchflight.series`.
+    let checked = ["schema", "metrics", "warnings", "comparability", "runs", "runs_planned", "mod", "integrity"];
     let mut keys: Vec<&String> = again.as_object().into_iter().flatten().map(|(k, _)| k).collect();
     keys.extend(sum.as_object().into_iter().flatten().map(|(k, _)| k));
     keys.sort();
@@ -1239,11 +1251,26 @@ pub fn verify_series(summary_json: &str, runs: &[(String, Value)]) -> Verificati
         .filter(|k| again.get(k.as_str()).is_none() || sum.get(k.as_str()).is_none() || !json_close(&again[k.as_str()], &sum[k.as_str()]))
         .cloned()
         .collect();
+    let schema = sum.get("schema").and_then(Value::as_str);
+    match schema {
+        Some(series::SERIES_SCHEMA) => {}
+        Some(series::LEGACY_SERIES_SCHEMA) => {
+            v.info("schema", "benchflight.series v1 (legacy schema)");
+        }
+        _ => differ.push("schema".into()),
+    }
     let integrity_keys = sum["integrity"].as_object().map(|o| o.keys().cloned().collect::<Vec<_>>());
     if integrity_keys != Some(vec!["runs".to_owned(), "summary_sha256".to_owned()]) || !json_close(&again["integrity"]["runs"], &sum["integrity"]["runs"]) {
         differ.push("integrity.runs".into());
     }
-    if sum.pointer("/mod/name") != Some(&json!("BenchFlight")) || !sum.pointer("/mod/version").is_some_and(Value::is_string) {
+    let mod_name = sum.pointer("/mod/name").and_then(Value::as_str);
+    let mod_ver_ok = sum.pointer("/mod/version").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+    let mod_name_ok = match (schema, mod_name) {
+        (Some(s), Some(m)) if series::is_series_schema(s) => series::series_schema_matches_mod_name(s, m),
+        (_, Some(m)) => report::is_mod_name(m),
+        _ => false,
+    };
+    if !mod_name_ok || !mod_ver_ok {
         differ.push("mod".into());
     }
     v.add(
@@ -1356,7 +1383,7 @@ pub fn verify_membership(runs: &[(String, Value)], summary_present: bool) -> Ver
     let mut idx: Vec<u64> = numbers.iter().map(|(n, _)| *n).collect();
     idx.sort_unstable();
     // Every document of a series names the same planned count, the prewarm
-    // run's included (a fresh-process prewarm gets BENCHFLIGHT_SERIES_RUNS too).
+    // run's included (a fresh-process prewarm gets VIRAGE_SERIES_RUNS too).
     let mut ofs: Vec<u64> = runs.iter().filter_map(|(_, d)| d.pointer("/run/of").and_then(Value::as_u64)).collect();
     ofs.sort_unstable();
     ofs.dedup();
@@ -1634,7 +1661,7 @@ pub(crate) mod tests {
         assert!(detail(&v, "run_numbers").starts_with("run(s) 4, 5, 6"), "{}", v.to_text());
 
         // A prewarm run flown in a process of its own without
-        // BENCHFLIGHT_SERIES_RUNS: the planned count is named, not a
+        // VIRAGE_SERIES_RUNS: the planned count is named, not a
         // phantom "beyond" error.
         let mut prewarm_of = good.clone();
         prewarm_of[0].1["run"]["of"] = json!(0);
@@ -1853,7 +1880,7 @@ pub(crate) mod tests {
             );
         }
         let text = String::from_utf8(csv.clone()).unwrap();
-        assert!(text.starts_with("# benchflight_csv: 1\n# frame_generation: FG:Off (presented "), "{}", &text[..200]);
+        assert!(text.starts_with("# virage_csv: 1\n# frame_generation: FG:Off (presented "), "{}", &text[..200]);
         assert!(text.contains("\n# system_cleanliness: CLEAN\n"));
         let base: Value = serde_json::from_str(&json).unwrap();
         // Hashed members edited and the report hash recomputed: caught by
@@ -1900,7 +1927,7 @@ pub(crate) mod tests {
         let meta = parse_csv_meta(&text);
         assert_eq!(meta.len(), 6);
         assert_eq!(meta[5], ("story_intro".to_owned(), "not_running".to_owned()));
-        assert_eq!(meta[0], ("benchflight_csv".to_owned(), "1".to_owned()));
+        assert_eq!(meta[0], ("virage_csv".to_owned(), "1".to_owned()));
         assert_eq!(meta[3], ("settings_seal".to_owned(), "CUSTOM / UNRANKED".to_owned()));
         let label = base.pointer("/settings/label").and_then(Value::as_str).unwrap();
         assert!(label.starts_with("1440p | Render 1706x960 | Base:X | "), "{label}");
@@ -2399,5 +2426,224 @@ pub(crate) mod tests {
             chk.to_text()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Rewrites an honest run document + CSV into a genuine BenchFlight 0.1.0
+    /// legacy artifact (`schema: "benchflight.run"`, `mod.name: "BenchFlight"`,
+    /// `mod.version: "0.1.0"`, `# benchflight_csv: 1`, `benchflight.run.v1\n` hash).
+    fn legacy_benchflight_0_1_run(idx: u32) -> (Value, Vec<u8>, &'static str) {
+        let (raw_json, raw_csv, route) = honest_run(0);
+        let mut doc: Value = serde_json::from_str(&raw_json).unwrap();
+        let csv_text = String::from_utf8(raw_csv)
+            .unwrap()
+            .replacen("# virage_csv: 1\n", "# benchflight_csv: 1\n", 1);
+        let csv_bytes = csv_text.into_bytes();
+        doc["schema"] = json!(report::LEGACY_RUN_SCHEMA);
+        doc["mod"] = json!({ "name": report::LEGACY_MOD_NAME, "version": "0.1.0" });
+        doc["run"]["index"] = json!(idx);
+        doc["run"]["of"] = json!(2);
+        doc["run"]["measurement_start_utc"] = json!(format!("2026-12-13T12:0{idx}:00.000Z"));
+        if let Some(bg) = doc.get_mut("background").and_then(Value::as_object_mut) {
+            bg.insert("excluded".into(), json!("the title's process (with BenchFlight inside it)"));
+        }
+        doc["integrity"]["csv_sha256"] = json!(sha256_hex(&csv_bytes));
+        // Hash explicitly with the legacy `benchflight.run.v1\n` domain prefix.
+        assert!(report::canonical_report(&doc).starts_with("benchflight.run.v1\n"));
+        doc["integrity"]["report_sha256"] = json!(report::report_sha256(&doc));
+        (doc, csv_bytes, route)
+    }
+
+    #[test]
+    fn legacy_benchflight_0_1_run_series_compare_and_report_verify_cleanly() {
+        let (doc1, csv1, route) = legacy_benchflight_0_1_run(1);
+        let (doc2, csv2, _) = legacy_benchflight_0_1_run(2);
+
+        // 1. Verifier accepts legacy `benchflight.run` v1 + `BenchFlight 0.1.0` + `# benchflight_csv: 1`.
+        for (doc, csv) in [(&doc1, &csv1), (&doc2, &csv2)] {
+            let text = serde_json::to_string_pretty(doc).unwrap();
+            let v = verify_run(&RunInputs {
+                json: &text,
+                csv: Some(csv),
+                route: Some(route.as_bytes()),
+                ..Default::default()
+            });
+            assert!(v.passed(), "{}", v.to_text());
+            assert!(
+                v.checks.iter().any(|c| c.name == "schema" && c.ok == Some(true) && c.detail.contains("legacy schema")),
+                "{}",
+                v.to_text()
+            );
+            assert!(
+                v.checks.iter().any(|c| c.name == "constants" && c.ok.is_none() && c.detail.contains("BenchFlight 0.1.0")),
+                "{}",
+                v.to_text()
+            );
+        }
+
+        // Cross-schema tamper: flipping schema without re-hashing fails `report_sha256`.
+        let mut flipped = doc1.clone();
+        flipped["schema"] = json!(report::RUN_SCHEMA);
+        let vf = verify_run(&RunInputs {
+            json: &flipped.to_string(),
+            csv: Some(&csv1),
+            route: Some(route.as_bytes()),
+            ..Default::default()
+        });
+        assert!(vf.failures().iter().any(|c| c.name == "report_sha256"), "{}", vf.to_text());
+
+        // Mismatched `(schema, mod.name)` cross-products must fail even when re-hashed.
+        for (bad_schema, bad_name, bad_ver) in [
+            (report::LEGACY_RUN_SCHEMA, report::MOD_NAME, env!("CARGO_PKG_VERSION")),
+            (report::RUN_SCHEMA, report::LEGACY_MOD_NAME, "0.1.0"),
+            (report::RUN_SCHEMA, report::LEGACY_MOD_NAME, env!("CARGO_PKG_VERSION")),
+        ] {
+            let mut mixed = doc1.clone();
+            mixed["schema"] = json!(bad_schema);
+            mixed["mod"] = json!({ "name": bad_name, "version": bad_ver });
+            mixed["integrity"]["report_sha256"] = json!(report::report_sha256(&mixed));
+            assert!(validate_run(&mixed).is_err(), "{bad_schema} + {bad_name} {bad_ver}");
+            let vm = verify_run(&RunInputs {
+                json: &mixed.to_string(),
+                csv: Some(&csv1),
+                route: Some(route.as_bytes()),
+                ..Default::default()
+            });
+            assert!(
+                vm.failures().iter().any(|c| c.name == "schema"),
+                "{bad_schema} + {bad_name} {bad_ver}:\n{}",
+                vm.to_text()
+            );
+        }
+
+        // 2. Legacy `benchflight.series` summary (`benchflight.series.v1\n` hash) passes `verify_series`.
+        let legacy_runs = vec![
+            ("run_01.json".to_owned(), doc1.clone()),
+            ("run_02.json".to_owned(), doc2.clone()),
+        ];
+        let mut legacy_sum = series::series_summary(&legacy_runs, 2, Vec::new());
+        legacy_sum["schema"] = json!(series::LEGACY_SERIES_SCHEMA);
+        legacy_sum["mod"] = json!({ "name": report::LEGACY_MOD_NAME, "version": "0.1.0" });
+        legacy_sum["integrity"]["summary_sha256"] = json!(series::summary_sha256(&legacy_sum));
+        let vs = verify_series(&serde_json::to_string_pretty(&legacy_sum).unwrap(), &legacy_runs);
+        assert!(vs.passed(), "{}", vs.to_text());
+        assert!(
+            vs.checks.iter().any(|c| c.name == "schema" && c.ok.is_none() && c.detail.contains("legacy schema")),
+            "{}",
+            vs.to_text()
+        );
+
+        // Cross-schema tamper on `series_summary.json` fails `summary_sha256`, and
+        // mismatched `(schema, mod.name)` cross-products fail `summary_recomputed`.
+        let mut flipped_sum = legacy_sum.clone();
+        flipped_sum["schema"] = json!(series::SERIES_SCHEMA);
+        let vs_flip = verify_series(&flipped_sum.to_string(), &legacy_runs);
+        assert!(vs_flip.failures().iter().any(|c| c.name == "summary_sha256"), "{}", vs_flip.to_text());
+        for (bad_schema, bad_name) in [
+            (series::LEGACY_SERIES_SCHEMA, report::MOD_NAME),
+            (series::SERIES_SCHEMA, report::LEGACY_MOD_NAME),
+        ] {
+            let mut mixed_sum = legacy_sum.clone();
+            mixed_sum["schema"] = json!(bad_schema);
+            mixed_sum["mod"]["name"] = json!(bad_name);
+            mixed_sum["integrity"]["summary_sha256"] = json!(series::summary_sha256(&mixed_sum));
+            let vs_mix = verify_series(&mixed_sum.to_string(), &legacy_runs);
+            assert!(
+                vs_mix.failures().iter().any(|c| c.name == "summary_recomputed"),
+                "{bad_schema} + {bad_name}:\n{}",
+                vs_mix.to_text()
+            );
+        }
+
+        // 3. New VIrage 1.0.0 runs compare cleanly against legacy BenchFlight 0.1.0 runs and render report.html.
+        let (v1_json, v1_csv, _) = honest_run(0);
+        let v1_doc: Value = serde_json::from_str(&v1_json).unwrap();
+        assert_eq!(v1_doc["schema"], json!("virage.run"));
+        assert_eq!(v1_doc["mod"]["name"], json!("VIrage"));
+        assert_eq!(v1_doc["mod"]["version"], json!("1.0.0"));
+        assert!(report::canonical_report(&v1_doc).starts_with("virage.run.v1\n"));
+
+        let new_runs = vec![
+            ("run_01.json".to_owned(), v1_doc.clone()),
+            ("run_02.json".to_owned(), v1_doc.clone()),
+        ];
+        let new_sum = series::series_summary(&new_runs, 2, Vec::new());
+        assert_eq!(new_sum["schema"], json!("virage.series"));
+        assert_eq!(new_sum["mod"]["name"], json!("VIrage"));
+        assert_eq!(new_sum["mod"]["version"], json!("1.0.0"));
+        assert!(series::is_series_schema(series::SERIES_SCHEMA) && series::is_series_schema(series::LEGACY_SERIES_SCHEMA));
+        assert!(series::is_compare_schema(series::COMPARE_SCHEMA) && series::is_compare_schema(series::LEGACY_COMPARE_SCHEMA));
+        let cmp = series::compare(&legacy_sum, &new_sum);
+        assert_eq!(cmp["schema"], json!("virage.compare"));
+        assert_eq!(cmp["comparable"], json!(true));
+
+        let report_runs = vec![
+            crate::html::ReportRun {
+                group: "BenchFlight-0.1".into(),
+                file: "run_01.json".into(),
+                doc: doc1,
+                frames: parse_csv(std::str::from_utf8(&csv1).unwrap()).unwrap(),
+                verified: Some(true),
+                collectors: Vec::new(),
+            },
+            crate::html::ReportRun {
+                group: "VIrage-1.0".into(),
+                file: "run_01.json".into(),
+                doc: v1_doc,
+                frames: parse_csv(std::str::from_utf8(&v1_csv).unwrap()).unwrap(),
+                verified: Some(true),
+                collectors: Vec::new(),
+            },
+        ];
+        let html = crate::html::render_checked(
+            &report_runs,
+            &[
+                crate::html::SideCheck { group: "BenchFlight-0.1".into(), problems: Vec::new() },
+                crate::html::SideCheck { group: "VIrage-1.0".into(), problems: Vec::new() },
+            ],
+            "2026-12-23T09:00:00Z",
+        )
+        .unwrap();
+        assert!(html.contains("BenchFlight-0.1") && html.contains("VIrage-1.0"));
+        let open = r#"<script type="application/json" id="bf-data">"#;
+        let start = html.find(open).unwrap() + open.len();
+        let end = start + html[start..].find("</script>").unwrap();
+        let embedded: Value = serde_json::from_str(&html[start..end]).unwrap();
+        assert_eq!(
+            embedded["groups"][1]["settings_vs_a"]["verdict"],
+            json!(crate::settings::FAIR_MATCH),
+            "settings cfg# must match across BenchFlight 0.1 and VIrage 1.0"
+        );
+    }
+
+    #[test]
+    fn virage_0_7_runner_document_is_rejected_cleanly_by_run_verifier() {
+        // A VIrage 0.7 launch document (`runs/<id>/run.json`, schema 2, DXGI Present
+        // capture) is not a v1 native-engine run document and must fail schema checks
+        // cleanly without panicking (docs/results.md).
+        let v07_doc = json!({
+            "schema": 2,
+            "id": "20261214T120000Z-victory-jason-house",
+            "status": "complete",
+            "requested_seconds": 60,
+            "frame_source": "virage.dll DXGI Present/Present1 vtable, dominant swap chain",
+            "save_mode": "direct",
+            "track": { "name": "jason-house", "sha256": "a".repeat(64) },
+            "passes": [
+                { "index": 1, "name": "jason-house", "status": "complete", "summary": { "fps_mean": 58.2 } }
+            ]
+        });
+        let text = serde_json::to_string_pretty(&v07_doc).unwrap();
+        let v = verify_run(&RunInputs {
+            json: &text,
+            ..Default::default()
+        });
+        assert!(!v.passed());
+        let schema_check = v.checks.iter().find(|c| c.name == "schema").unwrap();
+        assert_eq!(schema_check.ok, Some(false));
+        assert!(
+            schema_check.detail.contains("virage.run (or legacy benchflight.run)"),
+            "{}",
+            schema_check.detail
+        );
     }
 }

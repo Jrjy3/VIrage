@@ -31,7 +31,7 @@ def document(path, start, note, valid=True):
     path.parent.mkdir(parents=True, exist_ok=True)
     frames = PASS_SECONDS * FPS
     data = {
-        "schema": "benchflight.run",
+        "schema": "virage.run",
         "valid": valid,
         "invalid_reason": None if valid else "camera left the route",
         "run": {
@@ -69,18 +69,18 @@ if secondary := os.environ.get("FAKE_PORT_LOG_FILE"):
     secondary_path.write_text("MiniXS play log\n", encoding="utf-8")
     print(f"MiniXS | Log: {secondary_path}", flush=True)
 
-assert os.environ["BENCHFLIGHT_AUTO"] == os.environ["BENCHFLIGHT_EXIT"] == "1"
+assert os.environ["VIRAGE_AUTO"] == os.environ["VIRAGE_EXIT"] == "1"
 # The DLL reads the track relative to its own folder: the run, or the mods folder, and
 # writes its log there.
 root = Path(os.environ.get("FAKE_MODS_DIR_CHECK", run / "virage.dll")).parent
 (root / "VIrage").mkdir(exist_ok=True)
 (root / "VIrage/VIrage.log").write_text("loaded\n", encoding="utf-8")
-track_bytes = (root / os.environ["BENCHFLIGHT_ROUTE"]).read_bytes()
+track_bytes = (root / os.environ["VIRAGE_ROUTE"]).read_bytes()
 track = tomllib.loads(track_bytes.decode("utf-8"))
 # A plain track's hash is the hash of its bytes; wrong_route plays a DLL that flew another.
 sha256 = hashlib.sha256(b"other" if mode == "wrong_route" else track_bytes).hexdigest()
 names = [entry["name"] for entry in track.get("passes", [])] or ["route"]
-series = Path(os.environ["BENCHFLIGHT_SERIES_DIR"])
+series = Path(os.environ["VIRAGE_SERIES_DIR"])
 start = time.perf_counter_ns()
 for index, name in enumerate(names, 1):
     if mode == "loaded":

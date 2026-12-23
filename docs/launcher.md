@@ -44,24 +44,25 @@ Set these in the game's environment. They override `VIrage.ini`:
 
 | Variable | Value | Why |
 | --- | --- | --- |
-| `BENCHFLIGHT_AUTO` | `1` | Start the series without a key press |
-| `BENCHFLIGHT_EXIT` | `1` | End the game when the series is done, with an exit code (below) |
-| `BENCHFLIGHT_ROUTE` | `tracks/virage-reference.toml`, `routes/city_60s.flight`, … | What to fly. **Relative to the DLL folder, without `..`.** An absolute path is ignored with a warning, and the DLL then flies `city_60s` |
-| `BENCHFLIGHT_SERIES_DIR` | The run folder (absolute, local drive) | The DLL writes the series there instead of `VIrage\results\…` next to it |
-| `BENCHFLIGHT_RUNS` | `0` to `100` | Measured runs; `0` runs prewarming only (optional; INI default otherwise) |
-| `BENCHFLIGHT_WARMUP_RUNS` | `0`, `1`, or `auto` | Unmeasured runs first (optional) |
+| `VIRAGE_AUTO` | `1` | Start the series without a key press |
+| `VIRAGE_EXIT` | `1` | End the game when the series is done, with an exit code (below) |
+| `VIRAGE_ROUTE` | `tracks/virage-reference.toml`, `routes/city_60s.flight`, … | What to fly. **Relative to the DLL folder, without `..`.** An absolute path is ignored with a warning, and the DLL then flies `city_60s` |
+| `VIRAGE_SERIES_DIR` | The run folder (absolute, local drive) | The DLL writes the series there instead of `VIrage\results\…` next to it |
+| `VIRAGE_RUNS` | `0` to `100` | Measured runs; `0` runs prewarming only (optional; INI default otherwise) |
+| `VIRAGE_WARMUP_RUNS` | `0`, `1`, or `auto` | Unmeasured runs first (optional) |
 | `BENCHMARK_RUN_DIR` | The run folder | The DLL appends a line to `virage-loaded.txt` there as soon as it loads: proof it was loaded, and how |
 | `BENCHMARK_METRICS_DIR` | Optional | Your own collector folder (see [Collector contract](collectors.md)); default `<series>/metrics` |
 | `BENCHMARK_PORT_MANIFEST` | Optional | Your `port.json` (see [Port settings](port-settings.md)) |
 
-Other overrides exist (`BENCHFLIGHT_LABEL`, `BENCHFLIGHT_PRESET`,
-`BENCHFLIGHT_OVERLAY`, …): see `crates/model/src/config.rs`. Check a custom
-INI before you ship it with `VIrage-App check-ini VIrage.ini`
+Other overrides exist (`VIRAGE_LABEL`, `VIRAGE_PRESET`, `VIRAGE_OVERLAY`, …):
+see `crates/model/src/config.rs`. The older `BENCHFLIGHT_*` names are still
+accepted as aliases for all of 1.x (with one warning line in the DLL log).
+Check a custom INI before you ship it with `VIrage-App check-ini VIrage.ini`
 (exit 0 = no warnings).
 
 ### Default tracks
 
-| Button | `BENCHFLIGHT_ROUTE` | Time |
+| Button | `VIRAGE_ROUTE` | Time |
 | --- | --- | --- |
 | Quick | `routes/city_60s.flight` | About 1 min 30 s with loading |
 | Reference | `tracks/virage-reference.toml` | About 25 min: six zones, day to night, including a fast drive at 150 and 220 km/h |
@@ -88,7 +89,7 @@ as its own error.
 
 ### Files
 
-In the run folder (`BENCHFLIGHT_SERIES_DIR`):
+In the run folder (`VIRAGE_SERIES_DIR`):
 
 | File | Use |
 | --- | --- |
@@ -127,7 +128,7 @@ A launcher shows **one name: VIrage**.
 ## Linux and Wine
 
 - Paths given to the DLL are Windows paths as the game sees them
-  (`Z:\home\…` under Wine). `BENCHFLIGHT_SERIES_DIR` must be absolute on a
+  (`Z:\home\…` under Wine). `VIRAGE_SERIES_DIR` must be absolute on a
   local drive letter.
 - Frame times come from the game's QPC clock, which Wine maps to a host clock.
   Not validated under Wine yet: compare runs on the same system only.

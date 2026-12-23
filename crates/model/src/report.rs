@@ -14,10 +14,31 @@ use crate::math::Vec3;
 use crate::settings::{RunFacts, SettingsRecord};
 use crate::stats::{self, FrameStats};
 
-pub const RUN_SCHEMA: &str = "benchflight.run";
+pub const RUN_SCHEMA: &str = "virage.run";
+/// Legacy v0.1 run document schema accepted across 1.x (#49).
+pub const LEGACY_RUN_SCHEMA: &str = "benchflight.run";
+pub const MOD_NAME: &str = "VIrage";
+/// Legacy `mod.name` written by BenchFlight 0.1 and pre-rename `dev-v1` builds.
+pub const LEGACY_MOD_NAME: &str = "BenchFlight";
 pub const SCHEMA_VERSION: u64 = 1;
-/// Version of the `run_NN.csv` layout (`# benchflight_csv: 1`).
+/// Version of the `run_NN.csv` layout (`# virage_csv: 1`; legacy `# benchflight_csv: 1`).
 pub const CSV_VERSION: u32 = 1;
+
+/// True when `(schema, mod.name)` form a valid pair (`("virage.run", "VIrage")`
+/// or legacy `("benchflight.run", "BenchFlight")`).
+pub fn run_schema_matches_mod_name(schema: &str, mod_name: &str) -> bool {
+    matches!((schema, mod_name), (RUN_SCHEMA, MOD_NAME) | (LEGACY_RUN_SCHEMA, LEGACY_MOD_NAME))
+}
+
+/// True for the current `virage.run` schema or legacy `benchflight.run`.
+pub fn is_run_schema(schema: &str) -> bool {
+    matches!(schema, RUN_SCHEMA | LEGACY_RUN_SCHEMA)
+}
+
+/// True for the current `VIrage` mod name or legacy `BenchFlight`.
+pub fn is_mod_name(name: &str) -> bool {
+    matches!(name, MOD_NAME | LEGACY_MOD_NAME)
+}
 /// The column header of `run_NN.csv`.
 pub const CSV_HEADER: &str = "frame_idx,elapsed_ms,dt_ms,inst_fps,pos_x,pos_y,pos_z,sys_pause,live";
 /// Telemetry sampling period during the measurement.
@@ -749,7 +770,12 @@ pub fn canonical_report(doc: &Value) -> String {
     if let Some(i) = c.get_mut("integrity").and_then(Value::as_object_mut) {
         i.remove("report_sha256");
     }
-    format!("benchflight.run.v1\n{}", canonical_json(&c))
+    let domain = if doc.get("schema").and_then(Value::as_str) == Some(LEGACY_RUN_SCHEMA) {
+        "benchflight.run.v1"
+    } else {
+        "virage.run.v1"
+    };
+    format!("{domain}\n{}", canonical_json(&c))
 }
 
 pub fn report_sha256(doc: &Value) -> String {
@@ -921,7 +947,7 @@ impl RunReport {
         }
     }
 
-    /// The `run_NN.json` document (schema `benchflight.run` v1).
+    /// The `run_NN.json` document (schema `virage.run` v1).
     pub fn to_json(&self, config: &Config) -> Value {
         let s = self.stats.as_ref();
         let m = |f: fn(&FrameStats) -> f64, d| num(s.map(f), d);
@@ -931,7 +957,7 @@ impl RunReport {
         let mut doc = json!({
             "schema": RUN_SCHEMA,
             "schema_version": SCHEMA_VERSION,
-            "mod": { "name": "BenchFlight", "version": crate::MOD_VERSION },
+            "mod": { "name": MOD_NAME, "version": env!("CARGO_PKG_VERSION") },
             "run": {
                 "index": self.run_index,
                 "of": self.runs_planned,
@@ -1074,7 +1100,7 @@ impl RunReport {
         };
         let mut t = format!(
             "BenchFlight {} | {} ({}, {:.0} s @ {:.0} km/h) | {run} | {}\n",
-            crate::MOD_VERSION,
+            env!("CARGO_PKG_VERSION"),
             self.route.name,
             self.route.mode,
             self.route.duration_s,
@@ -1286,8 +1312,13 @@ pub fn csv_meta(doc: &Value) -> Vec<(String, String)> {
             doc.pointer("/settings/status").and_then(Value::as_str).unwrap_or("not recorded")
         ),
     };
+    let csv_key = if doc.get("schema").and_then(Value::as_str) == Some(LEGACY_RUN_SCHEMA) {
+        "benchflight_csv"
+    } else {
+        "virage_csv"
+    };
     let mut lines = vec![
-        ("benchflight_csv", CSV_VERSION.to_string()),
+        (csv_key, CSV_VERSION.to_string()),
         ("frame_generation", fg),
         ("system_cleanliness", bg),
         ("settings_seal", seal),
@@ -1602,11 +1633,24 @@ pub fn validate_run(doc: &Value) -> Result<(), Vec<String>> {
             errs.push(format!("`{k}` missing or not of type {ty}"));
         }
     }
-    if doc.get("schema").and_then(Value::as_str) != Some(RUN_SCHEMA) {
-        errs.push("schema must be benchflight.run".into());
+    let schema = doc.get("schema").and_then(Value::as_str);
+    let mod_name = doc.pointer("/mod/name").and_then(Value::as_str);
+    if !schema.is_some_and(is_run_schema) {
+        errs.push("schema must be virage.run (or legacy benchflight.run)".into());
     }
     if doc.get("schema_version").and_then(Value::as_u64) != Some(SCHEMA_VERSION) {
         errs.push("schema_version must be 1".into());
+    }
+    if !mod_name.is_some_and(is_mod_name) {
+        errs.push("`/mod/name` must be VIrage (or legacy BenchFlight)".into());
+    } else if let (Some(s), Some(m)) = (schema, mod_name)
+        && is_run_schema(s)
+        && !run_schema_matches_mod_name(s, m)
+    {
+        errs.push(format!("schema `{s}` does not match `/mod/name` `{m}`"));
+    }
+    if !doc.pointer("/mod/version").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
+        errs.push("`/mod/version` must be a non-empty string".into());
     }
     for path in [
         "/route/name",

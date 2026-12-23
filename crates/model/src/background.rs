@@ -285,7 +285,7 @@ impl BackgroundLoad {
         let cost_max = max(&self.cost_ms).map(|v| round(v, 3));
         json!({
             "privacy": "numbers only: no process name, window title, path or user name is read or stored",
-            "excluded": "the title's process (with BenchFlight inside it)",
+            "excluded": "the title's process (with VIrage inside it)",
             "interval_s": INTERVAL_S,
             "baseline": self.baseline.map(|b| {
                 let r = b.row();

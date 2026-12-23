@@ -781,7 +781,7 @@ def record(args, passes):
             key: value
             for key, value in os.environ.items()
             # Settings from an earlier session in this shell must not reach the plugin.
-            if not key.upper().startswith(("BENCHMARK_", "BENCHFLIGHT_"))
+            if not key.upper().startswith(("BENCHMARK_", "BENCHFLIGHT_", "VIRAGE_"))
         }
         environment.update(first.port_environment)
         environment.update(BENCHMARK_RUN_DIR=str(run), BENCHMARK_METRICS_DIR=str(metrics_dir))
@@ -818,13 +818,13 @@ def record(args, passes):
             # Removed at the end, whatever happens from here on.
             added.append(TRACK_COPY)
         environment.update(
-            BENCHFLIGHT_ROUTE=track.relative_to(dll_root).as_posix(),
-            BENCHFLIGHT_SERIES_DIR=str(run / SESSION_DIR),
-            BENCHFLIGHT_AUTO="1",
-            BENCHFLIGHT_EXIT="1",
-            BENCHFLIGHT_RUNS="1",
-            BENCHFLIGHT_WARMUP_RUNS="0",
-            BENCHFLIGHT_OVERLAY="off",
+            VIRAGE_ROUTE=track.relative_to(dll_root).as_posix(),
+            VIRAGE_SERIES_DIR=str(run / SESSION_DIR),
+            VIRAGE_AUTO="1",
+            VIRAGE_EXIT="1",
+            VIRAGE_RUNS="1",
+            VIRAGE_WARMUP_RUNS="0",
+            VIRAGE_OVERLAY="off",
         )
         # The VIrage DLL skips the startup screens: no key is needed.
         environment.update(VICTORY_CONTROLS="keyboard", VICTORY_KEYS="")
