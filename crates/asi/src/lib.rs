@@ -231,7 +231,8 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _reserved:
             // Before the worker: a port that starts the title as soon as
             // LoadLibrary returns leaves the worker no time (#131).
             if PINNED.load(Ordering::SeqCst) {
-                entry_gate::install_at_load();
+                // No unwinding across the loader: the panic hook is not set yet.
+                let _ = std::panic::catch_unwind(entry_gate::install_at_load);
             }
             start_worker();
         }

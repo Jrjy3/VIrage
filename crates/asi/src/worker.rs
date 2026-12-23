@@ -1228,10 +1228,15 @@ pub fn run() {
     // A gate set at load time (#131) fires on the title's start-up thread,
     // which suspends the other threads to patch: stay idle until it is done
     // (no heap, no file, no lock), as a suspended thread holding one of them
-    // would stop the title. Bounded: the title normally starts at once.
+    // would stop the title. Bounded: the title normally starts at once. Ends
+    // early when the host unloads us, the port's call finished, or the title
+    // drew a frame without going through the gate. Atomics only here.
     let idle_since = Instant::now();
     while crate::entry_gate::load_gate() == crate::entry_gate::LoadGate::Set
         && !crate::entry_gate::done()
+        && !STOP.load(Ordering::Relaxed)
+        && !crate::CALLBACK_FINISHED.load(Ordering::Acquire)
+        && !crate::entry_gate::load_gate_bypassed()
         && idle_since.elapsed() < Duration::from_secs(60)
     {
         sleep(Duration::from_millis(1));
@@ -1419,6 +1424,18 @@ fn setup(
                     && title_running())
             {
                 polls = polls.wrapping_add(1);
+                // A set gate that never fired while the title draws frames:
+                // the title went past its entry point another way. Take the
+                // gate back and fall back instead of waiting image_wait_s.
+                if crate::entry_gate::installed()
+                    && !crate::entry_gate::done()
+                    && polls.is_multiple_of(10)
+                    && crate::entry_gate::frame_started(img)
+                    && crate::entry_gate::abandon()
+                {
+                    warn!("boot (entry_gate): the title drew a frame without going through the gate; gate removed");
+                    break;
+                }
                 if polls.is_multiple_of(5000) {
                     info!(
                         "boot: still waiting (gate stage {}, done {})",

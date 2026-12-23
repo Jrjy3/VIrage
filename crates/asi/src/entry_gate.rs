@@ -99,11 +99,17 @@ fn unattended_hint() -> bool {
     if cfg!(not(feature = "interactive")) {
         return true;
     }
-    let set = |a: &str, b: &str| {
-        let on = |k: &str| std::env::var_os(k).is_some_and(|v| matches!(v.to_str(), Some("1" | "true" | "yes" | "on")));
-        on(a) || on(b)
-    };
+    let set = |a: &str, b: &str| flag_on(std::env::var_os(a), std::env::var_os(b));
     set("VIRAGE_AUTO", "BENCHFLIGHT_AUTO") && set("VIRAGE_EXIT", "BENCHFLIGHT_EXIT")
+}
+
+/// A boolean switch: the VIRAGE_* value wins over the legacy BENCHFLIGHT_*
+/// one, as in config.rs, and 1/true/yes/on match in any case.
+fn flag_on(primary: Option<std::ffi::OsString>, legacy: Option<std::ffi::OsString>) -> bool {
+    primary.or(legacy).is_some_and(|v| {
+        v.to_str()
+            .is_some_and(|s| ["1", "true", "yes", "on"].iter().any(|t| s.trim().eq_ignore_ascii_case(t)))
+    })
 }
 
 /// No title frame yet. A DLL injected into a running game finds the frame
@@ -116,13 +122,50 @@ pub static SEEN_FRAME_QPC: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 /// (The start-script slot is no such sign: LMB fills it before the title
 /// starts, and the direct boot redirects its writer anyway.)
 fn title_untouched(img: Image) -> bool {
-    let v = img
-        .base
-        .checked_add(title::ENGINE_FRAME_QPC)
-        .and_then(crate::mem::read::<8>)
-        .map(u64::from_le_bytes);
+    let v = frame_qpc(img.base);
     SEEN_FRAME_QPC.store(v.unwrap_or(u64::MAX - 1), Ordering::Release);
     v == Some(0)
+}
+
+fn frame_qpc(base: usize) -> Option<u64> {
+    base.checked_add(title::ENGINE_FRAME_QPC)
+        .and_then(crate::mem::read::<8>)
+        .map(u64::from_le_bytes)
+}
+
+/// Image base of the gate set at load time, 0 if none. Read without a lock
+/// by the worker's idle wait.
+static LOAD_BASE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The title drew a frame while the gate set at load time is still unfired:
+/// it went past its entry point another way, the gate will never fire.
+/// Lock-free and allocation-free (safe in the worker's idle wait).
+pub fn load_gate_bypassed() -> bool {
+    let base = LOAD_BASE.load(Ordering::Acquire);
+    base != 0 && !FIRED.load(Ordering::Acquire) && frame_qpc(base).is_some_and(|v| v != 0)
+}
+
+/// Whether the title drew a frame (its frame timestamp is set).
+pub fn frame_started(img: Image) -> bool {
+    frame_qpc(img.base).is_some_and(|v| v != 0)
+}
+
+/// Takes back a gate that never fired, once the title is past its entry point
+/// (`frame_started`): restores the entry bytes so the worker can fall back.
+/// A thread reaching the thunk meanwhile waits for the restore, then runs the
+/// original entry. Returns whether the gate was taken back.
+pub fn abandon() -> bool {
+    if FIRED.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    let gate = *GATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match gate {
+        Some(g) => {
+            restore(&g);
+            true
+        }
+        None => false,
+    }
 }
 
 /// Sets the gate from `DllMain` when the title is already mapped (#131).
@@ -160,6 +203,7 @@ fn install_now(img: Image) -> LoadGate {
     } {
         Ok((_hook, gate)) => {
             *slot = Some(Gate { img, target, gate });
+            LOAD_BASE.store(img.base, Ordering::Release);
             LoadGate::Set
         }
         Err(_) => LoadGate::Failed,
@@ -252,6 +296,16 @@ fn restore(g: &Gate) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn virage_switch_wins_over_the_legacy_name() {
+        let v = |s: &str| Some(std::ffi::OsString::from(s));
+        assert!(!flag_on(v("0"), v("1")));
+        assert!(flag_on(v("TRUE"), None));
+        assert!(flag_on(None, v("Yes")));
+        assert!(!flag_on(None, None));
+        assert!(!flag_on(v("off"), None));
+    }
 
     #[test]
     fn entry_constants_match_the_title_build() {
