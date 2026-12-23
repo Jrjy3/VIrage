@@ -87,6 +87,13 @@ pub trait BootPatcher: Send + Sync + 'static {
         &[]
     }
 
+    /// Required sites another module may have taken (different bytes or a
+    /// hook, never unreadable): the patcher runs without them and reads
+    /// [`PatchContext::site_skipped`] to leave out what depends on them.
+    fn optional_sites(&self) -> &'static [CodeSite] {
+        &[]
+    }
+
     fn apply(&self, ctx: &PatchContext<'_>) -> Result<BootOutcome, String>;
 }
 
@@ -115,14 +122,32 @@ impl BootPatcher for DirectBoot {
         &[(direct::START_SCRIPT_SLOT, size_of::<usize>())]
     }
 
+    // LMB 0.8.1 can use the file helper's padding (#126): the file-save
+    // pair is then left out and the title's own save writes stay on.
+    fn optional_sites(&self) -> &'static [CodeSite] {
+        &[direct::FILE_HELPER]
+    }
+
     fn apply(&self, ctx: &PatchContext<'_>) -> Result<BootOutcome, String> {
         ctx.redirect_start_script()?;
+        let file_saves = !ctx.site_skipped(direct::FILE_HELPER.name);
+        let mut applied = 1; // the start-script writer
         for (site, replacement) in direct::PATCHES {
+            if !file_saves && direct::FILE_SAVE_PAIR.contains(&site.name) {
+                continue;
+            }
             ctx.patch_code(site.rva, site.bytes, replacement)?;
+            applied += 1;
         }
         Ok(BootOutcome {
-            patches_applied: direct::SITES.len(),
-            note: "front-end, prologue, fade-outs, save loading/writes and HUD skipped".into(),
+            patches_applied: applied,
+            note: if file_saves {
+                "front-end, prologue, fade-outs, save loading/writes and HUD skipped".into()
+            } else {
+                "front-end, prologue, fade-outs, save loading and HUD skipped; the file helper is \
+                 taken by another module, so the title's save writes stay on"
+                    .into()
+            },
         })
     }
 }
@@ -169,6 +194,7 @@ pub struct PatchContext<'a> {
     stop: &'a AtomicBool,
     declared_sites: &'a [CodeSite],
     declared_globals: &'a [(usize, usize)],
+    skipped: Vec<&'static str>,
     applied: RefCell<Vec<AppliedOp>>,
 }
 
@@ -179,6 +205,12 @@ impl<'a> PatchContext<'a> {
 
     pub fn timing(&self) -> BootTiming {
         self.timing
+    }
+
+    /// Whether the optional site `name` was taken by another module and
+    /// must be left alone.
+    pub fn site_skipped(&self, name: &str) -> bool {
+        self.skipped.contains(&name)
     }
 
     pub fn stop_flag(&self) -> &'a AtomicBool {
@@ -722,9 +754,15 @@ pub fn verify_and_apply(
     }
     let base = check.image.base;
     let boot_sites = image::check_sites(m, base, required_sites.iter().copied());
+    let optional = patcher.optional_sites();
+    let taken = |s: &SiteCheck| {
+        matches!(s.state, SiteState::Mismatch | SiteState::Hooked(_))
+            && optional.iter().any(|o| o.rva == s.rva && o.name == s.name)
+    };
+    let skipped: Vec<&'static str> = boot_sites.iter().filter(|s| taken(s)).map(|s| s.name).collect();
     let bad_sites: Vec<String> = boot_sites
         .iter()
-        .filter(|s| s.state != SiteState::Ok)
+        .filter(|s| s.state != SiteState::Ok && !taken(s))
         .map(|s| format!("{} (rva {:#x}): {}", s.name, s.rva, s.state.describe()))
         .collect();
     if !bad_sites.is_empty() {
@@ -776,6 +814,7 @@ pub fn verify_and_apply(
         stop,
         declared_sites: required_sites,
         declared_globals: required_globals,
+        skipped,
         applied: RefCell::new(Vec::new()),
     };
     let mut rollback_guard = RollbackOnDrop(&ctx, true);
@@ -1060,6 +1099,7 @@ mod tests {
                 stop: &stop,
                 declared_sites: DirectBoot.required_sites(),
                 declared_globals: DirectBoot.required_globals(),
+                skipped: Vec::new(),
                 applied: RefCell::new(Vec::new()),
             };
             let _guard = RollbackOnDrop(&ctx, true);
@@ -1203,6 +1243,59 @@ mod tests {
         assert!(err.contains("site check failed") && err.contains("test:site-b"), "{err}");
         // Site A was never touched.
         assert_eq!(mem::read::<6>(r.base + TEST_SITE_A_RVA).unwrap().as_slice(), SITE_A_ORIG);
+    }
+
+    #[test]
+    fn a_taken_optional_site_is_skipped_and_the_rest_patched() {
+        struct OptionalB;
+        impl BootPatcher for OptionalB {
+            fn name(&self) -> &'static str {
+                "test-optional"
+            }
+            fn required_sites(&self) -> &'static [CodeSite] {
+                &TEST_SITES
+            }
+            fn optional_sites(&self) -> &'static [CodeSite] {
+                &TEST_SITES[1..]
+            }
+            fn apply(&self, ctx: &PatchContext<'_>) -> Result<BootOutcome, String> {
+                assert!(ctx.site_skipped(TEST_SITES[1].name));
+                assert!(!ctx.site_skipped(TEST_SITES[0].name));
+                ctx.patch_code(TEST_SITE_A_RVA, SITE_A_ORIG, SITE_A_PATCH)?;
+                Ok(BootOutcome {
+                    patches_applied: 1,
+                    note: String::new(),
+                })
+            }
+        }
+        let r = Reservation::new();
+        install_exec_site(&r, TEST_SITE_A_RVA, SITE_A_ORIG);
+        // Another module took site B: different bytes.
+        install_exec_site(&r, TEST_SITE_B_RVA, &[0xCC; 6]);
+        let img = Image {
+            base: r.base,
+            source: BaseSource::PortCallback,
+            pe: None,
+        };
+        let stop = AtomicBool::new(false);
+        let prep =
+            verify_and_apply(&Process, img, BootTiming::PortMappedCallback, true, &stop, Some(&OptionalB)).unwrap();
+        assert_eq!(prep.outcome.map(|o| o.patches_applied), Some(1));
+        assert_eq!(&mem::read::<6>(r.base + TEST_SITE_A_RVA).unwrap()[..SITE_A_PATCH.len()], SITE_A_PATCH);
+        // GoodPatcher, with no optional site, still refuses the same image.
+        assert!(
+            verify_and_apply(&Process, img, BootTiming::WorkerFallback, true, &stop, Some(&GoodPatcher)).is_err()
+        );
+    }
+
+    #[test]
+    fn direct_file_saves_are_the_only_optional_sites() {
+        let optional = DirectBoot.optional_sites();
+        assert_eq!(optional.len(), 1);
+        assert!(direct::FILE_SAVE_PAIR.contains(&optional[0].name));
+        // The worker stays required: a changed worker refuses the direct boot.
+        assert!(direct::FILE_SAVE_PAIR.iter().all(|n| direct::SITES.iter().any(|s| s.name == *n)));
+        assert!(!optional.iter().any(|s| s.name == direct::FILE_SAVE_PAIR[1]));
     }
 
     #[test]
