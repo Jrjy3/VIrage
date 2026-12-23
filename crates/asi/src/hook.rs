@@ -828,6 +828,48 @@ pub(crate) fn patch_code_checked(
     result
 }
 
+/// How [`install_entry_gate`] writes its 5 bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GateWrite {
+    /// Other threads suspended and checked (any time).
+    SuspendOthers,
+    /// Plain write from `DllMain`: suspending threads under the loader lock
+    /// can deadlock (#131), and the caller checked that the title has not
+    /// started, so no other thread can run this code.
+    LoaderLock,
+}
+
+/// Writes `bytes` over `expected` at `target` without touching other
+/// threads: protection to read-write, compare, copy, protection back, flush.
+/// No heap, no lock, no thread call: safe under the Windows loader lock.
+fn patch_code_unsuspended(target: usize, bytes: &[u8], expected: &[u8]) -> Result<(), HookError> {
+    if bytes.len() > expected.len() {
+        return Err(HookError::Mismatch);
+    }
+    let span = expected.len();
+    if span == 0 {
+        return Ok(());
+    }
+    target.checked_add(span).ok_or(HookError::Unreadable)?;
+    let old = protect(target, span, PAGE_READWRITE).ok_or(HookError::Protect)?;
+    // SAFETY: the range is readable and writable now; the caller guarantees
+    // no other thread executes it.
+    let current = unsafe { std::slice::from_raw_parts(target as *const u8, span) };
+    let mut r = if current == expected {
+        // SAFETY: as above; `bytes.len() <= span`.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), target as *mut u8, bytes.len()) };
+        Ok(())
+    } else {
+        Err(HookError::Changed)
+    };
+    if protect(target, span, old).is_none() {
+        r = Err(HookError::Protect);
+    }
+    // SAFETY: flushing our own process's instruction cache.
+    unsafe { FlushInstructionCache(GetCurrentProcess(), target as _, bytes.len()) };
+    r
+}
+
 fn patch_code(target: usize, bytes: &[u8], expected: &[u8]) -> Result<(), HookError> {
     patch_code_checked(target, bytes, expected, true)
 }
@@ -961,11 +1003,14 @@ pub unsafe fn install(target: usize, expected: &[u8], callback: Callback) -> Res
 ///
 /// # Safety
 /// `target` must be code no other thread has started executing yet, and
-/// `callback` must restore `original` at `target` before returning.
+/// `callback` must restore `original` at `target` before returning. With
+/// [`GateWrite::LoaderLock`], no other thread may run code of the page
+/// holding `target` at all (the page is briefly not executable).
 pub unsafe fn install_entry_gate(
     target: usize,
     original: &[u8; 5],
     callback: Callback,
+    write: GateWrite,
 ) -> Result<(Hook, [u8; 5]), HookError> {
     let mut current = [0u8; 5];
     if !mem::read_into(target, &mut current) {
@@ -1018,7 +1063,11 @@ pub unsafe fn install_entry_gate(
     gate[1..5].copy_from_slice(&rel.to_le_bytes());
     // `allow_entry_rip = false`: a thread sitting exactly on the entry would
     // already be running the title, so the gate is refused (fail-closed).
-    if let Err(err) = patch_code_checked(target, &gate, original, false) {
+    let written = match write {
+        GateWrite::SuspendOthers => patch_code_checked(target, &gate, original, false),
+        GateWrite::LoaderLock => patch_code_unsuspended(target, &gate, original),
+    };
+    if let Err(err) = written {
         let mut cur = [0u8; 5];
         if mem::read_into(target, &mut cur) && &cur == original {
             if unwind_registered {
@@ -1118,7 +1167,7 @@ mod tests {
         let entry = exec(&code);
         let orig = [0x48, 0x83, 0xEC, 0x28, 0xE8];
         // SAFETY: test code block; no other thread runs it; the callback restores.
-        let (_hook, gate) = unsafe { install_entry_gate(entry, &orig, gate_cb) }.unwrap();
+        let (_hook, gate) = unsafe { install_entry_gate(entry, &orig, gate_cb, GateWrite::SuspendOthers) }.unwrap();
         assert_eq!(gate[0], 0xE9);
         GATE_AT.store(entry as u64, Ordering::SeqCst);
         let mut g8 = [0u8; 8];
@@ -1135,7 +1184,24 @@ mod tests {
         // A second gate on changed bytes is refused.
         let wrong = [0x90; 5];
         // SAFETY: as above; refused before any write.
-        assert!(matches!(unsafe { install_entry_gate(entry, &wrong, gate_cb) }, Err(HookError::Mismatch)));
+        assert!(matches!(unsafe { install_entry_gate(entry, &wrong, gate_cb, GateWrite::SuspendOthers) }, Err(HookError::Mismatch)));
+    }
+
+    /// The loader-lock write (#131) swaps bytes on an executable page, puts
+    /// its protection back, and refuses bytes that are not the expected ones.
+    #[test]
+    fn unsuspended_write_patches_only_the_expected_bytes() {
+        // mov eax, 7; ret
+        let code = [0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3];
+        let at = exec(&code);
+        // SAFETY: test code block; no other thread runs it.
+        let f: extern "system" fn() -> u32 = unsafe { std::mem::transmute(at) };
+        assert_eq!(f(), 7);
+        assert!(matches!(patch_code_unsuspended(at, &[0xB8, 0x09], &[0x90, 0x90]), Err(HookError::Changed)));
+        assert_eq!(f(), 7, "refused write leaves the code as it was");
+        patch_code_unsuspended(at, &[0xB8, 0x09], &[0xB8, 0x07]).unwrap();
+        assert_eq!(f(), 9, "patched code runs, so the page is executable again");
+        assert!(matches!(patch_code_unsuspended(at, &[1, 2, 3], &[1, 2]), Err(HookError::Mismatch)));
     }
 
     /// `push rsi; push rdi; sub rsp, 0xF8` (camManager::CommitRenderedFrame),
