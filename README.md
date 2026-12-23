@@ -1,10 +1,10 @@
 <h1 align="center">VIrage v1.0 (dev-v1) — VIrage × BenchFlight</h1>
 <p align="center"><img src="assets/brand/virage-wordmark.png" alt="VIrage" width="520"></p>
 <p align="center">
-  <img src="assets/bench/fast-road.gif" alt="The camera flies a coastal road at 180 km/h" width="49%">
+  <img src="assets/bench/fast-road.gif" alt="The camera drives the fast road at 150 km/h" width="49%">
   <img src="assets/bench/jason-house.gif" alt="The camera walks through Jason's house" width="49%">
 </p>
-<p align="center"><sub>Two zones of the <a href="tracks/virage-reference.toml">reference track</a>: a coastal road at 180 km/h and a walk through Jason's house, both replayed the same way on every run.</sub></p>
+<p align="center"><sub>Two zones of the <a href="tracks/virage-reference.toml">reference track</a>: the fast road at 150 and 220 km/h and a walk through Jason's house, both replayed the same way on every run.</sub></p>
 <p align="center"><strong>One fair, reproducible in-game benchmark across every compatibility layer — no terminal, no Python, and no save files needed.</strong></p>
 
 > **Branch note (`dev-v1`):** This is the unified **VIrage v1.0** branch consolidating [VIrage](docs/VIRAGE.md) and BenchFlight. The v1.0 rename ([#49](https://github.com/VIrage-bench/VIrage/issues/49)) and UI/report redesign ([#96](https://github.com/VIrage-bench/VIrage/issues/96)) are complete: player files (`VIrage.asi`, `VIrage.ini`, `VIrage\`), environment overrides (`VIRAGE_*`), document schemas (`virage.*`, version `1.0.0`), overlay, companion app, and `report.html` all use VIrage naming, while legacy `BenchFlight.*` / `BENCHFLIGHT_*` / `benchflight.*` files and documents stay accepted across 1.x.
