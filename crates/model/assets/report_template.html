@@ -248,7 +248,9 @@ tbody tr.click:hover, tbody tr.click:focus { background: var(--brush); outline: 
 .good { color: var(--good-text); font-weight: 650; }
 .bad { color: var(--critical); font-weight: 650; }
 .muted { color: var(--text-dim); }
-.scroll { overflow-x: auto; }
+.scroll { overflow-x: auto; max-width: 100%; }
+#compare th, #compare td { white-space: normal; }
+#compare th:first-child, #compare td:first-child { min-width: 165px; }
 .warnings { margin: 10px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
 .warnings:empty { display: none; }
 .warnings li {
