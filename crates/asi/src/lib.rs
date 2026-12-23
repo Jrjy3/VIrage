@@ -228,6 +228,12 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _reserved:
             // SAFETY: our own module handle.
             unsafe { DisableThreadLibraryCalls(module) };
             record_pin(&PINNED, pin_module());
+            // Before the worker: a port that starts the title as soon as
+            // LoadLibrary returns leaves the worker no time (#131).
+            if PINNED.load(Ordering::SeqCst) {
+                // No unwinding across the loader: the panic hook is not set yet.
+                let _ = std::panic::catch_unwind(entry_gate::install_at_load);
+            }
             start_worker();
         }
         DLL_PROCESS_DETACH => {
