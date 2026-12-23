@@ -1,6 +1,6 @@
 [package]
 name = "virage-model"
-description = "BenchFlight shared model: routes, INI, frame statistics, series aggregation and the result schema (no Windows APIs)"
+description = "VIrage shared model: routes, INI, frame statistics, series aggregation and the result schema (no Windows APIs)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

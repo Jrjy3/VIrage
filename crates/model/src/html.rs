@@ -5,7 +5,7 @@
 //!
 //! The comparison graphic (a preview on the page, downloads as PNG and SVG)
 //! and the page footer end with one datasheet line at the bottom right:
-//! `BenchFlight v<version> · verified against raw CSV & SHA-256` next to the
+//! `VIrage v<version> · verified against raw CSV & SHA-256` next to the
 //! project URL. The claim is printed only when every run file of the page
 //! passed the verifier; otherwise the line says how many did not.
 //!
@@ -227,6 +227,7 @@ fn run_json(r: &ReportRun, group: usize) -> Value {
             .pointer("/settings/label")
             .and_then(Value::as_str)
             .map_or_else(|| format!("settings not read ({})", s("/settings/status")), str::to_owned),
+        "res": resolution_text(d),
         "spikes": d.get("top_spikes").cloned().unwrap_or_else(|| json!([])),
         "t": t,
         "dt": dt,
@@ -241,6 +242,52 @@ fn run_json(r: &ReportRun, group: usize) -> Value {
         },
         "sys": system_json(d),
     })
+}
+
+/// Internal render resolution vs applied output resolution read from live
+/// engine memory (`settings.start.applied` / `settings.end.applied`).
+/// Returns `Null` when settings were not read.
+fn resolution_text(d: &Value) -> Value {
+    fn pair(v: Option<&Value>) -> Option<[u64; 2]> {
+        let a = v?.as_array()?;
+        if a.len() != 2 {
+            return None;
+        }
+        Some([a[0].as_u64()?, a[1].as_u64()?])
+    }
+    fn fmt_applied(applied: &Value) -> Option<String> {
+        let out = pair(applied.get("output")).filter(|p| p[0] > 0 && p[1] > 0)?;
+        let render = pair(applied.get("render"));
+        let mode = match applied.get("scaling_mode") {
+            Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+            Some(Value::Number(n)) => n.as_u64().map(|v| format!("mode {v}")),
+            _ => None,
+        };
+        match render {
+            Some(r) if r[0] > 0 && r[1] > 0 => {
+                if r == out && matches!(mode.as_deref(), None | Some("Mode1o1")) {
+                    Some(format!("{}x{} (native)", r[0], r[1]))
+                } else if let Some(m) = mode {
+                    Some(format!("{}x{} \u{2192} {}x{} ({m})", r[0], r[1], out[0], out[1]))
+                } else {
+                    Some(format!("{}x{} \u{2192} {}x{}", r[0], r[1], out[0], out[1]))
+                }
+            }
+            _ => Some(format!("unknown \u{2192} {}x{}", out[0], out[1])),
+        }
+    }
+    let status_ok = |ptr: &str| d.pointer(ptr).and_then(Value::as_str) == Some("ok");
+    let start = status_ok("/settings/status")
+        .then(|| d.pointer("/settings/start/applied").and_then(fmt_applied))
+        .flatten();
+    let end = status_ok("/settings/end_status")
+        .then(|| d.pointer("/settings/end/applied").and_then(fmt_applied))
+        .flatten();
+    match (start, end) {
+        (Some(s), Some(e)) if s != e => Value::String(format!("changed during run: {s} / {e}")),
+        (Some(s), Some(_)) => Value::String(s),
+        _ => Value::Null,
+    }
 }
 
 /// Projects only well-typed pass objects for embedding in `report.html`,
@@ -290,9 +337,10 @@ pub fn cpu_short(brand: &str) -> String {
     let mut i = 0;
     while i < words.len() {
         let w = words[i];
-        let ordinal = w.len() > 2
-            && w[..w.len() - 2].bytes().all(|b| b.is_ascii_digit())
-            && ["st", "nd", "rd", "th"].contains(&&w[w.len() - 2..]);
+        let ordinal = ["st", "nd", "rd", "th"]
+            .into_iter()
+            .find_map(|sfx| w.strip_suffix(sfx))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
         if ordinal && words.get(i + 1).is_some_and(|n| n.eq_ignore_ascii_case("gen")) {
             i += 2;
             continue;
@@ -924,7 +972,7 @@ mod tests {
             "id=\"export-png\"",
             "id=\"export-svg\"",
             "id=\"mark\"",
-            "const PROJECT_URL = 'github.com/fixafail/BenchFlight';",
+            "const PROJECT_URL = 'github.com/VIrage-bench/VIrage';",
             "return head + 'verified against raw CSV & SHA-256';",
             "return head + 'NOT verified: '",
             "if (n > 0 && failed === 0 && unchecked === 0 && broken === 0 && unseen === 0)",
@@ -1111,5 +1159,61 @@ mod tests {
         assert_eq!(fd["runs"][0]["passes"], json!([]));
         // Comparison graphic must forward `grp.compare` to `verdictText`.
         assert!(TEMPLATE.contains("verdictText(grp.compare ? grp.compare.metrics[m[0]] : null, grp.compare)"));
+    }
+
+    #[test]
+    fn run_rows_carry_internal_render_and_output_resolution() {
+        use crate::settings::{SettingsRecord, Snapshot, tests::sample_snapshot};
+        let make = |idx: u32, start: Result<Snapshot, String>, end: Result<Snapshot, String>| {
+            let mut rep = sample_report(idx, 60.0, true);
+            rep.settings = SettingsRecord { start, end, prewarm: None };
+            ReportRun {
+                group: "A".into(),
+                file: format!("run_{idx:02}.json"),
+                doc: rep.to_json(&Config::default()),
+                frames: Vec::new(),
+                verified: Some(true),
+                collectors: Vec::new(),
+            }
+        };
+        let scaled = sample_snapshot(); // 1706x960 -> 2560x1440 (Mode2o3)
+        let mut native = sample_snapshot();
+        native.render = [2560, 1440];
+        native.scaling_applied = 0; // Mode1o1
+        let mut sneaky = sample_snapshot();
+        sneaky.render = [1280, 720];
+        sneaky.scaling_applied = 0; // Mode1o1 but engine renders 720p
+
+        let runs = [
+            make(1, Ok(scaled.clone()), Ok(scaled.clone())),
+            make(2, Ok(native.clone()), Ok(native.clone())),
+            make(3, Ok(sneaky.clone()), Ok(sneaky.clone())),
+            make(4, Ok(scaled.clone()), Ok(sneaky)),
+            make(5, Err("not read".into()), Err("not read".into())),
+            make(6, Ok(scaled), Err("not read".into())),
+        ];
+        let d = data_of(&render(&runs, "x").unwrap());
+        let r = &d["runs"];
+        assert_eq!(r[0]["res"], json!("1706x960 \u{2192} 2560x1440 (Mode2o3)"));
+        assert_eq!(r[1]["res"], json!("2560x1440 (native)"));
+        assert_eq!(r[2]["res"], json!("1280x720 \u{2192} 2560x1440 (Mode1o1)"));
+        assert_eq!(
+            r[3]["res"],
+            json!("changed during run: 1706x960 \u{2192} 2560x1440 (Mode2o3) / 1280x720 \u{2192} 2560x1440 (Mode1o1)")
+        );
+        assert!(r[4]["res"].is_null());
+        assert!(r[5]["res"].is_null(), "unread end-of-run settings must not claim a comparable resolution");
+        for needle in ["Resolution (render \u{2192} output)", "function sideRes", "function resVsA"] {
+            assert!(TEMPLATE.contains(needle), "{needle}");
+        }
+    }
+
+    #[test]
+    fn cpu_short_handles_non_ascii_and_accented_names_without_panicking() {
+        assert_eq!(cpu_short("12th Gen Intel(R) Core(TM) i9-12900K"), "Intel Core i9-12900K");
+        assert_eq!(cpu_short("Intel® Core™ i7-13700K 12e gén"), "Intel Core i7-13700K 12e gén");
+        assert_eq!(cpu_short("Processeur één"), "Processeur één");
+        assert_eq!(cpu_short("é"), "é");
+        assert_eq!(cpu_short("12ème Gen AMD Ryzen 7"), "12ème Gen AMD Ryzen 7");
     }
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Live status overlay (ROADMAP stage C): a slim panel at the top right of
-//! the game window that says what BenchFlight is doing: the phase, the run,
+//! the game window that says what VIrage is doing: the phase, the run,
 //! its progress, what comes next, warnings, the cancel key and the result.
 //!
 //! It is a window of its own, never a hook into the game's frames: DXGI
@@ -54,7 +54,7 @@ const BETWEEN_RUNS_EXTRA_S: f64 = 3.0;
 pub enum Stage {
     /// Setup has not finished (the game is still loading): not shown.
     Starting,
-    /// Setup failed: BenchFlight does nothing in this session.
+    /// Setup failed: VIrage does nothing in this session.
     Failed { reason: String, since: Instant },
     /// Harness mode: waiting for a live world (and the end of the story
     /// introduction) before the series starts by itself.
@@ -283,7 +283,7 @@ fn secs(d: Duration) -> f64 {
 /// The lines of the panel.
 pub fn lines(v: &View, st: &Status, now: Instant) -> Vec<Line> {
     let mut out = vec![line(
-        if v.route.is_empty() { format!("BenchFlight v{}", env!("CARGO_PKG_VERSION")) } else { format!("BenchFlight v{} · {}", env!("CARGO_PKG_VERSION"), v.route) },
+        if v.route.is_empty() { format!("VIrage v{}", env!("CARGO_PKG_VERSION")) } else { format!("VIrage v{} · {}", env!("CARGO_PKG_VERSION"), v.route) },
         Tone::Title,
     )];
     let in_series = matches!(
@@ -293,7 +293,7 @@ pub fn lines(v: &View, st: &Status, now: Instant) -> Vec<Line> {
     match &v.stage {
         Stage::Starting => out.push(line("Starting · checking the game build", Tone::Dim)),
         Stage::Failed { reason, .. } => {
-            out.push(line("BenchFlight is off for this session", Tone::Bad));
+            out.push(line("VIrage is off for this session", Tone::Bad));
             out.push(line(reason.clone(), Tone::Dim));
             out.push(line("Details: VIrage.log", Tone::Dim));
         }
@@ -526,7 +526,7 @@ mod window {
     /// The extended styles: on top, per-window alpha, click-through, never
     /// activated, no taskbar button.
     pub const EX_STYLE: u32 = WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
-    const CLASS: &str = "BenchFlightOverlay";
+    const CLASS: &str = "VIrageOverlay";
     const TIMER: usize = 1;
     /// Opacity of the whole panel (0..255).
     const ALPHA: u8 = 232;
@@ -925,7 +925,7 @@ mod window {
         // call. A second registration fails with "class exists", which the
         // window creation below then uses.
         unsafe { RegisterClassExW(&wc) };
-        let title = wide("BenchFlight");
+        let title = wide("VIrage");
         // SAFETY: registered class of this module; no parent, no menu.
         let hwnd = unsafe {
             CreateWindowExW(
@@ -1068,7 +1068,7 @@ mod window {
         fn the_panel_is_drawn_with_its_strip_text_and_progress_bar() {
             use super::super::{line, with_bar};
             let lines = vec![
-                line("BenchFlight v0.1.0 · city_60s", Tone::Title),
+                line("VIrage v1.0.0 · city_60s", Tone::Title),
                 with_bar("Recording · Run 2 / 3 · 38.4 / 60.0 s", Tone::Good, 38.4, 60.0),
                 line("Live: 31.4 FPS average so far", Tone::Dim),
                 line("Next: Measured Run 3 / 3", Tone::Dim),
@@ -1103,11 +1103,11 @@ mod window {
             }
             // The other stages for a look by eye.
             let shots: [(&str, Vec<Line>); 3] = [
-                ("ready", vec![line("BenchFlight v0.1.0 · city_60s", Tone::Title), line("Ready · Press F6 to start (prewarm + 3 runs)", Tone::Text)]),
+                ("ready", vec![line("VIrage v1.0.0 · city_60s", Tone::Title), line("Ready · Press F6 to start (prewarm + 3 runs)", Tone::Text)]),
                 (
                     "done",
                     vec![
-                        line("BenchFlight v0.1.0 · city_60s", Tone::Title),
+                        line("VIrage v1.0.0 · city_60s", Tone::Title),
                         line("Done! Avg 31.6 FPS · 1% Low 22.0", Tone::Good),
                         line("3 valid run(s) · saved to VIrage\\results\\20261214-101500Z_city_60s", Tone::Dim),
                         line("Press F6 for a new series", Tone::Dim),
@@ -1116,8 +1116,8 @@ mod window {
                 (
                     "failed",
                     vec![
-                        line("BenchFlight v0.1.0", Tone::Title),
-                        line("BenchFlight is off for this session", Tone::Bad),
+                        line("VIrage v1.0.0", Tone::Title),
+                        line("VIrage is off for this session", Tone::Bad),
                         line("build check failed: identity: the image is not title build 1.0.2.1", Tone::Dim),
                         line("Details: VIrage.log", Tone::Dim),
                     ],
@@ -1163,7 +1163,7 @@ mod window {
         #[test]
         fn the_panel_grows_with_its_text_and_scales_with_the_dpi() {
             let lines = vec![
-                super::super::line("BenchFlight v0.1.0 · city_60s", Tone::Title),
+                super::super::line("VIrage v1.0.0 · city_60s", Tone::Title),
                 super::super::with_bar("Recording · Run 2 / 3 · 38.4 / 60.0 s", Tone::Good, 38.4, 60.0),
                 super::super::line("Next: Measured Run 3 / 3", Tone::Dim),
             ];
@@ -1215,7 +1215,7 @@ mod tests {
         let now = Instant::now();
         let ready = series_view(Stage::Ready { since: now });
         let t = texts(&ready, &idle_status());
-        assert_eq!(t[0], format!("BenchFlight v{} · city_60s", env!("CARGO_PKG_VERSION")));
+        assert_eq!(t[0], format!("VIrage v{} · city_60s", env!("CARGO_PKG_VERSION")));
         assert_eq!(t[1], "Ready · Press F6 to start (prewarm + 3 runs)");
 
         let mut st = status(Phase::Warmup);
@@ -1264,7 +1264,7 @@ mod tests {
 
         let failed = View { stage: Stage::Failed { reason: "build check failed: x".into(), since: now }, ..View::default() };
         let l = lines(&failed, &idle_status(), now);
-        assert_eq!((l[1].text.as_str(), l[1].tone), ("BenchFlight is off for this session", Tone::Bad));
+        assert_eq!((l[1].text.as_str(), l[1].tone), ("VIrage is off for this session", Tone::Bad));
         assert_eq!(l[2].text, "build check failed: x");
 
         let mut harness = series_view(Stage::Waiting { startup: true });

@@ -35,7 +35,7 @@ pub const CLOCK_ANOMALY: &str = "clock_anomaly";
 pub const FRAME_BUFFER_FULL: &str = "frame_buffer_full";
 /// An internal error disabled a hook (see the `PANIC` line in the log).
 pub const INTERNAL_ERROR: &str = "internal_error";
-/// The game unloaded BenchFlight or ended during the run.
+/// The game unloaded VIrage or ended during the run.
 pub const UNLOADED: &str = "unloaded";
 /// The run before was never restored, so no new run may start.
 pub const PREVIOUS_RUN_NOT_RESTORED: &str = "previous_run_not_restored";
@@ -67,7 +67,7 @@ pub const ALL: [(&str, &str); 19] = [
     (FRAME_BUFFER_FULL, "the run recorded more frames than its buffer holds"),
     (USER_ABORT, "cancelled with the hotkey"),
     (INTERNAL_ERROR, "an internal error disabled a hook; see the `PANIC` line in the log"),
-    (UNLOADED, "the game unloaded BenchFlight or ended during the run"),
+    (UNLOADED, "the game unloaded VIrage or ended during the run"),
     (PREVIOUS_RUN_NOT_RESTORED, "the run before was never restored, so no new run was started"),
     (RUN_ALREADY_ACTIVE, "a run was still active when this one should have started"),
     (RUN_REPLACED, "another run replaced this one while it was flown"),

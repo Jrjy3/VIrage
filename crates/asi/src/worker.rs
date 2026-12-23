@@ -981,7 +981,7 @@ mod ui {
     pub(super) fn inactive_loop(hotkey: &mut Hotkey, key_name: &str, beep_on: bool, why: &str) {
         while !STOP.load(Ordering::Relaxed) {
             if hotkey.pressed() {
-                warn!("{key_name} ignored: BenchFlight is off for this session ({why})");
+                warn!("{key_name} ignored: VIrage is off for this session ({why})");
                 log::flush();
                 set_failed(why);
                 beep_fail(beep_on);
@@ -1229,10 +1229,10 @@ pub fn run() {
     crate::mark_runner_loaded("load-time thread\n");
     let paths = Paths::detect();
     // No fallback elsewhere: with its folder not writable the session is
-    // not logged (BenchFlight writes nothing outside its own folder).
+    // not logged (VIrage writes nothing outside its own folder).
     let _ = log::open(&paths.log);
     info!("==================== session {} ====================", now_utc_ms());
-    info!("BenchFlight {} (GPL-3.0-or-later) loaded as {}", env!("CARGO_PKG_VERSION"), file_name_of(&paths.module));
+    info!("VIrage {} (GPL-3.0-or-later) loaded as {}", env!("CARGO_PKG_VERSION"), file_name_of(&paths.module));
     let (config, warnings) = session_config().clone();
     for w in &warnings {
         warn!("{w}");
@@ -1253,7 +1253,7 @@ pub fn run() {
         }
         Err(e) => {
             error!("setup failed: {e}");
-            error!("BenchFlight setup stopped");
+            error!("VIrage setup stopped");
             log::flush();
             ui::set_failed(&e);
             ui::beep_fail(beep_on);
@@ -1594,7 +1594,7 @@ fn main_loop(ctx: &mut Context, rt: &'static Runtime, hotkey: &mut ui::Hotkey) {
                 if let Some(why) = runtime_fault(rt) {
                     warn!("{} ignored: {why}; restart the game to benchmark again", c.hotkey_name);
                     ui::notice(format!(
-                        "{} ignored: BenchFlight stopped after an internal error · restart the game",
+                        "{} ignored: VIrage stopped after an internal error · restart the game",
                         c.hotkey_name
                     ));
                     ui::beep_fail(c.beep);
@@ -2941,7 +2941,7 @@ mod tests {
         for (code, meaning) in [
             (EXIT_OK, "every measured run valid"),
             (EXIT_INVALID_RUN, "a measured run invalid (a failed player restore included)"),
-            (EXIT_SETUP_FAILED, "BenchFlight could not start"),
+            (EXIT_SETUP_FAILED, "VIrage could not start"),
         ] {
             assert!(ini.contains(&format!("{code} = {meaning}")), "exit code {code} undocumented");
         }

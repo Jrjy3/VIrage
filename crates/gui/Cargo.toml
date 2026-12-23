@@ -1,6 +1,6 @@
 [package]
 name = "virage-gui"
-description = "BenchFlight Runner: companion GUI (egui) and CLI for verification, host idle checks, port profiles, non-destructive mod installation, and offline report.html"
+description = "VIrage-App: companion GUI (egui) and CLI for verification, host idle checks, port profiles, non-destructive mod installation, and offline report.html"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -528,7 +528,7 @@ fn fmt_opt(v: Option<f64>, d: usize) -> String {
 /// middle dot of a `VALIDATED · <PRESET>` seal).
 pub fn series_txt(sum: &Value) -> String {
     let mut t = format!(
-        "BenchFlight {} series | {} | {} | host {}{}\nRuns: {} valid of {} completed ({} planned)\n",
+        "VIrage {} series | {} | {} | host {}{}\nRuns: {} valid of {} completed ({} planned)\n",
         env!("CARGO_PKG_VERSION"),
         s(sum, "/route/name"),
         s(sum, "/series_id"),
@@ -829,7 +829,7 @@ pub fn compare_txt(c: &Value) -> String {
         }
     };
     let mut t = format!(
-        "BenchFlight A/B | route {} | A = {} | B = {}\nMetric               A          B          Delta %   Verdict\n",
+        "VIrage A/B | route {} | A = {} | B = {}\nMetric               A          B          Delta %   Verdict\n",
         c["route"].as_str().unwrap_or("?"),
         name("a"),
         name("b"),

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/fixafail/BenchFlight/docs/schema/run.v1.schema.json",
-  "title": "BenchFlight run result (run_NN.json), schema_version 1",
+  "$id": "https://github.com/VIrage-bench/VIrage/docs/schema/run.v1.schema.json",
+  "title": "VIrage run result (run_NN.json), schema_version 1",
   "description": "One benchmark run. Additive changes keep schema_version 1; any renamed, removed or re-typed member bumps it. Frame times are native engine frames measured with QueryPerformanceCounter at the title's camera commit (one sample per engine frame; frames added by frame generation are not counted). All frame-derived members are computed from the rows of run_NN.csv and can be recomputed with `VIrage-App verify`. Metric members are null when no frame was measured. The member `definitions` repeats every definition in plain language.",
   "type": "object",
   "required": [
@@ -535,7 +535,7 @@
     },
     "measurement": {
       "type": "object",
-      "description": "How frames are measured (constant per BenchFlight version).",
+      "description": "How frames are measured (constant per VIrage version).",
       "required": [
         "frame_source",
         "frame_generation_counted",

@@ -1,9 +1,9 @@
-# BenchFlight architecture
+# VIrage architecture
 
-BenchFlight is a deterministic city-flight benchmark for title build 1.0.2.1
-(`game_scarlett_master.exe`). It runs as `BenchFlight.asi`, a Windows x64 DLL
-that any Xbox-Series-to-PC compatibility layer (Legend, LarpCity, others)
-loads from its `mods\` folder. Every port gets the same flight, the same
+VIrage is a deterministic city-flight benchmark for title build 1.0.2.1
+(`game_scarlett_master.exe`). It runs as `VIrage.asi` (and `virage.dll`),
+a Windows x64 DLL that any Xbox-Series-to-PC compatibility layer (Kelvaroq,
+VODKA, Victory, Legend, others) loads from its `mods\` folder or DLL list. Every port gets the same flight, the same
 pinned environment and the same measurement, so results from different ports
 can be compared.
 
@@ -20,7 +20,7 @@ and what is still open.
   commit, script tick). Unattended direct boot is described in section 4.
   No DXGI, D3D12, swap-chain or
   input hooks. No remote-thread injection. No game file is written. The
-  game settings are only read (memory reads, no title call); BenchFlight
+  game settings are only read (memory reads, no title call); VIrage
   never changes them and never touches the settings file.
 - **Deterministic.** The same route, the same speed profile, pinned time of
   day, locked weather, depth of field off, and the player carried along so
@@ -55,8 +55,8 @@ Unwinding stays enabled because every hook callback catches panics with
 | Crate | Output | Content |
 |---|---|---|
 | `crates/model` | library | Routes (`route.rs`), INI (`config.rs`), frame statistics (`stats.rs`, `analysis.rs`), run and series documents (`report.rs`, `series.rs`), the invalid reasons (`reasons.rs`), frame-generation and background-load records (`framegen.rs`, `background.rs`), game settings, presets and the seal (`settings.rs`), integrity verification (`verify.rs`), the run files of a series folder (`folder.rs`), privacy redaction (`privacy.rs`), offline HTML report (`html.rs`) |
-| `crates/asi` | `virage.dll`, shipped as `BenchFlight.asi` | Everything that runs inside the title process |
-| `crates/gui` | `VIrage-App.exe` | Command-line runner: `verify`, `report` (one page over several result folders) and `check-ini`; the graphical runner is open (see the roadmap) |
+| `crates/asi` | `virage.dll`, shipped as `VIrage.asi` | Everything that runs inside the title process |
+| `crates/gui` | `VIrage-App.exe` | Native Windows companion GUI and cross-platform CLI (`verify`, `report`, `check-ini`, `check-idle`, `resolve-track`) |
 
 ## 4. Loading
 
@@ -112,7 +112,7 @@ the worker keeps polling. It backs off from 0.25 s to one probe every 2 s,
 for up to `image_wait_s` (0 waits forever). The build check then compares every
 hooked and every called code site byte for byte. A foreign patch on a site
 (`jmp`, `call`, `int3`, ...) is reported with its kind and target and
-disables BenchFlight for the session. BenchFlight never chains onto another
+disables VIrage for the session. VIrage never chains onto another
 tool's hook.
 
 ## 6. Hooks (`hook.rs`)
@@ -144,7 +144,7 @@ patch is written by `patch_code`, which follows these rules:
   to patch. A thread whose registers cannot be read counts as "maybe inside"
   and the patch is retried.
 - **The entry bytes are compared again while all other threads are
-  stopped.** If another tool patched the entry after BenchFlight's own check,
+  stopped.** If another tool patched the entry after VIrage's own check,
   the result is `Changed` and nothing is written.
 - **Nothing in the suspended window allocates or takes a lock.** A suspended
   thread may hold the heap lock. All buffers, including the 16-byte-aligned
@@ -335,7 +335,7 @@ triggered in the reference's logs (known limit, `docs/AUDIT.md`).
 
 **Frame generation without a hook.** `dxgi.dll` logs `Present_Start`
 (event 42) and `PresentMultiplaneOverlay_Start` (event 55) for every
-present, provider `Microsoft-Windows-DXGI`. BenchFlight runs a real-time
+present, provider `Microsoft-Windows-DXGI`. VIrage runs a real-time
 ETW session filtered to its own process ID. It counts the presents of the
 busiest swap chain in the measured window `(start, end]` and divides them by
 the title frames. A ratio ≥ 1.5 means frame generation is on, with the
@@ -442,7 +442,7 @@ every member except display calibration and the adapter and monitor choice
 - The label reads, for example, `1440p | Render 1706x960 | Base:X | RT:Low |
   Hair:High | MB:Off | FG:Off | cfg#...`.
 
-**Presets** (`preset` in `BenchFlight.ini`).
+**Presets** (`preset` in `VIrage.ini`).
 
 | Preset | Output | Base profile |
 |---|---|---|
@@ -511,7 +511,7 @@ rules above:
   (`FUN_142244BF0`) with a complete settings block, which also holds
   pointers and a string the reader does not decode. It also means running
   the listeners of the apply. Which of the title's paths then write the
-  settings file was not verified, and BenchFlight must never write it.
+  settings file was not verified, and VIrage must never write it.
 - **Writing the block directly.** This would bypass the apply. The output
   and scaling globals and the renderer would keep the old values while the
   block showed the new ones.
@@ -523,9 +523,9 @@ Each run writes three files, atomically (temp file plus rename):
 - `run_NN.csv`: `# key: value` meta lines, then `frame_idx, elapsed_ms,
   dt_ms, inst_fps, pos_x, pos_y, pos_z, sys_pause, live`, one row per
   measured frame.
-- `run_NN.json`: schema `benchflight.run` version 1, documented in
-  `docs/schema/run.v1.schema.json`. A unit test keeps the schema file and
-  the validator in step.
+- `run_NN.json`: schema `virage.run` version 1 (legacy `benchflight.run`
+  accepted across 1.x), documented in `docs/schema/run.v1.schema.json`. A
+  unit test keeps the schema file and the validator in step.
 - `run_NN.txt`: a short plain-text summary.
 
 The CSV is written first and parsed back. The statistics in the JSON are
@@ -632,15 +632,15 @@ the hashes do not claim to be a signature.
     element, and the elements are built with `createElementNS`, never from
     markup.
   - The graphic ends with one line at the bottom right, and the page
-    footer shows the same line: `BenchFlight v<version> · verified against
-    raw CSV & SHA-256` next to `github.com/fixafail/BenchFlight`, in plain
+    footer shows the same line: `VIrage v<version> · verified against
+    raw CSV & SHA-256` next to `github.com/VIrage-bench/VIrage`, in plain
     type without outline or effects. The claim is printed only when every
     run file of the page passed the verifier; otherwise the line says how
     many failed or were not checked.
 
 ## 11. Privacy
 
-Nothing BenchFlight writes names another process, a window or a user.
+Nothing VIrage writes names another process, a window or a user.
 
 - **Sources.** The background sampler uses only APIs that return IDs and
   numbers. A source-scan unit test (`asi/src/privacy.rs`) reads every
@@ -851,7 +851,7 @@ never the benchmark.
 |---|---|---|
 | array of the active script threads (pointer) | `0x149DF7858` | the scheduler loop |
 | number of entries (`u16`) | `0x149DF7860` | the scheduler loop |
-| camera director (pointer) | `0x1499FECF0` | the getter; BenchFlight calls `RENDER_SCRIPT_CAMS` only when it holds a plausible pointer (above `0x10000`, a user-mode address, 8-byte aligned) |
+| camera director (pointer) | `0x1499FECF0` | the getter; VIrage calls `RENDER_SCRIPT_CAMS` only when it holds a plausible pointer (above `0x10000`, a user-mode address, 8-byte aligned) |
 
 `joaat("story000")` gives `0x5B5EEFFE`, the hash the reference names
 `STORY000_THREAD`.
