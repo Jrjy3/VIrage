@@ -211,7 +211,7 @@
         "of": {
           "type": "integer",
           "minimum": 0,
-          "description": "measured runs planned for the whole series (BENCHFLIGHT_SERIES_RUNS in the runner's fresh-process mode, else measured_runs); 0 in a process that flies only the prewarm run"
+          "description": "measured runs planned for the whole series (VIRAGE_SERIES_RUNS in the runner's fresh-process mode, else measured_runs); 0 in a process that flies only the prewarm run"
         },
         "series_id": {
           "type": "string",

@@ -29,7 +29,7 @@ pub enum RunMode {
     /// warm shader/asset cache.
     RestartAfterPrewarm,
     /// Optional prewarm-only process first, then one fresh port process per
-    /// measured run (`BENCHFLIGHT_RUN_INDEX=1..=N`).
+    /// measured run (`VIRAGE_RUN_INDEX=1..=N`).
     FreshProcessPerRun,
 }
 
@@ -157,7 +157,7 @@ impl PortProfile {
 }
 
 /// Benchmark run configuration edited in the GUI and converted to both
-/// `VIrage.ini` and `BENCHFLIGHT_*` process overrides.
+/// `VIrage.ini` and `VIRAGE_*` process overrides.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunSettings {
     pub route: String,
@@ -195,7 +195,7 @@ impl Default for RunSettings {
     }
 }
 
-/// Sanitizes free-form text into a valid `VIrage.ini` / `BENCHFLIGHT_LABEL`
+/// Sanitizes free-form text into a valid `VIrage.ini` / `VIRAGE_LABEL`
 /// token (`[A-Za-z0-9_.-]{0,48}`, no leading/trailing `.`).
 pub fn sanitize_label(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(48));

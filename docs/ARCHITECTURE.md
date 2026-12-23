@@ -257,7 +257,7 @@ game process (`first_flight_in_process`); the series summary lists such
 measured runs as `cold_start_runs`, with a warning, because the title's
 caches started cold.
 
-In harness mode (`auto_start`, `BENCHFLIGHT_AUTO=1`) the series starts once
+In harness mode (`auto_start`, `VIRAGE_AUTO=1`) the series starts once
 the world has been live for `auto_start_delay_s`. The wait for a live world
 has no limit of its own: the outer harness's timeout ends a session whose
 world never comes up, and the log notes every minute of waiting. With
@@ -267,14 +267,14 @@ the route copy, the series summary or `report.html`) or 22 `setup_failed`. These
 ([Failure codes](failures.md)): a launcher reads the same table either way.
 
 A series can also be flown with one process per run (the runner's "fresh
-process" mode). Each process gets `BENCHFLIGHT_SERIES_DIR` (the shared
-folder), `BENCHFLIGHT_RUN_INDEX` (its first run number) and
-`BENCHFLIGHT_SERIES_RUNS` (the runs of the whole series, written as
+process" mode). Each process gets `VIRAGE_SERIES_DIR` (the shared
+folder), `VIRAGE_RUN_INDEX` (its first run number) and
+`VIRAGE_SERIES_RUNS` (the runs of the whole series, written as
 `run.of`). Every process writes the series summary and `report.html` over
 all run files of the folder, so the last one leaves the summary of the
 whole series. A process that flies only the prewarm run
-(`BENCHFLIGHT_RUNS=0` + `BENCHFLIGHT_WARMUP_RUNS=1`) exits by that run's
-validity; it gets `BENCHFLIGHT_SERIES_DIR` and `BENCHFLIGHT_SERIES_RUNS`
+(`VIRAGE_RUNS=0` + `VIRAGE_WARMUP_RUNS=1`) exits by that run's
+validity; it gets `VIRAGE_SERIES_DIR` and `VIRAGE_SERIES_RUNS`
 too, because every document of a series names the same `run.of` and the
 verifier fails a folder whose documents disagree.
 

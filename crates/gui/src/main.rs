@@ -70,7 +70,7 @@ VIrage-App resolve-track <track.toml> [--json]
 VIrage-App check-ini <VIrage.ini>
     Prints every setting as BenchFlight reads the file (defaults filled in) and
     a warning for every line it does not accept. Exit code 1 with warnings.
-    BENCHFLIGHT_* environment variables are not applied here.
+    VIRAGE_* (and legacy BENCHFLIGHT_*) environment variables are not applied here.
 
 VIrage-App check-idle [--timeout <secs>] [--interval-ms <ms>] [--consecutive <n>]
                              [--max-cpu <pct>] [--max-gpu <pct>] [--max-vram-mib <mib>]

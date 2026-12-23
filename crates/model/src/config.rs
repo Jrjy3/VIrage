@@ -81,7 +81,7 @@ pub struct Config {
     /// How long the worker looks for the title image before giving up.
     pub image_wait_s: f64,
     /// Measured runs per series (1..=100) in one game session. `0` is only
-    /// accepted from `BENCHFLIGHT_RUNS` together with a prewarm run (the
+    /// accepted from `VIRAGE_RUNS` together with a prewarm run (the
     /// runner's prewarm-only process before a restart).
     pub measured_runs: u32,
     /// Prewarm runs (0 or 1) flown before the measured runs and never
@@ -98,14 +98,14 @@ pub struct Config {
     /// Post-run non-invasive verification snapshots at fixed route poses
     /// (captured after the measured window closes; never hooks DXGI/D3D12).
     pub proof_screenshots: bool,
-    /// Environment only (`BENCHFLIGHT_SERIES_DIR`): write runs straight into
+    /// Environment only (`VIRAGE_SERIES_DIR`): write runs straight into
     /// this folder and leave the series summary to the runner (used by the
     /// runner's "fresh process per run" mode).
     pub series_dir: Option<PathBuf>,
-    /// Environment only (`BENCHFLIGHT_RUN_INDEX`): number of the first run
+    /// Environment only (`VIRAGE_RUN_INDEX`): number of the first run
     /// written by this process (1-based).
     pub first_run_index: u32,
-    /// Environment only (`BENCHFLIGHT_SERIES_RUNS`): measured runs of the
+    /// Environment only (`VIRAGE_SERIES_RUNS`): measured runs of the
     /// whole series when the runner flies them in several processes
     /// (`run.of` and the series summary's `runs_planned`).
     pub series_runs: Option<u32>,
@@ -214,9 +214,10 @@ fn sane_rel_path(v: &str) -> Option<PathBuf> {
     ok.then(|| PathBuf::from(v))
 }
 
-/// `BENCHFLIGHT_SERIES_DIR`: an absolute path on a local drive (`X:\...` or
-/// `X:/...`), without `..`; network, device, rooted and drive-relative paths
-/// are refused. Evaluated host-independently so Windows and Linux agree.
+/// `VIRAGE_SERIES_DIR` (or legacy `BENCHFLIGHT_SERIES_DIR`): an absolute path
+/// on a local drive (`X:\...` or `X:/...`), without `..`; network, device,
+/// rooted and drive-relative paths are refused. Evaluated host-independently so
+/// Windows and Linux agree.
 pub fn local_absolute_dir(v: &str) -> Option<PathBuf> {
     let v = v.trim();
     let b = v.as_bytes();
@@ -369,63 +370,92 @@ impl Config {
         .is_some()
     }
 
-    /// `BENCHFLIGHT_AUTO=1`, `BENCHFLIGHT_EXIT=1`, `BENCHFLIGHT_ROUTE`,
-    /// `BENCHFLIGHT_OUTPUT`, `BENCHFLIGHT_LABEL`, `BENCHFLIGHT_RUNS` (measured
-    /// runs, 0 = prewarm only), `BENCHFLIGHT_WARMUP_RUNS`,
-    /// `BENCHFLIGHT_PRESET` and `BENCHFLIGHT_OVERLAY` override the INI;
-    /// `BENCHFLIGHT_SERIES_DIR` (absolute), `BENCHFLIGHT_RUN_INDEX` and
-    /// `BENCHFLIGHT_SERIES_RUNS` exist only as environment variables (for a
+    /// `VIRAGE_AUTO=1`, `VIRAGE_EXIT=1`, `VIRAGE_ROUTE`, `VIRAGE_OUTPUT`,
+    /// `VIRAGE_LABEL`, `VIRAGE_RUNS` (measured runs, 0 = prewarm only),
+    /// `VIRAGE_WARMUP_RUNS`, `VIRAGE_PRESET` and `VIRAGE_OVERLAY` override
+    /// the INI; `VIRAGE_SERIES_DIR` (absolute), `VIRAGE_RUN_INDEX` and
+    /// `VIRAGE_SERIES_RUNS` exist only as environment variables (for a
     /// series flown in several processes).
+    ///
+    /// Legacy `BENCHFLIGHT_*` names are accepted as aliases whenever the
+    /// corresponding `VIRAGE_*` variable is unset or blank (#49: write the
+    /// new name, read both), emitting one warning naming the legacy keys.
     pub fn apply_env(&mut self, get: impl Fn(&str) -> Option<String>, warnings: &mut Vec<String>) {
-        if let Some(v) = get("BENCHFLIGHT_SERIES_DIR").filter(|v| !v.trim().is_empty()) {
+        let mut legacy_used: Vec<&'static str> = Vec::new();
+        let mut read_env =
+            |primary: &'static str, legacy: &'static str| -> Option<(&'static str, String)> {
+                if let Some(v) = get(primary).filter(|v| !v.trim().is_empty()) {
+                    return Some((primary, v));
+                }
+                if let Some(v) = get(legacy).filter(|v| !v.trim().is_empty()) {
+                    legacy_used.push(legacy);
+                    return Some((legacy, v));
+                }
+                None
+            };
+
+        if let Some((var, v)) = read_env("VIRAGE_SERIES_DIR", "BENCHFLIGHT_SERIES_DIR") {
             match local_absolute_dir(&v) {
                 Some(p) => self.series_dir = Some(p),
-                None => warnings.push(
-                    "environment BENCHFLIGHT_SERIES_DIR ignored (must be an absolute folder on a local drive, without `..`)"
-                        .into(),
-                ),
+                None => warnings.push(format!(
+                    "environment {var} ignored (must be an absolute folder on a local drive, without `..`)"
+                )),
             }
         }
-        if let Some(v) = get("BENCHFLIGHT_RUN_INDEX").filter(|v| !v.trim().is_empty()) {
+        if let Some((var, v)) = read_env("VIRAGE_RUN_INDEX", "BENCHFLIGHT_RUN_INDEX") {
             match v.trim().parse::<u32>() {
                 Ok(n) if (1..=9999).contains(&n) => self.first_run_index = n,
-                _ => warnings.push("environment BENCHFLIGHT_RUN_INDEX ignored (1 to 9999)".into()),
+                _ => warnings.push(format!("environment {var} ignored (1 to 9999)")),
             }
         }
-        if let Some(v) = get("BENCHFLIGHT_SERIES_RUNS").filter(|v| !v.trim().is_empty()) {
+        if let Some((var, v)) = read_env("VIRAGE_SERIES_RUNS", "BENCHFLIGHT_SERIES_RUNS") {
             match v.trim().parse::<u32>() {
                 Ok(n) if (1..=MAX_RUNS).contains(&n) => self.series_runs = Some(n),
-                _ => warnings.push(format!("environment BENCHFLIGHT_SERIES_RUNS ignored (1 to {MAX_RUNS})")),
+                _ => warnings.push(format!("environment {var} ignored (1 to {MAX_RUNS})")),
             }
         }
-        if let Some(v) = get("BENCHFLIGHT_RUNS").filter(|v| !v.trim().is_empty()) {
+        if let Some((var, v)) = read_env("VIRAGE_RUNS", "BENCHFLIGHT_RUNS") {
             match v.trim().parse::<u32>() {
                 Ok(n) if n <= MAX_RUNS => self.measured_runs = n,
-                _ => warnings.push(format!("environment BENCHFLIGHT_RUNS ignored (0 to {MAX_RUNS})")),
+                _ => warnings.push(format!("environment {var} ignored (0 to {MAX_RUNS})")),
             }
         }
-        for (var, key) in [
-            ("BENCHFLIGHT_WARMUP_RUNS", "warmup_runs"),
-            ("BENCHFLIGHT_AUTO", "auto_start"),
-            ("BENCHFLIGHT_EXIT", "exit_after_run"),
-            ("BENCHFLIGHT_ROUTE", "route"),
-            ("BENCHFLIGHT_OUTPUT", "output_dir"),
-            ("BENCHFLIGHT_LABEL", "label"),
-            ("BENCHFLIGHT_PRESET", "preset"),
-            ("BENCHFLIGHT_OVERLAY", "overlay"),
-            ("BENCHFLIGHT_SNAPSHOTS", "proof_screenshots"),
-            ("BENCHFLIGHT_STRICT_SYS_PAUSE", "strict_sys_pause"),
-            ("BENCHFLIGHT_MAX_STREAMING_PAUSE_MS", "max_streaming_pause_ms"),
-            ("BENCHFLIGHT_BETWEEN_RUNS_PAUSE_S", "between_runs_pause_s"),
+        for (primary, legacy, key) in [
+            ("VIRAGE_WARMUP_RUNS", "BENCHFLIGHT_WARMUP_RUNS", "warmup_runs"),
+            ("VIRAGE_AUTO", "BENCHFLIGHT_AUTO", "auto_start"),
+            ("VIRAGE_EXIT", "BENCHFLIGHT_EXIT", "exit_after_run"),
+            ("VIRAGE_ROUTE", "BENCHFLIGHT_ROUTE", "route"),
+            ("VIRAGE_OUTPUT", "BENCHFLIGHT_OUTPUT", "output_dir"),
+            ("VIRAGE_LABEL", "BENCHFLIGHT_LABEL", "label"),
+            ("VIRAGE_PRESET", "BENCHFLIGHT_PRESET", "preset"),
+            ("VIRAGE_OVERLAY", "BENCHFLIGHT_OVERLAY", "overlay"),
+            ("VIRAGE_SNAPSHOTS", "BENCHFLIGHT_SNAPSHOTS", "proof_screenshots"),
+            ("VIRAGE_STRICT_SYS_PAUSE", "BENCHFLIGHT_STRICT_SYS_PAUSE", "strict_sys_pause"),
+            (
+                "VIRAGE_MAX_STREAMING_PAUSE_MS",
+                "BENCHFLIGHT_MAX_STREAMING_PAUSE_MS",
+                "max_streaming_pause_ms",
+            ),
+            (
+                "VIRAGE_BETWEEN_RUNS_PAUSE_S",
+                "BENCHFLIGHT_BETWEEN_RUNS_PAUSE_S",
+                "between_runs_pause_s",
+            ),
         ] {
-            if let Some(v) = get(var).filter(|v| !v.trim().is_empty())
+            if let Some((var, v)) = read_env(primary, legacy)
                 && !self.apply(key, v.trim())
             {
                 warnings.push(format!("environment {var} ignored (invalid value)"));
             }
         }
+        if !legacy_used.is_empty() {
+            warnings.push(format!(
+                "read legacy BENCHFLIGHT_* environment variable(s): {} (rename to VIRAGE_*)",
+                legacy_used.join(", ")
+            ));
+        }
         if self.measured_runs == 0 && self.warmup_runs_effective() == 0 {
-            warnings.push("BENCHFLIGHT_RUNS=0 needs BENCHFLIGHT_WARMUP_RUNS=1; flying one measured run".into());
+            warnings.push("VIRAGE_RUNS=0 needs VIRAGE_WARMUP_RUNS=1; flying one measured run".into());
             self.measured_runs = 1;
         }
     }
@@ -707,8 +737,8 @@ mod tests {
     fn the_series_folder_of_the_runner_must_be_local_and_absolute() {
         let env = |dir: &'static str, runs: &'static str| {
             move |k: &str| match k {
-                "BENCHFLIGHT_SERIES_DIR" => Some(dir.to_owned()),
-                "BENCHFLIGHT_SERIES_RUNS" => Some(runs.to_owned()),
+                "VIRAGE_SERIES_DIR" => Some(dir.to_owned()),
+                "VIRAGE_SERIES_RUNS" => Some(runs.to_owned()),
                 _ => None,
             }
         };
@@ -766,9 +796,9 @@ mod tests {
         assert_eq!(w, vec!["ini line 1: invalid value for `overlay` (kept the default)".to_owned()]);
         let mut c = Config::default();
         let mut w = Vec::new();
-        c.apply_env(|k| (k == "BENCHFLIGHT_OVERLAY").then(|| "between_runs".into()), &mut w);
+        c.apply_env(|k| (k == "VIRAGE_OVERLAY").then(|| "between_runs".into()), &mut w);
         assert_eq!((c.overlay, w.len()), (OverlayMode::BetweenRuns, 0));
-        c.apply_env(|k| (k == "BENCHFLIGHT_OVERLAY").then(|| "maybe".into()), &mut w);
+        c.apply_env(|k| (k == "VIRAGE_OVERLAY").then(|| "maybe".into()), &mut w);
         assert_eq!((c.overlay, w.len()), (OverlayMode::BetweenRuns, 1));
         for m in [OverlayMode::On, OverlayMode::BetweenRuns, OverlayMode::Off] {
             assert_eq!(OverlayMode::parse(m.key()), Some(m));
@@ -785,9 +815,9 @@ mod tests {
         assert_eq!(w.len(), 1, "an unknown profile is a warning, not a guess");
         let mut c = Config::default();
         let mut w = Vec::new();
-        c.apply_env(|k| (k == "BENCHFLIGHT_PRESET").then(|| "1440p-high".into()), &mut w);
+        c.apply_env(|k| (k == "VIRAGE_PRESET").then(|| "1440p-high".into()), &mut w);
         assert_eq!((c.preset, w.len()), (Preset::High1440, 0));
-        c.apply_env(|k| (k == "BENCHFLIGHT_PRESET").then(|| "best".into()), &mut w);
+        c.apply_env(|k| (k == "VIRAGE_PRESET").then(|| "best".into()), &mut w);
         assert_eq!((c.preset, w.len()), (Preset::High1440, 1));
     }
 
@@ -804,9 +834,9 @@ mod tests {
         let mut w = Vec::new();
         c.apply_env(
             |k| match k {
-                "BENCHFLIGHT_SERIES_DIR" => Some(r"D:\Runs\ab-01".into()),
-                "BENCHFLIGHT_RUN_INDEX" => Some("3".into()),
-                "BENCHFLIGHT_RUNS" => Some("2".into()),
+                "VIRAGE_SERIES_DIR" => Some(r"D:\Runs\ab-01".into()),
+                "VIRAGE_RUN_INDEX" => Some("3".into()),
+                "VIRAGE_RUNS" => Some("2".into()),
                 _ => None,
             },
             &mut w,
@@ -817,8 +847,8 @@ mod tests {
         let mut c = Config::default();
         c.apply_env(
             |k| match k {
-                "BENCHFLIGHT_SERIES_DIR" => Some(r"relative\dir".into()),
-                "BENCHFLIGHT_RUN_INDEX" => Some("0".into()),
+                "VIRAGE_SERIES_DIR" => Some(r"relative\dir".into()),
+                "VIRAGE_RUN_INDEX" => Some("0".into()),
                 _ => None,
             },
             &mut w,
@@ -847,8 +877,8 @@ mod tests {
         let (mut c, mut w) = (Config::default(), Vec::new());
         c.apply_env(
             |k| match k {
-                "BENCHFLIGHT_RUNS" => Some("0".into()),
-                "BENCHFLIGHT_WARMUP_RUNS" => Some("1".into()),
+                "VIRAGE_RUNS" => Some("0".into()),
+                "VIRAGE_WARMUP_RUNS" => Some("1".into()),
                 _ => None,
             },
             &mut w,
@@ -859,18 +889,19 @@ mod tests {
         let mut c = Config::default();
         c.apply_env(
             |k| match k {
-                "BENCHFLIGHT_RUNS" => Some("2".into()),
-                "BENCHFLIGHT_RUN_INDEX" => Some("1".into()),
-                "BENCHFLIGHT_WARMUP_RUNS" => Some("0".into()),
+                "VIRAGE_RUNS" => Some("2".into()),
+                "VIRAGE_RUN_INDEX" => Some("1".into()),
+                "VIRAGE_WARMUP_RUNS" => Some("0".into()),
                 _ => None,
             },
             &mut w,
         );
         assert_eq!(c.run_plan(), vec![Measured(1), Measured(2)]);
         // Nothing to fly is corrected to one measured run, with a warning.
-        let mut c = Config::default();
-        c.apply_env(|k| (k == "BENCHFLIGHT_RUNS").then(|| "0".into()), &mut w);
-        assert_eq!((c.measured_runs, w.len()), (1, 1));
+        let (mut c, mut w) = (Config::default(), Vec::new());
+        c.apply_env(|k| (k == "VIRAGE_RUNS").then(|| "0".into()), &mut w);
+        assert_eq!(c.measured_runs, 1);
+        assert_eq!(w, ["VIRAGE_RUNS=0 needs VIRAGE_WARMUP_RUNS=1; flying one measured run"]);
         assert_eq!((Prewarm.stem(), Prewarm.index()), ("prewarm".to_owned(), 0));
         assert_eq!((Measured(2).stem(), Measured(2).index()), ("run_02".to_owned(), 2));
     }
@@ -920,10 +951,10 @@ mod tests {
         let mut w = Vec::new();
         c.apply_env(
             |k| match k {
-                "BENCHFLIGHT_AUTO" => Some("1".into()),
-                "BENCHFLIGHT_EXIT" => Some("true".into()),
-                "BENCHFLIGHT_LABEL" => Some("bad label!".into()),
-                "BENCHFLIGHT_OUTPUT" => Some("  ".into()),
+                "VIRAGE_AUTO" => Some("1".into()),
+                "VIRAGE_EXIT" => Some("true".into()),
+                "VIRAGE_LABEL" => Some("bad label!".into()),
+                "VIRAGE_OUTPUT" => Some("  ".into()),
                 _ => None,
             },
             &mut w,
@@ -931,6 +962,90 @@ mod tests {
         assert!(c.auto_start && c.exit_after_run);
         assert_eq!(w.len(), 1);
         assert_eq!(c.output_dir, Config::default().output_dir);
+    }
+
+    #[test]
+    fn legacy_benchflight_env_aliases_work_warn_once_and_lose_to_virage() {
+        // Legacy BENCHFLIGHT_* names still apply, emitting exactly one warning
+        // naming the legacy variables (and never echoing their values).
+        let mut c = Config::default();
+        let mut w = Vec::new();
+        c.apply_env(
+            |k| match k {
+                "BENCHFLIGHT_SERIES_DIR" => Some(r"D:\SecretPath\runs\s1".into()),
+                "BENCHFLIGHT_AUTO" => Some("1".into()),
+                "BENCHFLIGHT_EXIT" => Some("1".into()),
+                "BENCHFLIGHT_RUNS" => Some("3".into()),
+                "BENCHFLIGHT_OVERLAY" => Some("between_runs".into()),
+                "BENCHFLIGHT_LABEL" => Some("legacy-tag".into()),
+                _ => None,
+            },
+            &mut w,
+        );
+        assert_eq!(c.series_dir, Some(PathBuf::from(r"D:\SecretPath\runs\s1")));
+        assert!(c.auto_start && c.exit_after_run);
+        assert_eq!(c.measured_runs, 3);
+        assert_eq!(c.overlay, OverlayMode::BetweenRuns);
+        assert_eq!(c.label, "legacy-tag");
+        assert_eq!(w.len(), 1, "multiple legacy vars must emit one log line: {w:?}");
+        assert!(w[0].contains("BENCHFLIGHT_SERIES_DIR"), "{w:?}");
+        assert!(w[0].contains("BENCHFLIGHT_AUTO"), "{w:?}");
+        assert!(w[0].contains("VIRAGE_*"), "{w:?}");
+        assert!(!w[0].contains("SecretPath") && !w[0].contains("legacy-tag"), "never echo values: {w:?}");
+
+        // VIRAGE_* takes precedence over BENCHFLIGHT_* with no legacy warning.
+        let mut c = Config::default();
+        let mut w = Vec::new();
+        c.apply_env(
+            |k| match k {
+                "VIRAGE_OVERLAY" => Some("off".into()),
+                "BENCHFLIGHT_OVERLAY" => Some("between_runs".into()),
+                "VIRAGE_RUNS" => Some("4".into()),
+                "BENCHFLIGHT_RUNS" => Some("2".into()),
+                _ => None,
+            },
+            &mut w,
+        );
+        assert_eq!((c.overlay, c.measured_runs), (OverlayMode::Off, 4));
+        assert!(w.is_empty(), "{w:?}");
+
+        // An invalid VIRAGE_* is reported as VIRAGE_* and does not fall back to BENCHFLIGHT_*.
+        let mut c = Config::default();
+        let mut w = Vec::new();
+        c.apply_env(
+            |k| match k {
+                "VIRAGE_OVERLAY" => Some("maybe".into()),
+                "BENCHFLIGHT_OVERLAY" => Some("off".into()),
+                _ => None,
+            },
+            &mut w,
+        );
+        assert_eq!(c.overlay, OverlayMode::On);
+        assert_eq!(w, ["environment VIRAGE_OVERLAY ignored (invalid value)"]);
+
+        // Blank VIRAGE_* falls through to BENCHFLIGHT_* with the legacy warning.
+        let mut c = Config::default();
+        let mut w = Vec::new();
+        c.apply_env(
+            |k| match k {
+                "VIRAGE_OVERLAY" => Some("   ".into()),
+                "BENCHFLIGHT_OVERLAY" => Some("off".into()),
+                _ => None,
+            },
+            &mut w,
+        );
+        assert_eq!(c.overlay, OverlayMode::Off);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("BENCHFLIGHT_OVERLAY"), "{w:?}");
+
+        // Invalid legacy BENCHFLIGHT_* names the exact legacy variable in its warning.
+        let mut c = Config::default();
+        let mut w = Vec::new();
+        c.apply_env(|k| (k == "BENCHFLIGHT_OVERLAY").then(|| "maybe".into()), &mut w);
+        assert_eq!(c.overlay, OverlayMode::On);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert_eq!(w[0], "environment BENCHFLIGHT_OVERLAY ignored (invalid value)");
+        assert!(w[1].contains("BENCHFLIGHT_OVERLAY"), "{w:?}");
     }
 
     #[test]

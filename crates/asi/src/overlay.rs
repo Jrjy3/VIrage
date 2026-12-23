@@ -1033,9 +1033,15 @@ mod window {
         }
 
         /// Writes the picture as a 24-bit BMP when
-        /// `BENCHFLIGHT_OVERLAY_SNAPSHOT_DIR` names a folder (for a look by eye).
+        /// `VIRAGE_OVERLAY_SNAPSHOT_DIR` (or legacy
+        /// `BENCHFLIGHT_OVERLAY_SNAPSHOT_DIR`) names a folder (for a look by eye).
         fn snapshot(name: &str, w: i32, h: i32, px: &[u32]) {
-            let Some(dir) = std::env::var_os("BENCHFLIGHT_OVERLAY_SNAPSHOT_DIR") else { return };
+            let Some(dir) = std::env::var_os("VIRAGE_OVERLAY_SNAPSHOT_DIR")
+                .filter(|v| !v.is_empty())
+                .or_else(|| std::env::var_os("BENCHFLIGHT_OVERLAY_SNAPSHOT_DIR").filter(|v| !v.is_empty()))
+            else {
+                return;
+            };
             let row = ((w * 3 + 3) / 4 * 4) as usize;
             let size = 54 + row * h as usize;
             let mut b = Vec::with_capacity(size);
