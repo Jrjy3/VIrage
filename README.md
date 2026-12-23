@@ -7,7 +7,7 @@
 <p align="center"><sub>Two zones of the <a href="tracks/virage-reference.toml">reference track</a>: a coastal road at 180 km/h and a walk through Jason's house, both replayed the same way on every run.</sub></p>
 <p align="center"><strong>One fair, reproducible in-game benchmark across every compatibility layer — no terminal, no Python, and no save files needed.</strong></p>
 
-> **Branch note (`dev-v1`):** This is the unified **VIrage v1.0** branch consolidating [VIrage](docs/VIRAGE.md) and BenchFlight. The v1.0 rename ([#49](https://github.com/VIrage-bench/VIrage/issues/49)) is under way: player files are `VIrage.asi`, `VIrage.ini` and `VIrage\` (an old `BenchFlight.ini` is still read), and environment overrides use `VIRAGE_*` (legacy `BENCHFLIGHT_*` aliases stay accepted across 1.x); document schema IDs follow in the next step.
+> **Branch note (`dev-v1`):** This is the unified **VIrage v1.0** branch consolidating [VIrage](docs/VIRAGE.md) and BenchFlight. The v1.0 rename ([#49](https://github.com/VIrage-bench/VIrage/issues/49)) is under way: player files (`VIrage.asi`, `VIrage.ini`, `VIrage\`), environment overrides (`VIRAGE_*`), and document schemas (`virage.*`, version `1.0.0`) are live (legacy `BenchFlight.*` / `BENCHFLIGHT_*` / `benchflight.*` aliases stay accepted across 1.x); remaining UI/report text and the `#96` redesign follow in step 5.
 
 ---
 

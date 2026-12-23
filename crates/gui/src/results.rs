@@ -500,4 +500,69 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn companion_app_accepts_legacy_benchflight_0_1_folder_and_ignores_virage_0_7_run_json() {
+        let root = std::env::temp_dir().join(format!("bf-gui-legacy-v01-v07-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let legacy_dir = root.join("20261213-120000Z_city_60s_legacy");
+        let new_dir = root.join("20261223-090000Z_city_60s_v1");
+        let v07_dir = root.join("20261214T120000Z-virage07");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::create_dir_all(&new_dir).unwrap();
+        write_series_fixture(&legacy_dir, 58.0);
+        write_series_fixture(&new_dir, 64.0);
+        std::fs::create_dir_all(&v07_dir).unwrap();
+        std::fs::write(
+            v07_dir.join("run.json"),
+            r#"{"schema":2,"id":"20261214T120000Z-virage07","status":"complete","passes":[]}"#,
+        )
+        .unwrap();
+
+        // Rewrite `legacy_dir` into an authentic BenchFlight 0.1.0 series folder.
+        let mut legacy_docs = Vec::new();
+        for name in ["run_01.json", "run_02.json"] {
+            let json_path = legacy_dir.join(name);
+            let csv_path = legacy_dir.join(name.replace(".json", ".csv"));
+            let csv = std::fs::read_to_string(&csv_path)
+                .unwrap()
+                .replacen("# virage_csv: 1\n", "# benchflight_csv: 1\n", 1);
+            std::fs::write(&csv_path, &csv).unwrap();
+            let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+            doc["schema"] = serde_json::json!(virage_model::report::LEGACY_RUN_SCHEMA);
+            doc["mod"] = serde_json::json!({ "name": "BenchFlight", "version": "0.1.0" });
+            doc["integrity"]["csv_sha256"] = serde_json::json!(virage_model::report::sha256_hex(csv.as_bytes()));
+            doc["integrity"]["report_sha256"] = serde_json::json!(virage_model::report::report_sha256(&doc));
+            std::fs::write(&json_path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+            legacy_docs.push((name.to_owned(), doc));
+        }
+        let mut legacy_sum = virage_model::series::series_summary(&legacy_docs, 2, Vec::new());
+        legacy_sum["schema"] = serde_json::json!(virage_model::series::LEGACY_SERIES_SCHEMA);
+        legacy_sum["mod"] = serde_json::json!({ "name": "BenchFlight", "version": "0.1.0" });
+        legacy_sum["integrity"]["summary_sha256"] =
+            serde_json::json!(virage_model::series::summary_sha256(&legacy_sum));
+        std::fs::write(
+            legacy_dir.join("series_summary.json"),
+            serde_json::to_string_pretty(&legacy_sum).unwrap(),
+        )
+        .unwrap();
+
+        // Companion App scans the legacy BenchFlight 0.1 folder + new VIrage 1.0 folder
+        // and safely skips the VIrage 0.7 `run.json` launch folder.
+        let mut rows = scan_results_dir(&root);
+        assert_eq!(rows.len(), 2, "0.7 run.json folder must be skipped cleanly");
+        assert!(rows.iter().all(|r| r.all_passed), "{rows:#?}");
+        for r in &mut rows {
+            r.selected = true;
+        }
+        let cmp = compare_selected_settings(&rows).expect("settings comparison across 0.1 and 1.0");
+        assert!(cmp.warnings.is_empty(), "{:?}", cmp.warnings);
+
+        let out_html = root.join("mixed_report.html");
+        let outcome = generate_report_for_folders(&[legacy_dir, new_dir], &out_html).unwrap();
+        assert_eq!((outcome.passed, outcome.total, outcome.problems), (4, 4, 0));
+        assert!(out_html.is_file());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

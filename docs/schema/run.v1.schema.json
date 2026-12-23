@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/fixafail/BenchFlight/docs/schema/run.v1.schema.json",
   "title": "BenchFlight run result (run_NN.json), schema_version 1",
-  "description": "One benchmark run. Additive changes keep schema_version 1; any renamed, removed or re-typed member bumps it. Frame times are native engine frames measured with QueryPerformanceCounter at the title's camera commit (one sample per engine frame; frames added by frame generation are not counted). All frame-derived members are computed from the rows of run_NN.csv and can be recomputed with `BenchFlightRunner verify`. Metric members are null when no frame was measured. The member `definitions` repeats every definition in plain language.",
+  "description": "One benchmark run. Additive changes keep schema_version 1; any renamed, removed or re-typed member bumps it. Frame times are native engine frames measured with QueryPerformanceCounter at the title's camera commit (one sample per engine frame; frames added by frame generation are not counted). All frame-derived members are computed from the rows of run_NN.csv and can be recomputed with `VIrage-App verify`. Metric members are null when no frame was measured. The member `definitions` repeats every definition in plain language.",
   "type": "object",
   "required": [
     "schema",
@@ -172,7 +172,11 @@
   },
   "properties": {
     "schema": {
-      "const": "benchflight.run"
+      "enum": [
+        "virage.run",
+        "benchflight.run"
+      ],
+      "description": "Document schema identifier. VIrage 1.0+ writes \"virage.run\" (paired with mod.name \"VIrage\"); legacy \"benchflight.run\" documents (paired with mod.name \"BenchFlight\") remain accepted across 1.x."
     },
     "schema_version": {
       "const": 1
@@ -185,7 +189,11 @@
       ],
       "properties": {
         "name": {
-          "const": "BenchFlight"
+          "enum": [
+            "VIrage",
+            "BenchFlight"
+          ],
+          "description": "Writer product name. VIrage 1.0+ writes \"VIrage\" (paired with schema \"virage.run\"); legacy \"BenchFlight\" (paired with schema \"benchflight.run\") remains accepted across 1.x."
         },
         "version": {
           "type": "string"
@@ -596,7 +604,7 @@
         "run_already_active",
         "run_replaced"
       ],
-      "description": "null for a valid run, else why it is not comparable: one identifier from benchflight_model::reasons (listed with their meaning in the README, section When a run is INVALID)."
+      "description": "null for a valid run, else why it is not comparable: one identifier from virage_model::reasons (listed with their meaning in the README, section When a run is INVALID)."
     },
     "frames": {
       "type": "integer",
@@ -1057,7 +1065,10 @@
           "type": "string"
         },
         "excluded": {
-          "const": "the title's process (with BenchFlight inside it)"
+          "enum": [
+            "the title's process (with VIrage inside it)",
+            "the title's process (with BenchFlight inside it)"
+          ]
         },
         "interval_s": {
           "type": "number"
@@ -1667,7 +1678,7 @@
     },
     "integrity": {
       "type": "object",
-      "description": "Transparent SHA-256 values (no secret keys). report_sha256 = SHA-256 of 'benchflight.run.v1\\n' + the whole document without `notes` and without integrity.report_sha256, serialised compactly with object keys sorted by their UTF-8 bytes. Check with `BenchFlightRunner verify`.",
+      "description": "Transparent SHA-256 values (no secret keys). report_sha256 = SHA-256 of 'virage.run.v1\\n' (or 'benchflight.run.v1\\n' for legacy schema 'benchflight.run') + the whole document without `notes` and without integrity.report_sha256, serialised compactly with object keys sorted by their UTF-8 bytes. Check with `VIrage-App verify`.",
       "required": [
         "mod_sha256",
         "port_binary_sha256",
@@ -1696,7 +1707,7 @@
         "report_sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$",
-          "description": " Canonical form: the document without notes and with integrity.report_sha256 = \"\", object keys sorted by their UTF-8 bytes at every level, no whitespace, strings as JSON strings (serde_json escaping), counts as JSON integers (3) and every other number as the shortest decimal that reads back to the same 64-bit float (serde_json / ryu): 60.0, 16.6667, 0.0001, 1e-7, 1e+16; hashed as \"benchflight.run.v1\\n\" followed by that text (report::tests::canonical_numbers_are_written_as_documented)."
+          "description": "Canonical form: the document without notes and without integrity.report_sha256, object keys sorted by their UTF-8 bytes at every level, no whitespace, strings as JSON strings (serde_json escaping), counts as JSON integers (3) and every other number as the shortest decimal that reads back to the same 64-bit float (serde_json / ryu): 60.0, 16.6667, 0.0001, 1e-7, 1e+16; hashed as \"virage.run.v1\\n\" (or \"benchflight.run.v1\\n\" for legacy \"benchflight.run\" documents) followed by that text (report::tests::canonical_numbers_are_written_as_documented)."
         }
       }
     },

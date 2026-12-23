@@ -30,10 +30,33 @@
 use crate::report::StoryIntro;
 use serde_json::{Value, json};
 
-pub const SERIES_SCHEMA: &str = "benchflight.series";
+pub const SERIES_SCHEMA: &str = "virage.series";
+/// Legacy v0.1 series summary schema accepted across 1.x (#49).
+pub const LEGACY_SERIES_SCHEMA: &str = "benchflight.series";
 /// Valid runs each side needs for an A/B verdict.
 pub const MIN_RUNS_FOR_VERDICT: u64 = 2;
-pub const COMPARE_SCHEMA: &str = "benchflight.compare";
+pub const COMPARE_SCHEMA: &str = "virage.compare";
+/// Legacy v0.1 comparison schema accepted across 1.x (#49).
+pub const LEGACY_COMPARE_SCHEMA: &str = "benchflight.compare";
+
+/// True when `(schema, mod.name)` form a valid series pair (`("virage.series", "VIrage")`
+/// or legacy `("benchflight.series", "BenchFlight")`).
+pub fn series_schema_matches_mod_name(schema: &str, mod_name: &str) -> bool {
+    matches!(
+        (schema, mod_name),
+        (SERIES_SCHEMA, crate::report::MOD_NAME) | (LEGACY_SERIES_SCHEMA, crate::report::LEGACY_MOD_NAME)
+    )
+}
+
+/// True for the current `virage.series` schema or legacy `benchflight.series`.
+pub fn is_series_schema(schema: &str) -> bool {
+    matches!(schema, SERIES_SCHEMA | LEGACY_SERIES_SCHEMA)
+}
+
+/// True for the current `virage.compare` schema or legacy `benchflight.compare`.
+pub fn is_compare_schema(schema: &str) -> bool {
+    matches!(schema, COMPARE_SCHEMA | LEGACY_COMPARE_SCHEMA)
+}
 
 /// Aggregated metrics and whether a higher value is better.
 pub const METRICS: &[(&str, bool)] = &[
@@ -455,7 +478,7 @@ pub fn series_summary(runs: &[(String, Value)], runs_planned: u32, notes: Vec<St
     let mut doc = json!({
         "schema": SERIES_SCHEMA,
         "schema_version": 1,
-        "mod": { "name": "BenchFlight", "version": crate::MOD_VERSION },
+        "mod": { "name": crate::report::MOD_NAME, "version": env!("CARGO_PKG_VERSION") },
         "series_id": first.map_or(String::new(), |d| s(d, "/run/series_id")),
         "label": first.map_or(String::new(), |d| s(d, "/run/label")),
         "route": {
@@ -487,8 +510,13 @@ pub fn summary_sha256(sum: &Value) -> String {
     if let Some(i) = c.get_mut("integrity").and_then(Value::as_object_mut) {
         i.insert("summary_sha256".into(), json!(""));
     }
+    let domain = if sum.get("schema").and_then(Value::as_str) == Some(LEGACY_SERIES_SCHEMA) {
+        "benchflight.series.v1"
+    } else {
+        "virage.series.v1"
+    };
     crate::report::sha256_hex(
-        format!("benchflight.series.v1\n{}", crate::report::canonical_json(&c)).as_bytes(),
+        format!("{domain}\n{}", crate::report::canonical_json(&c)).as_bytes(),
     )
 }
 
@@ -501,7 +529,7 @@ fn fmt_opt(v: Option<f64>, d: usize) -> String {
 pub fn series_txt(sum: &Value) -> String {
     let mut t = format!(
         "BenchFlight {} series | {} | {} | host {}{}\nRuns: {} valid of {} completed ({} planned)\n",
-        crate::MOD_VERSION,
+        env!("CARGO_PKG_VERSION"),
         s(sum, "/route/name"),
         s(sum, "/series_id"),
         s(sum, "/host_exe"),
