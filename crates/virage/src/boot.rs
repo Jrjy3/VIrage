@@ -155,9 +155,32 @@ fn wrap_start_script() {
     eprintln!("virage: start-script pointer never set; prologue not refused");
 }
 
-/// Patches the title mapped at `base`. Returns false, changing nothing, on another build.
+/// Selects whether the file-save worker can be patched without taking over a
+/// code cave used by another module. `None` means the title is not the build we
+/// support; `Some(false)` is the LMB-compatible path.
+fn file_save_patch_mode(file_worker_available: bool, file_helper_available: bool) -> Option<bool> {
+    if !file_worker_available {
+        None
+    } else {
+        Some(file_helper_available)
+    }
+}
+
+/// Patches the title mapped at `base`.
+///
+/// LMB uses the title's padding as a private replacement room. That room overlaps
+/// VIrage's file-save helper, so the helper is optional: if LMB owns it, keep the
+/// startup patches and leave file writes to the title instead of aborting the
+/// complete boot patch.
 pub fn install(base: usize) -> bool {
     BASE.store(base, Ordering::Release);
+    let file_helper_available = matches(base + FILE_HELPER.0, FILE_HELPER.1);
+    let file_worker_available = matches(base + FILE_WORKER.0, FILE_WORKER.1);
+    let Some(patch_file_saves) = file_save_patch_mode(file_worker_available, file_helper_available)
+    else {
+        eprintln!("virage: file worker and helper are not the expected build; nothing patched");
+        return false;
+    };
     let sites = [
         ("phase 3 wait", PHASE3_WAIT),
         ("phase 13 wait", PHASE13_WAIT),
@@ -167,8 +190,6 @@ pub fn install(base: usize) -> bool {
         ("save catalogue", SAVE_CATALOG),
         ("xbox worker", XBOX_WORKER),
         ("xbox helper", XBOX_HELPER),
-        ("file worker", FILE_WORKER),
-        ("file helper", FILE_HELPER),
         ("HUD render", HUD_RENDER),
     ];
     // Check every site first, so another build is left entirely as it is.
@@ -178,21 +199,27 @@ pub fn install(base: usize) -> bool {
             return false;
         }
     }
+    if !patch_file_saves {
+        eprintln!(
+            "virage: file helper is occupied by another module; skipping file-save worker patch; the title's own save writes stay on"
+        );
+    }
     let written = write(base + PHASE3_WAIT.0 + 2, &JMP)
         && write(base + PHASE13_WAIT.0 + 2, &JMP)
         && write(base + SUBMIT_GRAPH.0, &NOP5)
         && write(base + SCRIPT_FADE_OUT.0, &RET)
         && write(base + SAVE_CATALOG.0, &EMPTY_CATALOG)
         && write(base + XBOX_HELPER.0, XBOX_HELPER_NEW)
-        && write(base + FILE_HELPER.0, FILE_HELPER_NEW)
         && write(base + XBOX_WORKER_NEW.0, XBOX_WORKER_NEW.1)
-        && write(base + FILE_WORKER.0, FILE_WORKER_NEW)
-        && write(base + HUD_RENDER.0, &NOP5);
+        && write(base + HUD_RENDER.0, &NOP5)
+        && (!patch_file_saves
+            || (write(base + FILE_HELPER.0, FILE_HELPER_NEW)
+                && write(base + FILE_WORKER.0, FILE_WORKER_NEW)));
     if !written {
         return false;
     }
     std::thread::spawn(wrap_start_script);
-    eprintln!("virage: startup screens, script fade-outs, saves, save writes and HUD disabled");
+    eprintln!("virage: startup screens, script fade-outs, saves and HUD disabled");
     true
 }
 
@@ -231,5 +258,13 @@ mod tests {
         // The jump past the save load still lands at the same place.
         assert_eq!(FILE_WORKER_NEW[20], 0xEB);
         assert_eq!(20 + 2 + usize::from(FILE_WORKER_NEW[21]), 67);
+    }
+
+    #[test]
+    fn an_occupied_file_helper_only_disables_the_file_save_patch() {
+        assert_eq!(file_save_patch_mode(true, true), Some(true));
+        assert_eq!(file_save_patch_mode(true, false), Some(false));
+        assert_eq!(file_save_patch_mode(false, true), None);
+        assert_eq!(file_save_patch_mode(false, false), None);
     }
 }
