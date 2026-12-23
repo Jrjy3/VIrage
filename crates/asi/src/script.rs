@@ -37,7 +37,7 @@ fn run_name(kind: Option<RunKind>) -> String {
 /// kind of flight, and it can take a carried player over.
 fn intro_note(running: &[&str], player_flight: bool) -> String {
     format!(
-        "the title's story introduction is running ({}): the title renders a much lighter scene while it runs, so this run is not comparable with runs without it{} (BenchFlight ends it only in harness mode with exit)",
+        "the title's story introduction is running ({}): the title renders a much lighter scene while it runs, so this run is not comparable with runs without it{} (VIrage ends it only in harness mode with exit)",
         running.join(", "),
         if player_flight { ", and it can take the player over during this player flight" } else { "" }
     )
@@ -188,7 +188,7 @@ impl ScriptSide {
                             Some(r) => {
                                 if let Some(owed) = r.collision_debt {
                                     self.notes.push(
-                                        "player restore failed: its collision stays off until it is on foot again, then BenchFlight switches it back on"
+                                        "player restore failed: its collision stays off until it is on foot again, then VIrage switches it back on"
                                             .to_owned(),
                                     );
                                     self.debt = Some(CollisionDebt {

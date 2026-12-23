@@ -10,7 +10,7 @@
 //! frame generator that works inside the process (DLSS frame generation,
 //! FSR frame interpolation, a port's own) presents its pictures through the
 //! real swap chain, so they are counted; the title's own frames are the
-//! camera commits BenchFlight records. Presented / title frames over the
+//! camera commits VIrage records. Presented / title frames over the
 //! measured window is the pictures each title frame became.
 //!
 //! Privacy: the session asks the provider for this process only
@@ -23,9 +23,9 @@
 //!
 //! Session names: real-time session names are machine-wide, and a session
 //! is not tied to the process that started it (it outlives a crash). Each
-//! process therefore names its session `BenchFlight Present Counter <pid>`,
+//! process therefore names its session `VIrage Present Counter <pid>`,
 //! so two game instances never stop each other's session, and before it
-//! starts one it stops only the BenchFlight sessions whose process no longer
+//! starts one it stops only the VIrage (and legacy BenchFlight) sessions whose process no longer
 //! runs. The names of other software's sessions are compared with that
 //! prefix and dropped; none is kept or logged.
 //!
@@ -66,8 +66,11 @@ pub const DXGI_PROVIDER: GUID = GUID::from_u128(0xCA11C036_0102_4A2D_A6AD_F03CFE
 /// `Present_Start` and `PresentMultiplaneOverlay_Start`.
 pub const PRESENT_START_IDS: [u16; 2] = [42, 55];
 /// Prefix of the session's name; the process ID follows after a space
-/// (`BenchFlight Present Counter 1234`).
-pub const SESSION_PREFIX: &str = "BenchFlight Present Counter";
+/// (`VIrage Present Counter 1234`).
+pub const SESSION_PREFIX: &str = "VIrage Present Counter";
+/// Legacy prefix from BenchFlight 0.1 / pre-rename builds, still recognized
+/// when cleaning up stale sessions from ended processes (#49).
+const LEGACY_SESSION_PREFIX: &str = "BenchFlight Present Counter";
 /// Sessions `QueryAllTracesW` reports at most (the system's logger limit).
 const MAX_SESSIONS: usize = 64;
 /// Room for a session or log file name in a query buffer (characters).
@@ -202,9 +205,13 @@ pub fn session_name(pid: u32) -> String {
     format!("{SESSION_PREFIX} {pid}")
 }
 
-/// The process ID in a BenchFlight session name, `None` for any other name.
+/// The process ID in a VIrage (or legacy BenchFlight) session name, `None`
+/// for any other name.
 pub fn session_pid(name: &str) -> Option<u32> {
-    let digits = name.strip_prefix(SESSION_PREFIX)?.strip_prefix(' ')?;
+    let rest = name
+        .strip_prefix(SESSION_PREFIX)
+        .or_else(|| name.strip_prefix(LEGACY_SESSION_PREFIX))?;
+    let digits = rest.strip_prefix(' ')?;
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -273,10 +280,10 @@ fn session_names() -> Vec<String> {
         .collect()
 }
 
-/// Stops the BenchFlight sessions of processes that no longer run (a game
+/// Stops the VIrage (and legacy BenchFlight) sessions of processes that no longer run (a game
 /// that crashed or was killed during a run leaves its session behind; it
 /// would hold one of the system's loggers until a reboot). Sessions of
-/// running BenchFlight processes and every other session stay untouched.
+/// running VIrage processes and every other session stay untouched.
 /// Returns how many were stopped.
 fn stop_stale_sessions(own_pid: u32) -> usize {
     let mut stopped = 0;
@@ -348,7 +355,7 @@ impl PresentTrace {
         let pid = unsafe { GetCurrentProcessId() };
         let stale = stop_stale_sessions(pid);
         if stale > 0 {
-            crate::info!("etw: stopped {stale} session(s) left behind by ended BenchFlight processes");
+            crate::info!("etw: stopped {stale} session(s) left behind by ended VIrage processes");
         }
         let name = session_name(pid);
         let wname = wide(&name);
@@ -572,16 +579,21 @@ mod tests {
 
     #[test]
     fn session_names_carry_the_process_id() {
-        assert_eq!(session_name(4242), "BenchFlight Present Counter 4242");
+        assert_eq!(session_name(4242), "VIrage Present Counter 4242");
+        assert_eq!(session_pid("VIrage Present Counter 4242"), Some(4242));
+        // Legacy sessions left by BenchFlight 0.1 / pre-rename builds are still cleaned up.
         assert_eq!(session_pid("BenchFlight Present Counter 4242"), Some(4242));
         // The name of the builds before per-process names, other software's
-        // sessions and look-alikes are never taken for a BenchFlight session.
+        // sessions and look-alikes are never taken for a VIrage session.
         for other in [
+            "VIrage Present Counter",
+            "VIrage Present Counter ",
+            "VIrage Present Counter 12a",
+            "VIrage Present Counter  12",
+            "VIrage Present Counter 99999999999",
             "BenchFlight Present Counter",
             "BenchFlight Present Counter ",
             "BenchFlight Present Counter 12a",
-            "BenchFlight Present Counter  12",
-            "BenchFlight Present Counter 99999999999",
             "NT Kernel Logger",
             "Circular Kernel Context Logger",
         ] {
@@ -700,7 +712,7 @@ mod tests {
 
         impl Window {
             pub fn new() -> Self {
-                let class = wide("BenchFlightPresentProof");
+                let class = wide("VIragePresentProof");
                 // SAFETY: plain window creation with the default procedure.
                 unsafe {
                     let instance = GetModuleHandleW(std::ptr::null());
@@ -711,7 +723,7 @@ mod tests {
                         ..std::mem::zeroed()
                     };
                     RegisterClassW(&wc);
-                    let title = wide("BenchFlight present proof");
+                    let title = wide("VIrage present proof");
                     let hwnd = CreateWindowExW(
                         0,
                         class.as_ptr(),

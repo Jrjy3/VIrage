@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Offline verification of BenchFlight results (`VIrage-App verify`).
+//! Offline verification of VIrage (and legacy BenchFlight) results (`VIrage-App verify`).
 //!
 //! What it proves: the JSON metrics (statistics, both low definitions,
 //! stutter, hitches, top spikes, cold-cache flag, route time, flown
@@ -340,7 +340,7 @@ pub fn verify_run(inp: &RunInputs<'_>) -> Verification {
     v.info(
         "route_official",
         shipped.map_or(
-            "custom route (not shipped with this BenchFlight version)".to_owned(),
+            "custom route (not shipped with this VIrage version)".to_owned(),
             |(n, _)| format!("shipped route {n}"),
         ),
     );

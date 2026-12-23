@@ -1,176 +1,388 @@
 <!DOCTYPE html>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later
-     BenchFlight offline report. One self-contained file: no network access
-     (see the Content-Security-Policy), no external scripts, fonts or images. -->
-<html lang="en">
+     VIrage offline report. One self-contained file: no network
+     access (see the Content-Security-Policy), no external scripts, fonts or
+     images. -->
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BenchFlight report</title>
+<title>VIrage Benchmark Report</title>
 <style>
+/* VIrage Brand Tokens — Obsidian Dark (default) & Chalk Light (WCAG AA/AAA) */
 .viz-root {
-  color-scheme: light;
-  --page: #f9f9f9;
-  --surface-1: #ffffff;
-  --text-primary: #191919;
-  --text-secondary: #666666;
-  --grid: #e7e7e7;
-  --axis: #c2c2c2;
-  --border: rgba(11, 11, 11, 0.10);
-  --brush: rgba(37, 125, 224, 0.14);
-  --good-text: #006c10;
-  --critical: #dc3c3d;
-  --warning: #fbb315;
-  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600;
-  --series-5: #ee7fac; --series-6: #008a17; --series-7: #6a4ce2; --series-8: #ec4647;
-}
-@media (prefers-color-scheme: dark) {
-  :root:where(:not([data-theme="light"])) .viz-root {
-    color-scheme: dark;
-    --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
-    --grid: #303030; --axis: #474747; --border: rgba(255, 255, 255, 0.10); --brush: rgba(51, 140, 237, 0.20);
-    --good-text: #53c556;
-    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
-    --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
-  }
-}
-:root[data-theme="dark"] .viz-root {
   color-scheme: dark;
-  --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
-  --grid: #303030; --axis: #474747; --border: rgba(255, 255, 255, 0.10); --brush: rgba(51, 140, 237, 0.20);
-  --good-text: #53c556;
-  --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
-  --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
+  --page: #101018;
+  --header: #14141e;
+  --surface-1: #171722;
+  --surface-2: #1e1e2c;
+  --elevated: #262638;
+  --text-primary: #f4f4ee;
+  --text-secondary: #c6c7d2;
+  --text-dim: #9698a8;
+  --grid: #262738;
+  --axis: #4b4d66;
+  --border: #2b2c3d;
+  --border-strong: #3d3e56;
+  --accent: #e0f050;
+  --accent-fill: #d8ea3e;
+  --accent-fill-hover: #e4f45a;
+  --on-accent: #101018;
+  --accent-soft: rgba(224, 240, 80, 0.12);
+  --accent-border: rgba(224, 240, 80, 0.42);
+  --brush: rgba(224, 240, 80, 0.16);
+  --good-text: #58e08c;
+  --good-soft: rgba(88, 224, 140, 0.12);
+  --good-border: rgba(88, 224, 140, 0.36);
+  --critical: #ff8e8e;
+  --critical-fill: #c62828;
+  --critical-soft: rgba(255, 142, 142, 0.13);
+  --critical-border: rgba(255, 142, 142, 0.38);
+  --warning: #f6c445;
+  --warning-soft: rgba(246, 196, 69, 0.13);
+  --warning-border: rgba(246, 196, 69, 0.38);
+  --purple: #c4a7ff;
+  --series-1: #e0f050; --series-2: #38bdf8; --series-3: #ff7a59; --series-4: #c084fc;
+  --series-5: #58e08c; --series-6: #f6c445; --series-7: #f472b6; --series-8: #2dd4bf;
+}
+:root[data-theme="light"] .viz-root {
+  color-scheme: light;
+  --page: #f4f4ee;
+  --header: #ffffff;
+  --surface-1: #ffffff;
+  --surface-2: #ecece4;
+  --elevated: #e2e2d8;
+  --text-primary: #12121a;
+  --text-secondary: #414250;
+  --text-dim: #5a5c6c;
+  --grid: #e4e4da;
+  --axis: #9c9d90;
+  --border: #d8d8ce;
+  --border-strong: #b6b7aa;
+  --accent: #435400;
+  --accent-fill: #d8ea3e;
+  --accent-fill-hover: #cde030;
+  --on-accent: #101018;
+  --accent-soft: rgba(116, 145, 0, 0.12);
+  --accent-border: rgba(67, 84, 0, 0.36);
+  --brush: rgba(67, 84, 0, 0.14);
+  --good-text: #0b6b35;
+  --good-soft: rgba(11, 107, 53, 0.10);
+  --good-border: rgba(11, 107, 53, 0.32);
+  --critical: #b31d28;
+  --critical-fill: #b31d28;
+  --critical-soft: rgba(179, 29, 40, 0.10);
+  --critical-border: rgba(179, 29, 40, 0.32);
+  --warning: #8a4b00;
+  --warning-soft: rgba(138, 75, 0, 0.10);
+  --warning-border: rgba(138, 75, 0, 0.32);
+  --purple: #5b21b6;
+  --series-1: #5e7300; --series-2: #0369a1; --series-3: #d9480f; --series-4: #7e22ce;
+  --series-5: #0d7a3e; --series-6: #b45309; --series-7: #be185d; --series-8: #0f766e;
+}
+@media (prefers-color-scheme: light) {
+  :root:where(:not([data-theme="dark"]):not([data-theme="light"])) .viz-root {
+    color-scheme: light;
+    --page: #f4f4ee; --header: #ffffff; --surface-1: #ffffff; --surface-2: #ecece4; --elevated: #e2e2d8;
+    --text-primary: #12121a; --text-secondary: #414250; --text-dim: #5a5c6c;
+    --grid: #e4e4da; --axis: #9c9d90; --border: #d8d8ce; --border-strong: #b6b7aa;
+    --accent: #435400; --accent-fill: #d8ea3e; --accent-fill-hover: #cde030; --on-accent: #101018;
+    --accent-soft: rgba(116, 145, 0, 0.12); --accent-border: rgba(67, 84, 0, 0.36); --brush: rgba(67, 84, 0, 0.14);
+    --good-text: #0b6b35; --good-soft: rgba(11, 107, 53, 0.10); --good-border: rgba(11, 107, 53, 0.32);
+    --critical: #b31d28; --critical-fill: #b31d28; --critical-soft: rgba(179, 29, 40, 0.10); --critical-border: rgba(179, 29, 40, 0.32);
+    --warning: #8a4b00; --warning-soft: rgba(138, 75, 0, 0.10); --warning-border: rgba(138, 75, 0, 0.32);
+    --purple: #5b21b6;
+    --series-1: #5e7300; --series-2: #0369a1; --series-3: #d9480f; --series-4: #7e22ce;
+    --series-5: #0d7a3e; --series-6: #b45309; --series-7: #be185d; --series-8: #0f766e;
+  }
 }
 * { box-sizing: border-box; }
 body.viz-root {
   margin: 0; background: var(--page); color: var(--text-primary);
-  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  font: 14px/1.48 "Segoe UI", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
-main { max-width: 1280px; margin: 0 auto; padding: 24px 20px 48px; }
-header { display: flex; align-items: flex-start; gap: 16px; }
-header .grow { flex: 1; }
-h1 { font-size: 22px; margin: 0 0 4px; font-weight: 650; }
-h2 { font-size: 16px; margin: 0 0 4px; font-weight: 650; }
-.sub, .hint, figcaption { color: var(--text-secondary); }
-.hint { font-size: 12px; margin: 0 0 10px; }
-.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; margin-top: 16px; }
-.controls { display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; margin-top: 16px; }
-.controls label { display: inline-flex; gap: 6px; align-items: center; color: var(--text-secondary); }
+.topbar {
+  background: var(--header);
+  border-bottom: 1px solid var(--border);
+  position: sticky; top: 0; z-index: 8;
+}
+.topbar-inner {
+  max-width: 1280px; margin: 0 auto; padding: 12px 20px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px;
+}
+.brand { display: flex; align-items: center; gap: 10px; flex: 1 1 320px; min-width: 0; }
+.brand-emblem { flex: 0 0 auto; display: block; border-radius: 7px; }
+.brand-text { min-width: 0; }
+.brand-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 0; font-size: 18px; line-height: 1.2; }
+.wordmark { font-weight: 800; letter-spacing: -0.02em; }
+.wordmark-vi { color: var(--accent); }
+.wordmark-rage { color: var(--text-primary); }
+.brand-tag {
+  font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase;
+  color: var(--text-dim); padding: 2px 7px; border-radius: 4px;
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+.sub { color: var(--text-dim); font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+.seg {
+  display: inline-flex; padding: 2px; gap: 2px;
+  background: var(--page); border: 1px solid var(--border); border-radius: 7px;
+}
+.seg button {
+  border: 0; background: transparent; color: var(--text-secondary);
+  font-size: 12.5px; font-weight: 600; padding: 5px 12px; border-radius: 5px;
+  transition: background 120ms ease, color 120ms ease;
+}
+.seg button:hover { background: var(--elevated); color: var(--text-primary); }
+.seg button[aria-pressed="true"] {
+  background: var(--accent-fill); color: var(--on-accent); font-weight: 700;
+}
+main { max-width: 1280px; margin: 0 auto; padding: 18px 20px 48px; }
+h2 { font-size: 15.5px; margin: 0 0 4px; font-weight: 650; letter-spacing: -0.01em; display: inline-flex; align-items: center; gap: 7px; }
+.hint, figcaption { color: var(--text-dim); }
+.hint { font-size: 12.5px; margin: 0 0 12px; }
+.card {
+  background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 8px; padding: 16px 18px; margin-top: 14px;
+}
+.card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; margin-bottom: 4px; }
+.verdict-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+  padding: 11px 14px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface-1); margin-bottom: 14px;
+}
+.verdict-bar.is-good { background: var(--good-soft); border-color: var(--good-border); }
+.verdict-bar.is-bad { background: var(--critical-soft); border-color: var(--critical-border); }
+.verdict-bar.is-warn { background: var(--warning-soft); border-color: var(--warning-border); }
+.verdict-pill {
+  font-size: 11.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+  padding: 3px 9px; border-radius: 999px; white-space: nowrap;
+  background: var(--surface-2); color: var(--text-primary); border: 1px solid var(--border);
+}
+.verdict-bar.is-good .verdict-pill { background: var(--good-soft); color: var(--good-text); border-color: var(--good-border); }
+.verdict-bar.is-bad .verdict-pill { background: var(--critical-soft); color: var(--critical); border-color: var(--critical-border); }
+.verdict-bar.is-warn .verdict-pill { background: var(--warning-soft); color: var(--warning); border-color: var(--warning-border); }
+.verdict-msg { font-size: 13px; color: var(--text-primary); font-weight: 500; flex: 1 1 280px; }
+.verdict-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chip {
+  font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+  background: var(--surface-2); color: var(--text-secondary); border: 1px solid var(--border);
+  white-space: nowrap;
+}
+.chip.good { color: var(--good-text); background: var(--good-soft); border-color: var(--good-border); }
+.chip.bad { color: var(--critical); background: var(--critical-soft); border-color: var(--critical-border); }
+.chip.accent { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-border); }
+.kpi-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px; margin-bottom: 2px;
+}
+.kpi {
+  position: relative; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 8px; padding: 14px 15px 12px; overflow: hidden;
+}
+.kpi::before {
+  content: ""; position: absolute; left: 12px; right: 12px; top: 0; height: 2.5px;
+  border-radius: 0 0 2px 2px; background: var(--kpi-accent, var(--accent));
+}
+.kpi-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+.kpi-label {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+  color: var(--text-dim); display: inline-flex; align-items: center; gap: 5px;
+}
+.kpi-val { font-size: 24px; font-weight: 750; line-height: 1.15; font-variant-numeric: tabular-nums; color: var(--text-primary); }
+.kpi-sub { font-size: 12px; color: var(--text-secondary); margin-top: 4px; font-variant-numeric: tabular-nums; }
+.help-tip {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; border-radius: 50%;
+  border: 1px solid var(--border); color: var(--text-dim);
+  font-size: 10px; font-weight: 700; line-height: 1; cursor: help; flex: 0 0 auto;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+.help-tip:hover, .help-tip:focus {
+  border-color: var(--accent-border); color: var(--accent); background: var(--accent-soft); outline: none;
+}
+.simple-cta {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 10px 16px; margin-top: 14px; padding: 12px 16px;
+  border-radius: 8px; border: 1px dashed var(--border-strong); background: var(--surface-2);
+}
+.simple-cta span { color: var(--text-secondary); font-size: 13px; }
+.controls {
+  display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center;
+  margin-top: 14px; padding: 11px 14px;
+  background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px;
+}
+.controls label { display: inline-flex; gap: 7px; align-items: center; color: var(--text-secondary); font-size: 13px; }
 select, button {
-  font: inherit; color: var(--text-primary); background: var(--surface-1);
-  border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px;
+  font: inherit; font-size: 13px; color: var(--text-primary); background: var(--surface-2);
+  border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px;
 }
-button { cursor: pointer; }
-button[aria-pressed="true"] { border-color: var(--text-secondary); font-weight: 600; }
-.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 4px 0 8px; }
-.key { display: inline-flex; align-items: center; gap: 6px; }
-.swatch { display: inline-block; width: 16px; height: 0; border-top: 2px solid; border-radius: 2px; }
+button { cursor: pointer; font-weight: 600; transition: background 120ms ease, border-color 120ms ease; }
+button:hover { background: var(--elevated); border-color: var(--border-strong); }
+button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button[aria-pressed="true"] { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); }
+button.btn-primary {
+  background: var(--accent-fill); color: var(--on-accent); border-color: var(--accent-fill); font-weight: 700;
+}
+button.btn-primary:hover { background: var(--accent-fill-hover); border-color: var(--accent-fill-hover); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 4px 0 10px; font-size: 13px; }
+.key { display: inline-flex; align-items: center; gap: 7px; }
+.swatch { display: inline-block; width: 16px; height: 0; border-top: 2.5px solid; border-radius: 2px; }
 .chart { position: relative; width: 100%; }
 .chart canvas { position: absolute; left: 0; top: 0; }
 .chart canvas:last-child { cursor: crosshair; outline: none; }
-.chart canvas:last-child:focus-visible { box-shadow: 0 0 0 2px var(--axis); border-radius: 4px; }
+.chart canvas:last-child:focus-visible { box-shadow: 0 0 0 2px var(--accent); border-radius: 4px; }
 .panel + .panel { margin-top: 10px; }
 .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 12px 24px; }
-table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
-th, td { text-align: right; padding: 5px 10px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 13px; }
+th, td { text-align: right; padding: 7px 10px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
 th:first-child, td:first-child { text-align: left; }
-th { color: var(--text-secondary); font-weight: 600; }
+th { color: var(--text-dim); font-weight: 650; font-size: 12px; letter-spacing: 0.02em; }
 td.l, th.l { text-align: left; }
-caption { text-align: left; font-weight: 600; padding: 14px 0 4px; }
+tbody tr:nth-child(even) { background: rgba(128, 128, 148, 0.04); }
+caption { text-align: left; font-weight: 650; padding: 14px 0 6px; color: var(--text-primary); }
 tbody tr.click { cursor: pointer; }
 tbody tr.click:hover, tbody tr.click:focus { background: var(--brush); outline: none; }
-.good { color: var(--good-text); font-weight: 600; }
-.bad { color: var(--critical); font-weight: 600; }
-.muted { color: var(--text-secondary); }
-.scroll { overflow-x: auto; }
-.warnings { margin: 8px 0 0; padding-left: 18px; }
-.banner { background: var(--critical); color: #ffffff; padding: 10px 14px; border-radius: 8px; margin-top: 12px; }
-dl.defs { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
-dl.defs dt { font-weight: 600; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
-dl.defs dd { margin: 0; color: var(--text-secondary); }
-.tip {
-  position: fixed; z-index: 10; pointer-events: none; min-width: 180px; max-width: 420px;
-  background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border);
-  border-radius: 8px; padding: 8px 10px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18); font-size: 12px;
+.good { color: var(--good-text); font-weight: 650; }
+.bad { color: var(--critical); font-weight: 650; }
+.muted { color: var(--text-dim); }
+.scroll { overflow-x: auto; max-width: 100%; }
+#compare th, #compare td { white-space: normal; }
+#compare th:first-child, #compare td:first-child { min-width: 165px; }
+.warnings { margin: 10px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.warnings:empty { display: none; }
+.warnings li {
+  padding: 7px 11px; border-radius: 6px; font-size: 12.5px;
+  background: var(--warning-soft); border: 1px solid var(--warning-border); color: var(--warning);
 }
-.tip .head { color: var(--text-secondary); margin-bottom: 4px; }
+.banner { background: var(--critical-fill); color: #ffffff; padding: 10px 14px; border-radius: 6px; margin-bottom: 14px; font-weight: 600; }
+dl.defs { display: grid; grid-template-columns: max-content 1fr; gap: 8px 18px; margin: 0; }
+dl.defs dt { font-weight: 650; font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--accent); }
+dl.defs dd { margin: 0; color: var(--text-secondary); font-size: 13px; }
+.tip {
+  position: fixed; z-index: 20; pointer-events: none; min-width: 190px; max-width: 420px;
+  background: var(--header); color: var(--text-primary); border: 1px solid var(--border-strong);
+  border-radius: 6px; padding: 8px 11px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36); font-size: 12px;
+}
+.tip .head { color: var(--text-dim); margin-bottom: 5px; font-family: ui-monospace, Consolas, monospace; }
 .tip .row { display: flex; align-items: baseline; gap: 8px; }
 .tip .row strong { font-size: 13px; font-variant-numeric: tabular-nums; }
 .tip .row .extra { color: var(--text-secondary); }
-footer { margin-top: 24px; color: var(--text-secondary); font-size: 12px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 32px; }
+footer {
+  margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border);
+  color: var(--text-dim); font-size: 12px;
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 32px;
+}
 footer .about { flex: 1 1 420px; }
 /* The datasheet line, bottom right: plain type, no outline, no effects. */
 footer .mark { margin-left: auto; white-space: nowrap; }
-footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 18px; }
-.export { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+footer .mark .url { color: var(--text-primary); font-weight: 600; margin-left: 18px; }
+.export { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
 .graphic { margin: 0; }
-.graphic svg { display: block; width: 100%; height: auto; border: 1px solid var(--grid); }
+.graphic svg { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; }
+[hidden] { display: none !important; }
+@media (max-width: 720px) {
+  .topbar-inner, main { padding-left: 12px; padding-right: 12px; }
+  .grid2 { grid-template-columns: 1fr; }
+  dl.defs { grid-template-columns: 1fr; }
+}
 </style>
 </head>
 <body class="viz-root">
-<main>
-  <header>
-    <div class="grow">
-      <h1>BenchFlight report</h1>
-      <div class="sub" id="subtitle"></div>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <svg class="brand-emblem" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+        <rect x="0.5" y="0.5" width="31" height="31" rx="7" fill="#101018" stroke="#3d3e56"/>
+        <path d="M4.5 11.2 H9.5 L15.0 21.5 L20.0 11.2" fill="none" stroke="#e0f050" stroke-width="3.2" stroke-linecap="square" stroke-linejoin="miter"/>
+        <rect x="23.2" y="9.8" width="3.5" height="12.2" rx="1" fill="#e0f050"/>
+      </svg>
+      <div class="brand-text">
+        <h1 class="brand-title">
+          <span class="wordmark"><span class="wordmark-vi">VI</span><span class="wordmark-rage">rage</span></span>
+          <span class="brand-tag">Benchmark Report</span>
+        </h1>
+        <div class="sub" id="subtitle"></div>
+      </div>
     </div>
-    <button type="button" id="theme" title="Switch between system, light and dark theme">Theme: system</button>
-  </header>
+    <div class="header-actions">
+      <div class="seg" role="group" aria-label="Report detail level">
+        <button type="button" id="detail-simple" aria-pressed="true" title="Headline KPIs, verification status, A/B summary & shareable graphic">Simple</button>
+        <button type="button" id="detail-advanced" aria-pressed="false" title="Full interactive frame-time charts, percentiles, memory, spikes, collectors & raw runs">Advanced</button>
+      </div>
+      <button type="button" id="theme" title="Switch between dark, light and system theme">Theme: dark</button>
+    </div>
+  </div>
+</header>
+<main>
   <div id="err" class="banner" role="alert" hidden></div>
-  <div class="controls" id="controls"></div>
+  <div id="verdict-bar" class="verdict-bar"></div>
+  <div id="kpi-strip" class="kpi-grid"></div>
   <section class="card">
-    <h2>Comparison</h2>
-    <p class="hint">Mean over the valid measured runs of each side (prewarm runs excluded). A difference counts only when it is larger than the run-to-run spread of both sides. Game settings are read from the game's memory at the start and end of every measurement: FAIR MATCH only when every valid run of both sides has the same settings.</p>
+    <div class="card-head">
+      <h2>Comparison <span class="help-tip" tabindex="0" title="Mean over valid measured runs of each side (prewarm excluded). A difference counts only when it exceeds run-to-run spread on both sides.">?</span></h2>
+    </div>
+    <p class="hint">Game settings are read from memory at the start and end of every measurement: FAIR MATCH holds only when every valid run of both sides used identical graphics settings.</p>
     <div class="scroll" id="compare"></div>
     <ul class="warnings" id="warnings"></ul>
     <div class="scroll" id="settings-diff"></div>
   </section>
   <section class="card">
-    <h2>Comparison graphic</h2>
-    <p class="hint">One picture of this comparison to share: the frame times of the runs shown in the charts (with their zoom and scale), the main metrics of every side and the verification line. It takes the theme of the page.</p>
-    <div class="export"><button type="button" id="export-png">Download PNG</button><button type="button" id="export-svg">Download SVG</button></div>
+    <div class="card-head">
+      <h2>Comparison graphic</h2>
+      <div class="export">
+        <button type="button" id="export-png" class="btn-primary">Download PNG</button>
+        <button type="button" id="export-svg">Download SVG</button>
+      </div>
+    </div>
+    <p class="hint">One shareable datasheet matching the current theme: frame times of the selected runs, headline metrics per side, and the verification line.</p>
     <figure class="graphic"><svg id="bf-graphic" role="img" aria-label="Comparison graphic"></svg></figure>
   </section>
-  <section class="card">
+  <div id="simple-cta" class="simple-cta">
+    <span>Need frame-time timelines, percentile curves, VRAM/RAM graphs, worst spikes, multi-pass or collector details?</span>
+    <button type="button" id="open-advanced">Open Advanced View</button>
+  </div>
+  <div class="controls adv-only" id="controls" hidden></div>
+  <section class="card adv-only" hidden>
     <h2>Frame times (ms)</h2>
     <p class="hint">One point per native engine frame. Drag to zoom, double-click or Esc to reset. With the chart focused: arrow keys move the cursor, + / - zoom. Markers #1-#3 are the worst spikes.</p>
     <div class="legend" id="ft-legend"></div>
     <div id="ft"></div>
   </section>
-  <section class="card">
-    <h2>Frame-time percentiles (ms)</h2>
+  <section class="card adv-only" hidden>
+    <h2>Frame-time percentiles (ms) <span class="help-tip" tabindex="0" title="Sorted frame durations on a log-tail axis so P99 and P99.9 slow frames are easy to compare. Lower is smoother.">?</span></h2>
     <p class="hint">Sorted frame times; the right side is the slow tail (P99, P99.9).</p>
     <div class="legend" id="pc-legend"></div>
     <div id="pc"></div>
   </section>
-  <section class="card">
+  <section class="card adv-only" hidden>
     <h2>Memory (MB, sampled every 0.5 s during the flight)</h2>
     <p class="hint" id="mem-hint">DXGI video memory of the game process and its RAM / commit.</p>
     <div class="grid2" id="mem"></div>
   </section>
-  <section class="card">
+  <section class="card adv-only" hidden>
     <h2>Worst spikes</h2>
     <p class="hint">Click a row (or press Enter) to zoom the frame-time chart to that moment.</p>
     <div class="scroll" id="spikes"></div>
   </section>
-  <section class="card" id="passes-card" hidden>
+  <section class="card adv-only" id="passes-card" hidden>
     <h2>Multi-pass breakdown</h2>
     <p class="hint">Per-pass metrics for multi-pass tracks, aligned with each pass's QPC window.</p>
     <div class="scroll" id="passes"></div>
   </section>
-  <section class="card" id="collectors-card" hidden>
+  <section class="card adv-only" id="collectors-card" hidden>
     <h2>External collectors (metrics/*.jsonl)</h2>
     <p class="hint">Numeric series from external probes filtered to each run's half-open QPC measurement window.</p>
     <div class="scroll" id="collectors"></div>
   </section>
-  <section class="card">
+  <section class="card adv-only" hidden>
     <h2>All runs</h2>
     <p class="hint">Click a row to show that run in the charts.</p>
     <div class="scroll" id="runs"></div>
   </section>
-  <section class="card">
+  <section class="card adv-only" hidden>
     <h2>Definitions</h2>
     <dl class="defs" id="defs"></dl>
   </section>
@@ -330,9 +542,6 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
   function hideTip() { TIP.hidden = true; }
 
   // ---------- canvas line chart ----------
-  // series: [{ xs, ys, color, name }], markers: [{ x, y, color, label }],
-  // refs: [{ y, label }] (labelled hairlines), opts: { height, xFmt, yFmt, xTicks,
-  // xDom, yDom, tip(x) -> { head, rows }, onZoom(dom), onReset(), endLabels }
   function Chart(host, opts) {
     this.o = opts;
     this.wrap = el('div', { class: 'chart' });
@@ -385,15 +594,13 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
     return g;
   };
   Chart.prototype.draw = function () {
-    // Degenerate domains (one sample, flat line) still get a drawable span.
     if (!(this.xDom[1] > this.xDom[0])) this.xDom = [this.xDom[0], this.xDom[0] + 1];
     if (!(this.yDom[1] > this.yDom[0])) this.yDom = [this.yDom[0], this.yDom[0] + 1];
     this.layout();
     const g = this.ctx(this.base), p = this.pad;
-    const font = '12px system-ui, -apple-system, "Segoe UI", sans-serif';
+    const font = '12px "Segoe UI", system-ui, -apple-system, sans-serif';
     g.font = font;
     g.lineWidth = 1;
-    // y grid and tick labels
     const ys = ticks(this.yDom[0], this.yDom[1], Math.max(3, Math.floor(this.ph / 45)));
     const yd = decimals(ys.length > 1 ? ys[1] - ys[0] : 1);
     g.textAlign = 'right'; g.textBaseline = 'middle';
@@ -404,14 +611,12 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
       g.fillStyle = cssVar('--text-secondary');
       g.fillText(this.o.yFmt ? this.o.yFmt(v) : v.toFixed(yd), p.l - 8, y);
     }
-    // labelled reference hairlines (e.g. 60 / 30 fps, VRAM budget)
     for (const r of this.refs) {
       if (r.y <= this.yDom[0] || r.y >= this.yDom[1]) continue;
       const y = Math.round(this.Y(r.y)) + 0.5;
       g.strokeStyle = cssVar('--axis');
       g.beginPath(); g.moveTo(p.l, y); g.lineTo(p.l + this.pw, y); g.stroke();
     }
-    // x ticks
     const xt = this.o.xTicks ? this.o.xTicks(this.xDom) : ticks(this.xDom[0], this.xDom[1], Math.max(2, Math.floor(this.pw / 90)));
     const xd = decimals(xt.length > 1 ? xt[1] - xt[0] : 1);
     g.textAlign = 'center'; g.textBaseline = 'top'; g.fillStyle = cssVar('--text-secondary');
@@ -422,14 +627,12 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
     }
     g.strokeStyle = cssVar('--axis');
     g.beginPath(); g.moveTo(p.l, p.t + this.ph + 0.5); g.lineTo(p.l + this.pw, p.t + this.ph + 0.5); g.stroke();
-    // series lines, clipped to the plot
     g.save();
     g.beginPath(); g.rect(p.l, p.t - 1, this.pw, this.ph + 2); g.clip();
     g.lineWidth = this.o.thin ? 1.25 : 2;
     g.lineJoin = 'round'; g.lineCap = 'round';
     for (const s of this.series) { g.strokeStyle = s.color; this.line(g, s); }
     g.restore();
-    // direct labels at the right end of each line (text in text ink)
     if (this.o.endLabels && this.series.length > 1 && this.series.length <= 4) {
       const ends = [];
       for (const s of this.series) {
@@ -440,10 +643,9 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
       ends.sort(function (a, b) { return a.y - b.y; });
       for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 14) ends[i].y = ends[i - 1].y + 14;
       g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillStyle = cssVar('--text-primary');
-      g.font = '600 12px system-ui, -apple-system, "Segoe UI", sans-serif';
+      g.font = '600 12px "Segoe UI", system-ui, -apple-system, sans-serif';
       for (const e of ends) g.fillText(e.name, p.l + this.pw + 8, Math.max(p.t + 6, Math.min(p.t + this.ph - 6, e.y)));
     }
-    // reference labels on a surface plate, above the data
     g.font = font; g.textAlign = 'right'; g.textBaseline = 'middle';
     for (const r of this.refs) {
       if (r.y <= this.yDom[0] || r.y >= this.yDom[1]) continue;
@@ -453,8 +655,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
       g.fillStyle = cssVar('--text-secondary');
       g.fillText(r.label, p.l + this.pw - 6, y);
     }
-    // markers: 10 px dots with a 2 px surface ring, labelled
-    g.font = '600 12px system-ui, -apple-system, "Segoe UI", sans-serif';
+    g.font = '600 12px "Segoe UI", system-ui, -apple-system, sans-serif';
     for (const m of this.markers) {
       const x = this.X(m.x);
       if (x < p.l || x > p.l + this.pw) continue;
@@ -558,7 +759,6 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
   // ---------- data preparation ----------
   const GROUPS = DATA.groups;
   const RUNS = DATA.runs;
-  // Hitch thresholds of the statistics (ms): a frame above the first is a hitch.
   const HITCH_MS = DATA.hitch_ms || [50, 100, 250];
   for (const r of RUNS) {
     r.sorted = r.dt.slice().sort(function (a, b) { return a - b; });
@@ -577,8 +777,15 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
     }
     return all.find(function (r) { return r.dt.length; }) || null;
   }
-  const STATE = { mode: 'overlay', ymax: 'auto', xDom: null, sel: GROUPS.map(function (g, i) { return defaultRun(i); }) };
-  if (/view=side/.test(location.hash)) STATE.mode = 'side';
+  const STATE = {
+    detail: 'simple',
+    mode: 'overlay',
+    ymax: 'auto',
+    xDom: null,
+    sel: GROUPS.map(function (g, i) { return defaultRun(i); })
+  };
+  if (/view=side/.test(location.hash)) { STATE.mode = 'side'; STATE.detail = 'advanced'; }
+  if (/detail=advanced/.test(location.hash)) STATE.detail = 'advanced';
   function short(g) { return GROUPS.length > 1 ? LETTERS[g] : ''; }
   function sideName(g) { return (GROUPS.length > 1 ? LETTERS[g] + ' · ' : '') + GROUPS[g].name; }
   function selected() {
@@ -586,27 +793,89 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
     STATE.sel.forEach(function (r, g) { if (r) out.push({ g: g, r: r }); });
     return out;
   }
+  function behind(g) { return runsOf(g).filter(function (r) { return !r.prewarm && r.valid && r.verified !== false; }); }
+  function common(list, key, none, many) {
+    const seen = [];
+    for (const r of list) if (seen.indexOf(r[key]) < 0) seen.push(r[key]);
+    return seen.length === 0 ? none : seen.length === 1 ? seen[0] : many(seen.length);
+  }
+  function sideRes(g) {
+    const b = behind(g);
+    if (!b.length) return { text: 'n/a', cls: 'muted', comparable: false };
+    const seen = [];
+    let missing = false;
+    for (const r of b) {
+      if (!r.res) missing = true;
+      else if (seen.indexOf(r.res) < 0) seen.push(r.res);
+    }
+    if (!seen.length) return { text: 'n/a', cls: 'muted', comparable: false };
+    if (seen.length > 1) return { text: seen.length + ' different resolutions', cls: 'bad', comparable: false, title: seen.join(' / ') };
+    const v = seen[0];
+    if (v.indexOf('changed during run') === 0 || v.indexOf('unknown') === 0) return { text: v, cls: 'bad', comparable: false, title: v };
+    if (missing) return { text: 'partial (settings unread)', cls: 'muted', comparable: false, title: seen.join(' / ') };
+    return { text: v, cls: null, comparable: true, title: 'Internal render resolution before upscaling → applied output resolution (read from live engine memory)' };
+  }
+  function resVsA(g) {
+    const a = sideRes(0), b = sideRes(g);
+    if (!a.comparable || !b.comparable) {
+      if (a.cls === 'bad' || b.cls === 'bad') {
+        const why = a.cls === 'bad' && b.cls === 'bad'
+          ? 'A (' + a.text + ') and ' + LETTERS[g] + ' (' + b.text + ')'
+          : (a.cls === 'bad' ? 'A: ' + a.text : LETTERS[g] + ': ' + b.text);
+        return { text: '⚠ MISMATCH', cls: 'bad', title: 'Resolution issue: ' + why };
+      }
+      return { text: 'n/a', cls: 'muted' };
+    }
+    if (a.text === b.text) return { text: '✔ match', cls: 'good', title: 'Both sides rendered at ' + a.text };
+    return { text: '⚠ MISMATCH', cls: 'bad', title: 'A: ' + a.text + ' vs ' + LETTERS[g] + ': ' + b.text };
+  }
 
-  // ---------- header, controls, theme ----------
+  // ---------- header, Simple/Advanced & theme ----------
   const first = RUNS[0];
   document.getElementById('subtitle').textContent =
-    'Route ' + first.route + ' (sha256 ' + first.route_sha.slice(0, 12) + '…) · ' + RUNS.length + ' run file(s) · generated ' + DATA.generated + ' by BenchFlight ' + DATA.version;
+    'Route ' + first.route + ' (sha256 ' + first.route_sha.slice(0, 12) + '…) · ' + RUNS.length + ' run file(s) · generated ' + DATA.generated;
+
   const themeBtn = document.getElementById('theme');
-  const THEMES = ['system', 'light', 'dark'];
+  const THEMES = ['dark', 'light', 'system'];
   let theme = 0;
-  const wanted = /theme=(light|dark)/.exec(location.hash);
-  if (wanted) {
-    theme = THEMES.indexOf(wanted[1]);
-    document.documentElement.setAttribute('data-theme', wanted[1]);
-    themeBtn.textContent = 'Theme: ' + wanted[1];
+  const wanted = /theme=(light|dark|system)/.exec(location.hash);
+  if (wanted) theme = THEMES.indexOf(wanted[1]);
+  function applyThemeChoice() {
+    const t = THEMES[theme];
+    if (t === 'system') document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.setAttribute('data-theme', t);
+    themeBtn.textContent = 'Theme: ' + t;
   }
+  applyThemeChoice();
   themeBtn.addEventListener('click', function () {
     theme = (theme + 1) % 3;
-    if (THEMES[theme] === 'system') document.documentElement.removeAttribute('data-theme');
-    else document.documentElement.setAttribute('data-theme', THEMES[theme]);
-    themeBtn.textContent = 'Theme: ' + THEMES[theme];
+    applyThemeChoice();
     renderCharts();
   });
+
+  let HAS_PASSES = false;
+  let HAS_COLLECTORS = false;
+  const btnSimple = document.getElementById('detail-simple');
+  const btnAdvanced = document.getElementById('detail-advanced');
+  const simpleCta = document.getElementById('simple-cta');
+  function setDetailMode(mode, redraw) {
+    STATE.detail = mode === 'advanced' ? 'advanced' : 'simple';
+    const adv = STATE.detail === 'advanced';
+    btnSimple.setAttribute('aria-pressed', adv ? 'false' : 'true');
+    btnAdvanced.setAttribute('aria-pressed', adv ? 'true' : 'false');
+    simpleCta.hidden = adv;
+    const nodes = document.querySelectorAll('.adv-only');
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      if (node.id === 'passes-card') node.hidden = !adv || !HAS_PASSES;
+      else if (node.id === 'collectors-card') node.hidden = !adv || !HAS_COLLECTORS;
+      else node.hidden = !adv;
+    }
+    if (redraw) renderCharts();
+  }
+  btnSimple.addEventListener('click', function () { setDetailMode('simple', false); });
+  btnAdvanced.addEventListener('click', function () { setDetailMode('advanced', true); });
+  document.getElementById('open-advanced').addEventListener('click', function () { setDetailMode('advanced', true); });
 
   function buildControls() {
     const c = document.getElementById('controls');
@@ -629,6 +898,144 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
       c.append(el('label', null, sideName(g), s));
     });
     c.append(el('button', { type: 'button', text: 'Reset zoom', onclick: function () { STATE.xDom = null; renderCharts(); } }));
+  }
+
+  // ---------- verification mark (page footer, verdict bar & graphic) ----------
+  const PROJECT_URL = 'github.com/VIrage-bench/VIrage';
+  function verifyNote(runs, groups, version) {
+    const n = runs.length;
+    const failed = runs.filter(function (r) { return r.verified === false; }).length;
+    const unchecked = runs.filter(function (r) { return r.verified !== true && r.verified !== false; }).length;
+    const broken = groups.filter(function (g) { return (g.problems || []).length > 0; }).length;
+    const unseen = groups.filter(function (g) { return !g.series_checked; }).length;
+    const sides = function (k) { return k + ' of ' + groups.length + ' side' + (groups.length === 1 ? '' : 's'); };
+    const head = 'VIrage v' + version + ' · ';
+    if (n > 0 && failed === 0 && unchecked === 0 && broken === 0 && unseen === 0) return head + 'verified against raw CSV & SHA-256';
+    if (failed > 0) return head + 'NOT verified: ' + failed + ' of ' + n + ' run files failed the check against raw CSV & SHA-256';
+    if (broken > 0) return head + 'NOT verified: the series check failed for ' + sides(broken);
+    if (unchecked > 0) return head + 'not verified: ' + unchecked + ' of ' + n + ' run files were not checked against raw CSV & SHA-256';
+    return head + 'not verified: the series folder of ' + sides(unseen) + ' was not checked';
+  }
+  const MARK = verifyNote(RUNS, GROUPS, DATA.version);
+
+  // ---------- Simple-mode verdict strip & KPI tiles ----------
+  function buildOverview() {
+    const bar = document.getElementById('verdict-bar');
+    const n = RUNS.length;
+    const failed = RUNS.filter(function (r) { return r.verified === false; }).length;
+    const unchecked = RUNS.filter(function (r) { return r.verified !== true && r.verified !== false; }).length;
+    const broken = GROUPS.filter(function (g) { return (g.problems || []).length > 0; }).length;
+    const unseen = GROUPS.filter(function (g) { return !g.series_checked; }).length;
+    let barCls = 'verdict-bar is-warn', pillTxt = 'Not Verified';
+    if (n > 0 && failed === 0 && unchecked === 0 && broken === 0 && unseen === 0) {
+      barCls = 'verdict-bar is-good'; pillTxt = '✔ Verified';
+    } else if (failed > 0 || broken > 0) {
+      barCls = 'verdict-bar is-bad'; pillTxt = '✖ Failed Verification';
+    }
+    bar.className = barCls;
+    const meta = el('div', { class: 'verdict-meta' });
+    meta.append(el('span', { class: 'chip', text: GROUPS.length === 1 ? GROUPS[0].name : GROUPS.length + ' sides compared' }));
+    if (GROUPS.length === 1) {
+      const s = GROUPS[0].settings;
+      if (s && s.verdict) meta.append(el('span', { class: 'chip ' + (s.class || ''), text: s.verdict }));
+    } else if (GROUPS.length === 2 && GROUPS[1].settings_vs_a) {
+      const sv = GROUPS[1].settings_vs_a;
+      meta.append(el('span', { class: 'chip ' + (sv.class || ''), text: 'B vs A: ' + sv.verdict }));
+    } else if (GROUPS.length > 2) {
+      const badSet = [], unkSet = [];
+      for (let g = 1; g < GROUPS.length; g++) {
+        const sv = GROUPS[g].settings_vs_a;
+        if (!sv) continue;
+        if (sv.class === 'bad') badSet.push(LETTERS[g]);
+        else if (sv.class !== 'good') unkSet.push(LETTERS[g]);
+      }
+      if (badSet.length) {
+        meta.append(el('span', { class: 'chip bad', text: 'Settings mismatch vs A (' + badSet.join(', ') + ')' }));
+      } else if (unkSet.length) {
+        meta.append(el('span', { class: 'chip muted', text: 'Settings unknown (' + unkSet.join(', ') + ')' }));
+      } else {
+        meta.append(el('span', { class: 'chip good', text: 'All sides vs A: FAIR MATCH' }));
+      }
+    }
+    const res0 = sideRes(0);
+    if (GROUPS.length === 1 && res0.text !== 'n/a') {
+      meta.append(el('span', { class: 'chip ' + (res0.cls || ''), title: res0.title, text: 'Render: ' + res0.text }));
+    } else if (GROUPS.length > 1) {
+      const bad = [];
+      let allMatch = res0.comparable;
+      for (let g = 1; g < GROUPS.length; g++) {
+        const rv = resVsA(g);
+        if (rv.cls === 'bad') bad.push(LETTERS[g]);
+        if (rv.cls !== 'good') allMatch = false;
+      }
+      if (res0.cls === 'bad') {
+        meta.append(el('span', { class: 'chip bad', title: 'Side A resolution issue: ' + res0.text, text: '⚠ Resolution mismatch' }));
+      } else if (bad.length) {
+        meta.append(el('span', { class: 'chip bad', title: 'Internal render or output resolution differs on side ' + bad.join(', '), text: '⚠ Resolution mismatch' }));
+      } else if (allMatch) {
+        meta.append(el('span', { class: 'chip', title: res0.title, text: 'Render: ' + res0.text }));
+      }
+    }
+    const ups = [];
+    for (const r of RUNS) {
+      if (r.upscalers && r.upscalers !== 'none' && ups.indexOf(r.upscalers) < 0) ups.push(r.upscalers);
+    }
+    if (ups.length) {
+      meta.append(el('span', {
+        class: 'chip',
+        title: 'Upscaler DLLs found in the game process. Not proof of use: check the port settings for active upscaling.',
+        text: 'Upscaler DLLs: ' + ups.join(' / ')
+      }));
+    }
+    bar.replaceChildren(
+      el('span', { class: 'verdict-pill', text: pillTxt }),
+      el('span', { class: 'verdict-msg', text: MARK }),
+      meta
+    );
+
+    // Headline KPI strip: single side shows A; 2+ sides highlight B vs A delta.
+    const strip = document.getElementById('kpi-strip');
+    const primaryIdx = GROUPS.length > 1 ? 1 : 0;
+    const grp = GROUPS[primaryIdx];
+    const base = GROUPS[0];
+    const cmp = GROUPS.length > 1 ? grp.compare : null;
+    function kpiCard(label, help, key, dec, unit, accentVar, extraSub) {
+      const s = grp.summary.metrics[key];
+      const val = s ? fmt(s.mean, dec) + (unit ? ' ' + unit : '') : 'n/a';
+      let sub = '';
+      if (GROUPS.length > 1) {
+        const bs = base.summary.metrics[key];
+        sub = sideName(primaryIdx) + ' · A: ' + (bs ? fmt(bs.mean, dec) + (unit ? ' ' + unit : '') : 'n/a');
+      } else {
+        sub = extraSub || (s && s.n > 1 ? '±' + fmt(s.spread_pct, 1) + '% across ' + s.n + ' runs' : grp.summary.runs_valid + ' valid / ' + grp.summary.runs_completed + ' measured');
+      }
+      let badge = null;
+      if (cmp && cmp.metrics && cmp.metrics[key]) {
+        const v = verdictText(cmp.metrics[key], cmp);
+        badge = el('span', { class: 'chip ' + (v.cls || ''), title: v.title, text: v.text });
+      }
+      const card = el('div', { class: 'kpi' },
+        el('div', { class: 'kpi-top' },
+          el('span', { class: 'kpi-label' }, label, help ? el('span', { class: 'help-tip', tabindex: 0, title: help, text: '?' }) : null),
+          badge
+        ),
+        el('div', { class: 'kpi-val', text: val }),
+        el('div', { class: 'kpi-sub', text: sub })
+      );
+      card.style.setProperty('--kpi-accent', 'var(' + accentVar + ')');
+      return card;
+    }
+    const worstM = grp.summary.metrics.worst_ms;
+    const hitch250 = grp.summary.metrics.hitches_250ms;
+    const stutterSub = worstM
+      ? 'Worst frame ' + fmt(worstM.mean, 1) + ' ms' + (hitch250 ? ' · ' + fmt(hitch250.mean, 1) + ' >250ms' : '')
+      : null;
+    strip.replaceChildren(
+      kpiCard('Avg FPS', 'Average native engine frames per second (post-engine frame generation is excluded).', 'avg_fps', 1, 'FPS', '--accent', null),
+      kpiCard('1% Low', 'Average FPS of the slowest 1% of frames. Highlights stutter and heavy drops.', 'low_1pct_avg_fps', 1, 'FPS', '--good-text', null),
+      kpiCard('P99 Frame Time', '99th-percentile frame duration in milliseconds. Lower is smoother (16.7 ms = 60 FPS).', 'p99_ms', 2, 'ms', '--warning', null),
+      kpiCard('Stutter Share', 'Percentage of total flight time spent in frames slower than the local moving median.', 'stutter_pct', 2, '%', '--purple', stutterSub)
+    );
   }
 
   // ---------- comparison table ----------
@@ -693,6 +1100,16 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
       if (g > 0) setRow.append(settingsCell(grp.settings_vs_a));
     });
     body.append(setRow);
+    const resRow = el('tr', null, el('td', { text: 'Resolution (render → output)', title: 'Actual internal pre-upscaler render resolution and applied output resolution read from live engine memory' }));
+    GROUPS.forEach(function (grp, g) {
+      const r = sideRes(g);
+      resRow.append(el('td', { class: r.cls, title: r.title, text: r.text }));
+      if (g > 0) {
+        const rv = resVsA(g);
+        resRow.append(el('td', { class: rv.cls, title: rv.title, text: rv.text }));
+      }
+    });
+    body.append(resRow);
     for (const m of METRICS) {
       const row = el('tr', null, el('td', { text: m[1] }));
       let any = false;
@@ -712,7 +1129,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
     w.replaceChildren();
     const shown = new Set();
     function warn(text) {
-      if (shown.has(text)) return; // e.g. a note about A, once per side
+      if (shown.has(text)) return;
       shown.add(text);
       w.append(el('li', { text: text }));
     }
@@ -725,7 +1142,6 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
       if (grp.compare) for (const x of grp.compare.notes) warn(x);
       if (grp.settings_vs_a) for (const x of grp.settings_vs_a.notes) warn(x);
     });
-    // Every game setting that differs between a side and A, with the values of each side.
     const diff = document.getElementById('settings-diff');
     diff.replaceChildren();
     GROUPS.forEach(function (grp, g) {
@@ -790,14 +1206,14 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
     const dom = STATE.xDom || [0, tmax];
     const series = list.map(function (q) { return { xs: q.r.t, ys: q.r.dt, color: color(q.g), name: sideName(q.g), short: short(q.g), dom: dom }; });
     const ytop = yTop(series);
-    const common = {
+    const commonOpts = {
       xDom: dom, yDom: [0, ytop], refs: FPS_REFS, thin: true,
       xFmt: function (v) { return v.toFixed(decimals(niceStep(dom[1] - dom[0], 8))) + ' s'; },
-      onZoom: function (d) { STATE.xDom = clampDom(d, tmax); renderFrameTimes(); },
-      onReset: function () { STATE.xDom = null; renderFrameTimes(); }
+      onZoom: function (d) { STATE.xDom = clampDom(d, tmax); renderFrameTimes(); renderGraphic(); },
+      onReset: function () { STATE.xDom = null; renderFrameTimes(); renderGraphic(); }
     };
     if (STATE.mode === 'overlay' || list.length === 1) {
-      charts.push(new Chart(host, Object.assign({}, common, {
+      charts.push(new Chart(host, Object.assign({}, commonOpts, {
         height: 340, series: series, label: 'Frame times over flight time',
         markers: [].concat.apply([], list.map(spikeMarkers)), tip: frameTip(list), endLabels: list.length > 1
       })));
@@ -809,7 +1225,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
         sw.style.borderTopColor = color(q.g);
         panel.append(el('figcaption', null, el('span', { class: 'key' }, sw, sideName(q.g))));
         host.append(panel);
-        charts.push(new Chart(panel, Object.assign({}, common, {
+        charts.push(new Chart(panel, Object.assign({}, commonOpts, {
           height: 220, series: [series[k]], label: 'Frame times of ' + sideName(q.g),
           markers: spikeMarkers(q), tip: frameTip([q])
         })));
@@ -822,7 +1238,6 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
     const list = selected().filter(function (q) { return q.r.dt.length; });
     legend(document.getElementById('pc-legend'), list);
     if (!list.length) return;
-    // x = -log10(1 - q): P50, P90, P99, P99.9 are evenly spaced.
     const series = list.map(function (q) {
       const s = q.r.sorted, n = s.length, xs = new Array(n);
       for (let i = 0; i < n; i++) xs[i] = -Math.log10(1 - (i + 0.5) / n);
@@ -837,7 +1252,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
       xFmt: function (v) { const p = PCT.find(function (q) { return Math.abs(q[0] - v) < 1e-9; }); return p ? p[1] : ''; },
       tip: function (x) {
         const q = 1 - Math.pow(10, -x);
-        const rows = series.map(function (s, k) {
+        const rows = series.map(function (s) {
           const i = nearest(s.xs, x);
           return { color: s.color, value: s.ys[i].toFixed(2) + ' ms', name: s.name, extra: (1000 / s.ys[i]).toFixed(1) + ' fps' };
         });
@@ -870,7 +1285,6 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
       });
       let mx = 0;
       for (const s of series) for (const v of s.ys) if (v !== null && v > mx) mx = v;
-      // One budget line per distinct value; the side letter only when they differ.
       const budgets = [];
       if (m[2]) for (const q of list) { const b = q.r.budget[m[2]]; if (b) budgets.push({ b: b, g: q.g }); }
       const distinct = budgets.filter(function (x, i) { return budgets.findIndex(function (y) { return y.b === x.b; }) === i; });
@@ -922,7 +1336,9 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
       el('th', { text: '1% low avg' }), el('th', { text: 'P99 fps' }), el('th', { text: 'P99 ms' }), el('th', { text: 'Stutter %' }),
       el('th', { text: '> 250 ms' }), el('th', { text: 'VRAM peak MB' }), el('th', { class: 'l', text: 'Cold cache' }),
       el('th', { class: 'l', text: 'Story intro' }),
-      el('th', { class: 'l', text: 'Frame gen' }), el('th', { class: 'l', text: 'Background' }), el('th', { class: 'l', text: 'Settings' }),
+      el('th', { class: 'l', text: 'Frame gen' }), el('th', { class: 'l', text: 'Background' }),
+      el('th', { class: 'l', text: 'Resolution', title: 'Internal render resolution before upscaling → applied output resolution (read from live engine memory)' }),
+      el('th', { class: 'l', text: 'Settings' }),
       el('th', { class: 'l', text: 'Upscaler runtimes loaded', title: 'DLLs found in the game process. Not proof of use: the port\'s settings say which upscaler is in use.' }), el('th', { class: 'l', text: 'Verified' }))));
     const body = el('tbody');
     RUNS.forEach(function (r) {
@@ -944,6 +1360,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
         intro,
         el('td', { class: r.fg === 'FG:Off' ? 'l muted' : 'l bad', text: r.fg }),
         el('td', { class: r.clean === 'CLEAN' ? 'l muted' : (r.clean === null ? 'l muted' : 'l bad'), text: (r.clean === 'CLEAN' || r.clean === null ? '' : '⚠ ') + r.clean_text }),
+        el('td', { class: !r.res ? 'l muted' : (r.res.indexOf('changed during run') === 0 || r.res.indexOf('unknown') === 0 ? 'l bad' : 'l'), text: r.res || 'n/a' }),
         el('td', { class: 'l ' + r.seal_class, title: r.settings_label, text: (r.seal_class === 'good' ? '✔ ' : '') + r.seal }),
         up,
         verified));
@@ -959,7 +1376,8 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
         if (p && typeof p === 'object') rows.push({ r: r, p: p });
       });
     });
-    card.hidden = !rows.length;
+    HAS_PASSES = rows.length > 0;
+    card.hidden = STATE.detail !== 'advanced' || !HAS_PASSES;
     if (!rows.length) return;
     const t = el('table');
     t.append(el('thead', null, el('tr', null,
@@ -987,7 +1405,8 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
     RUNS.forEach(function (r) {
       (r.collectors || []).forEach(function (c) { rows.push({ r: r, c: c }); });
     });
-    card.hidden = !rows.length;
+    HAS_COLLECTORS = rows.length > 0;
+    card.hidden = STATE.detail !== 'advanced' || !HAS_COLLECTORS;
     if (!rows.length) return;
     const t = el('table');
     t.append(el('thead', null, el('tr', null,
@@ -1016,49 +1435,21 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
     dl.replaceChildren();
     for (const k of Object.keys(DATA.definitions)) dl.append(el('dt', { text: k }), el('dd', { text: DATA.definitions[k] }));
   }
-
-  // ---------- verification mark (page footer and comparison graphic) ----------
-  const PROJECT_URL = 'github.com/fixafail/BenchFlight';
-  // The claim stands only when every run file of this report passed the
-  // verifier (statistics recomputed from the raw CSV, every SHA-256 checked)
-  // and every side's folder was checked as one intact series (no run file
-  // copied, missing, renamed or from another series); otherwise the line
-  // says what did not hold.
-  function verifyNote(runs, groups, version) {
-    const n = runs.length;
-    const failed = runs.filter(function (r) { return r.verified === false; }).length;
-    const unchecked = runs.filter(function (r) { return r.verified !== true && r.verified !== false; }).length;
-    const broken = groups.filter(function (g) { return (g.problems || []).length > 0; }).length;
-    const unseen = groups.filter(function (g) { return !g.series_checked; }).length;
-    const sides = function (k) { return k + ' of ' + groups.length + ' side' + (groups.length === 1 ? '' : 's'); };
-    const head = 'BenchFlight v' + version + ' · ';
-    if (n > 0 && failed === 0 && unchecked === 0 && broken === 0 && unseen === 0) return head + 'verified against raw CSV & SHA-256';
-    if (failed > 0) return head + 'NOT verified: ' + failed + ' of ' + n + ' run files failed the check against raw CSV & SHA-256';
-    if (broken > 0) return head + 'NOT verified: the series check failed for ' + sides(broken);
-    if (unchecked > 0) return head + 'not verified: ' + unchecked + ' of ' + n + ' run files were not checked against raw CSV & SHA-256';
-    return head + 'not verified: the series folder of ' + sides(unseen) + ' was not checked';
-  }
-  const MARK = verifyNote(RUNS, GROUPS, DATA.version);
   function buildFooter() {
     document.getElementById('about').textContent =
-      'Generated by BenchFlight ' + DATA.version + ' at ' + DATA.generated + '. This file works offline and cannot load anything from the network. ' +
+      'Generated by VIrage ' + DATA.version + ' (VIrage × BenchFlight) at ' + DATA.generated + '. This file works offline and cannot load anything from the network. ' +
       'Every frame-derived number comes from the run CSV files and can be recomputed with "VIrage-App verify".';
     document.getElementById('mark').replaceChildren(el('span', { text: MARK }), el('span', { class: 'url', text: PROJECT_URL }));
   }
 
   // ---------- comparison graphic (preview, PNG, SVG) ----------
-  // The graphic is drawn once into a list of commands. That list is replayed
-  // into the inline SVG (the preview and the SVG file) and into a canvas (the
-  // PNG file), so both files show the same picture. Every width the layout
-  // needs comes from one canvas measure.
   const GRAPHIC = document.getElementById('bf-graphic');
   const SVG_NS = GRAPHIC.namespaceURI;
-  const GFONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+  const GFONT = '"Segoe UI", system-ui, -apple-system, sans-serif';
   const GW = 1200, GPAD = 28, PNG_SCALE = 2;
   const MEASURE = document.createElement('canvas').getContext('2d');
   function gfont(size, weight) { return (weight || 400) + ' ' + size + 'px ' + GFONT; }
   function measure(s, size, weight) { MEASURE.font = gfont(size, weight); return MEASURE.measureText(s).width; }
-  // The text, cut with an ellipsis where it would be wider than w.
   function fit(s, w, size, weight) {
     s = String(s);
     if (measure(s, size, weight) <= w) return s;
@@ -1109,7 +1500,6 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
   SvgPainter.prototype.text = function (x, y, s, o) {
     this.node('text', { x: r2(x), y: r2(y), fill: o.fill, 'font-size': o.size, 'font-weight': o.weight || 400, 'text-anchor': o.anchor || 'start' }).textContent = s;
   };
-  // Pieces of one line that ends at x; a piece's gap is the space before it.
   SvgPainter.prototype.textRun = function (x, y, parts, size) {
     const t = this.node('text', { x: r2(x), y: r2(y), 'font-size': size, 'text-anchor': 'end' });
     parts.forEach(function (p, i) {
@@ -1121,7 +1511,6 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
       t.append(s);
     });
   };
-  // A nested viewport clips what is drawn into it.
   SvgPainter.prototype.clip = function (x, y, w, h) {
     this.stack.push(this.node('svg', { x: r2(x), y: r2(y), width: r2(w), height: r2(h), viewBox: [r2(x), r2(y), r2(w), r2(h)].join(' '), overflow: 'hidden' }));
   };
@@ -1171,8 +1560,6 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
   CanvasPainter.prototype.unclip = function () { this.g.restore(); };
 
   const GKEYS = ['avg_fps', 'low_1pct_avg_fps', 'low_0_1pct_avg_fps', 'p99_ms', 'stutter_pct', 'hitches_50ms', 'hitches_100ms', 'vram_peak_mb'];
-  // The machine of a side (html.rs system_json), from the runs behind its
-  // numbers: one text per row, or how many different ones there are.
   const SYS_ROWS = [
     ['CPU', function (s) { return s.cpu ? s.cpu + (s.threads ? ' · ' + s.threads + ' threads' : '') : null; }],
     ['RAM', function (s) { return s.ram_gib != null ? s.ram_gib + ' GiB' : null; }],
@@ -1192,13 +1579,6 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
     return seen.length === 0 ? 'not recorded' : seen.length === 1 ? seen[0] : seen.length + ' different';
   }
   function inkOf(cls) { return cssVar(cls === 'good' ? '--good-text' : cls === 'bad' ? '--critical' : '--text-secondary'); }
-  // The runs behind a side's numbers: valid, measured, not failed by the verifier.
-  function behind(g) { return runsOf(g).filter(function (r) { return !r.prewarm && r.valid && r.verified !== false; }); }
-  function common(list, key, none, many) {
-    const seen = [];
-    for (const r of list) if (seen.indexOf(r[key]) < 0) seen.push(r[key]);
-    return seen.length === 0 ? none : seen.length === 1 ? seen[0] : many(seen.length);
-  }
   function drawFrames(p, list, left, top, width, height) {
     const ink2 = cssVar('--text-secondary');
     p.text(left, top + 12, 'Frame time (ms) over flight time (s), one run per side', { size: 12, fill: ink2 });
@@ -1231,7 +1611,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
     }
     p.line(pl, pb + 0.5, pr, pb + 0.5, cssVar('--axis'), 1);
     p.clip(pl, pt - 1, pw, ph + 2);
-    for (const s of series) p.path(trace(s.xs, s.ys, dom, pw, X, Y), s.color, 1.25);
+    for (const s of series) p.path(trace(s.xs, s.ys, dom, pw, X, Y), s.color, 1.35);
     p.unclip();
     for (const r of refs) {
       const yy = Y(r.y), tw = measure(r.label, 12);
@@ -1254,12 +1634,12 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
   function drawTable(p, top) {
     const ink = cssVar('--text-primary'), ink2 = cssVar('--text-secondary'), grid = cssVar('--grid');
     const x0 = GPAD, x1 = GW - GPAD, lab = 260, n = GROUPS.length, two = n > 1;
-    const cw = Math.min(240, (x1 - x0 - lab) / n);
+    const cw = Math.min(280, (x1 - x0 - lab) / n);
     let y = top + 18;
     p.text(x0, y, 'Metric', { size: 12, weight: 600, fill: ink2 });
     GROUPS.forEach(function (grp, g) {
       const cx = x0 + lab + g * cw;
-      p.line(cx, y - 4, cx + 14, y - 4, color(g), 2);
+      p.line(cx, y - 4, cx + 14, y - 4, color(g), 2.5);
       p.text(cx + 20, y, fit(sideName(g), cw - 28, 12, 600), { size: 12, weight: 600, fill: ink });
     });
     y += 9;
@@ -1280,6 +1660,12 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
         label: 'Game settings',
         cell: function (grp) { return { text: (grp.settings.class === 'good' ? '✔ ' : '') + grp.settings.verdict, cls: grp.settings.class }; },
         vs: function (grp) { const s = grp.settings_vs_a; return s ? { text: (s.class === 'good' ? '✔ ' : '') + s.verdict, cls: s.class } : null; }
+      },
+      {
+        label: 'Resolution (render → output)',
+        small: true,
+        cell: function (grp, g) { return sideRes(g); },
+        vs: function (grp, g) { return resVsA(g); }
       }
     ];
     for (const m of METRICS) {
@@ -1313,14 +1699,13 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
         const size = row.small ? 13 : 14, weight = row.small ? 400 : 500;
         p.text(cx, base, fit(c.text, cw - 12, size, weight), { size: size, weight: weight, fill: c.cls ? inkOf(c.cls) : ink });
         if (vs && g > 0) {
-          const v = row.vs(grp);
+          const v = row.vs(grp, g);
           if (v) p.text(cx, base + 16, fit((n > 2 ? LETTERS[g] + ' vs A: ' : 'vs A: ') + v.text, cw - 12, 11), { size: 11, fill: inkOf(v.cls) });
         }
       });
       y += vs ? 40 : 26;
       p.line(x0, y + 0.5, x1, y + 0.5, grid, 1);
     }
-    // The settings of the runs behind each side's numbers.
     y += 4;
     GROUPS.forEach(function (grp, g) {
       y += 18;
@@ -1329,14 +1714,16 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
     });
     return y;
   }
-  // Draws the whole graphic; returns its height.
   function drawGraphic(p) {
-    const ink = cssVar('--text-primary'), ink2 = cssVar('--text-secondary'), x0 = GPAD, x1 = GW - GPAD, w = x1 - x0;
-    let y = GPAD + 20;
-    p.text(x0, y, fit('BenchFlight · ' + first.route, w, 22, 650), { size: 22, weight: 650, fill: ink });
+    const ink = cssVar('--text-primary'), ink2 = cssVar('--text-secondary'), accent = cssVar('--accent');
+    const x0 = GPAD, x1 = GW - GPAD, w = x1 - x0;
+    p.rect(0, 0, GW, 3, cssVar('--accent-fill'));
+    let y = GPAD + 22;
+    p.text(x0, y, 'VI', { size: 22, weight: 800, fill: accent });
+    const viW = measure('VI', 22, 800);
+    p.text(x0 + viW, y, fit('rage · ' + first.route, w - viW, 22, 700), { size: 22, weight: 700, fill: ink });
     y += 22;
     p.text(x0, y, fit('Route sha256 ' + first.route_sha.slice(0, 12) + '… · ' + RUNS.length + ' run files · generated ' + DATA.generated, w, 13), { size: 13, fill: ink2 });
-    // Legend: one entry per run shown, wrapped.
     const list = selected().filter(function (q) { return q.r.dt.length; });
     y += 28;
     let lx = x0;
@@ -1344,20 +1731,19 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
       const label = fit(sideName(q.g) + ' · ' + (q.r.prewarm ? 'prewarm' : 'run ' + q.r.index), 360, 13);
       const step = 22 + measure(label, 13) + 24;
       if (lx > x0 && lx + step > x1) { lx = x0; y += 20; }
-      p.line(lx, y - 4, lx + 16, y - 4, color(q.g), 2);
+      p.line(lx, y - 4, lx + 16, y - 4, color(q.g), 2.5);
       p.text(lx + 22, y, label, { size: 13, fill: ink });
       lx += step;
     }
     y = drawFrames(p, list, x0, y + 14, w, 300);
     y = drawTable(p, y + 10);
-    // The datasheet line, bottom right: plain type, no outline, no effects.
     y += 30;
-    p.textRun(x1, y, [{ text: MARK, fill: ink2 }, { text: PROJECT_URL, fill: ink, weight: 500, gap: 18 }], 12);
+    p.textRun(x1, y, [{ text: MARK, fill: ink2 }, { text: PROJECT_URL, fill: ink, weight: 600, gap: 18 }], 12);
     return y + GPAD - 8;
   }
   let GRAPHIC_REC = null;
   function graphicTitle() {
-    return 'BenchFlight comparison · ' + first.route + ' · ' + GROUPS.map(function (grp, g) { return sideName(g); }).join(' vs ');
+    return 'VIrage comparison · ' + first.route + ' · ' + GROUPS.map(function (grp, g) { return sideName(g); }).join(' vs ');
   }
   function renderGraphic() {
     const rec = new Recorder();
@@ -1368,7 +1754,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
   }
   function fileStem() {
     const slug = function (s) { return String(s).replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 40).replace(/^[._-]+|[._-]+$/g, '') || 'side'; };
-    return ('benchflight_' + slug(first.route) + '_' + GROUPS.map(function (grp) { return slug(grp.name); }).join('_vs_')).slice(0, 160);
+    return ('virage_' + slug(first.route) + '_' + GROUPS.map(function (grp) { return slug(grp.name); }).join('_vs_')).slice(0, 160);
   }
   function save(name, blob) {
     const link = URL.createObjectURL(blob);
@@ -1395,14 +1781,16 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
   function renderCharts() {
     charts = [];
     hideTip();
-    renderFrameTimes();
-    renderPercentiles();
-    renderMemory();
-    buildSpikes();
+    buildOverview();
     buildCompare();
     renderGraphic();
-    // Sizes are final once every element is in place: draw again at that size.
-    requestAnimationFrame(function () { for (const c of charts) c.draw(); });
+    if (STATE.detail === 'advanced') {
+      renderFrameTimes();
+      renderPercentiles();
+      renderMemory();
+      buildSpikes();
+      requestAnimationFrame(function () { for (const c of charts) c.draw(); });
+    }
   }
   let resizeTimer = 0;
   window.addEventListener('resize', function () {
@@ -1420,6 +1808,7 @@ footer .mark .url { color: var(--text-primary); font-weight: 500; margin-left: 1
   buildRuns();
   buildDefs();
   buildFooter();
+  setDetailMode(STATE.detail, false);
   renderCharts();
   document.body.setAttribute('data-rendered', 'true');
 })();

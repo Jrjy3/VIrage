@@ -12,7 +12,7 @@
 //! - `report <series folder>... [--out <file>]` writes one offline
 //!   `report.html` over the series folders: each folder is one side of the
 //!   comparison, named after the folder, and every run is verified first.
-//! - `check-ini <VIrage.ini>` prints every setting as BenchFlight reads
+//! - `check-ini <VIrage.ini>` prints every setting as VIrage reads
 //!   the file, and a warning for every line it does not accept.
 //! - `check-idle [options]` samples host background CPU/RAM/VRAM/GPU load
 //!   (numbers only, no process names) and waits until the host is idle or
@@ -68,7 +68,7 @@ VIrage-App resolve-track <track.toml> [--json]
     the track is invalid; the message names the mistake.
 
 VIrage-App check-ini <VIrage.ini>
-    Prints every setting as BenchFlight reads the file (defaults filled in) and
+    Prints every setting as VIrage reads the file (defaults filled in) and
     a warning for every line it does not accept. Exit code 1 with warnings.
     VIRAGE_* (and legacy BENCHFLIGHT_*) environment variables are not applied here.
 
@@ -286,7 +286,7 @@ fn parse_args(args: &[String]) -> Result<Command, UsageError> {
     }
 }
 
-/// The INI as BenchFlight reads it, and the warnings of the lines it does
+/// The INI as VIrage reads it, and the warnings of the lines it does
 /// not accept.
 fn check_ini(text: &str) -> (String, Vec<String>) {
     let mut warnings = Vec::new();

@@ -81,7 +81,7 @@ pub fn port_base_hint() -> Option<usize> {
 /// Title mapping descriptor passed by ports calling
 /// [`victory_on_title_mapped`] or [`kelvaroq_on_title_mapped`].
 ///
-/// BenchFlight never dereferences, reads or logs `exe_path` (privacy by
+/// VIrage never dereferences, reads or logs `exe_path` (privacy by
 /// construction).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -115,7 +115,7 @@ fn mark_runner_loaded_in(raw_dir: &str, how: &str) -> bool {
     file.write_all(how.as_bytes()).is_ok()
 }
 
-/// Signals an external runner (`BENCHMARK_RUN_DIR`) that BenchFlight loaded
+/// Signals an external runner (`BENCHMARK_RUN_DIR`) that VIrage loaded
 /// and how it entered. Never called under the loader lock (`DllMain`); never
 /// logs the directory path.
 pub(crate) fn mark_runner_loaded(how: &str) {
@@ -128,7 +128,7 @@ pub(crate) fn mark_runner_loaded(how: &str) {
 
 unsafe extern "system" fn worker_entry(_param: *mut c_void) -> u32 {
     if std::panic::catch_unwind(worker::run).is_err() {
-        crate::error!("internal error in the worker thread: BenchFlight stopped");
+        crate::error!("internal error in the worker thread: VIrage stopped");
     }
     log::flush();
     0
@@ -187,7 +187,7 @@ fn note_pin_failure(pinned: &AtomicBool, logged: &AtomicBool, emit: impl FnOnce(
     if pinned.load(Ordering::SeqCst) || logged.swap(true, Ordering::SeqCst) {
         return false;
     }
-    emit("module not pinned; BenchFlight disabled (no worker thread or hooks will start)");
+    emit("module not pinned; VIrage disabled (no worker thread or hooks will start)");
     true
 }
 

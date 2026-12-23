@@ -7,7 +7,7 @@
 <p align="center"><sub>Two zones of the <a href="tracks/virage-reference.toml">reference track</a>: a coastal road at 180 km/h and a walk through Jason's house, both replayed the same way on every run.</sub></p>
 <p align="center"><strong>One fair, reproducible in-game benchmark across every compatibility layer — no terminal, no Python, and no save files needed.</strong></p>
 
-> **Branch note (`dev-v1`):** This is the unified **VIrage v1.0** branch consolidating [VIrage](docs/VIRAGE.md) and BenchFlight. The v1.0 rename ([#49](https://github.com/VIrage-bench/VIrage/issues/49)) is under way: player files (`VIrage.asi`, `VIrage.ini`, `VIrage\`), environment overrides (`VIRAGE_*`), and document schemas (`virage.*`, version `1.0.0`) are live (legacy `BenchFlight.*` / `BENCHFLIGHT_*` / `benchflight.*` aliases stay accepted across 1.x); remaining UI/report text and the `#96` redesign follow in step 5.
+> **Branch note (`dev-v1`):** This is the unified **VIrage v1.0** branch consolidating [VIrage](docs/VIRAGE.md) and BenchFlight. The v1.0 rename ([#49](https://github.com/VIrage-bench/VIrage/issues/49)) and UI/report redesign ([#96](https://github.com/VIrage-bench/VIrage/issues/96)) are complete: player files (`VIrage.asi`, `VIrage.ini`, `VIrage\`), environment overrides (`VIRAGE_*`), document schemas (`virage.*`, version `1.0.0`), overlay, companion app, and `report.html` all use VIrage naming, while legacy `BenchFlight.*` / `BENCHFLIGHT_*` / `benchflight.*` files and documents stay accepted across 1.x.
 
 ---
 
@@ -30,7 +30,7 @@ You do **not** need Cargo, Rust, Python, Git, or PowerShell. Everything works th
 ### 3. Open the App
 1. Open the extracted folder and double-click **`VIrage-App.exe`**.
    - *Windows SmartScreen notice:* Because this is an unsigned open-source tool, Windows may show *"Windows protected your PC"*. Click **More info** → **Run anyway**.
-2. The native Windows Companion App opens with four tabs (**Profiles**, **Benchmark**, **Results**, **About**), Dark mode by default (Light toggle in the header), and **`?`** help icons next to settings and metrics explaining what everything means.
+2. The native Windows Companion App opens in **Simple** mode (a clean 4-step workflow: Setup → Install → Run → Result, Dark mode by default with Light toggle in the header, and **`?`** help icons next to settings and metrics). Switch to **Advanced** in the header anytime for multi-profile management, the Benchmark Queue, live A/B settings diff, the Excel/CSV comparison table, and About/Credits.
 
 ### 4. Install the Mod (one click)
 1. In the **Profiles** tab, select:
@@ -162,13 +162,13 @@ A run that cannot be compared is marked `INVALID` with its exact reason (its num
 | `world_not_live` | there was no live world to start in (menu, loading) within 120 s |
 | `player_follow_failed` | the player could not be carried along (for example, they sit in a vehicle) |
 | `player_follow_lost` | the player stopped following the camera during the measurement |
-| `restore_failed` | the player could not be put back where the run started. If the player could not be teleported in time, their collision is switched back on as soon as they are on foot (BenchFlight retries for 600 script ticks) |
+| `restore_failed` | the player could not be put back where the run started. If the player could not be teleported in time, their collision is switched back on as soon as they are on foot (VIrage retries for 600 script ticks) |
 | `restore_not_confirmed` | the script thread never confirmed the restore |
 | `clock_anomaly` | the engine's frame clock went backwards during the warm-up or the measurement |
 | `frame_buffer_full` | the run recorded more frames than its buffer holds |
 | `user_abort` | cancelled with the hotkey |
 | `internal_error` | an internal error disabled a hook; see the `PANIC` line in the log |
-| `unloaded` | the game unloaded BenchFlight or ended during the run |
+| `unloaded` | the game unloaded VIrage or ended during the run |
 | `previous_run_not_restored` | the run before was never restored, so no new run was started |
 | `run_already_active` | a run was still active when this one should have started |
 | `run_replaced` | another run replaced this one while it was flown |
@@ -194,7 +194,7 @@ VIrage-App resolve-track <track.toml> [--json]
 - **Runner CLI exit codes:** `0` = pass / report written, `1` = verification or check failed, `2` = CLI usage error, `3` = runtime/I/O/counter error.
 
 #### Automated harness mode & environment variables
-For CI, benchmark labs, and launchers (especially with the **Headless package** `virage-v<version>-headless-win-x64.zip`, which drops all UI/GDI/User32 imports and ships `BenchFlight.headless.ini` with `auto_start = true` and `exit_after_run = true`), INI keys can be overridden via environment variables:
+For CI, benchmark labs, and launchers (especially with the **Headless package** `virage-v<version>-headless-win-x64.zip`, which drops all UI/GDI/User32 imports and ships `VIrage.headless.ini` with `auto_start = true` and `exit_after_run = true`), INI keys can be overridden via environment variables:
 
 | Variable | INI key / meaning |
 |---|---|
@@ -303,4 +303,4 @@ VIrage / BenchFlight is free software under the GNU General Public License, vers
 
 This is an independent project. It is not affiliated with, endorsed by, or connected to the developer or publisher of the game, or to any of the compatibility layers it runs on. All trademarks belong to their owners.
 
-This repository contains no game files, no game assets, no game data, and no proprietary SDKs. So that the mod can verify the exact build before it touches anything, `crates/asi/src/title.rs` records addresses, structure offsets and 29 byte sequences copied from the game executable (1322 bytes in total): the entries of the functions BenchFlight hooks or calls, two identity anchors, and excerpts of the settings manager's and the script scheduler's code from which unit tests prove every address and offset BenchFlight reads there. For unattended direct boot, `crates/asi/src/title/direct.rs` adds 11 expected byte sequences (196 bytes in total), including two padding ranges. The patcher checks the originals before changing code in memory and uses them for rollback. Unit tests keep both counts exact. VIrage needs a legally obtained copy of the game and a compatibility layer, neither of which is provided here.
+This repository contains no game files, no game assets, no game data, and no proprietary SDKs. So that the mod can verify the exact build before it touches anything, `crates/asi/src/title.rs` records addresses, structure offsets and 29 byte sequences copied from the game executable (1322 bytes in total): the entries of the functions VIrage hooks or calls, two identity anchors, and excerpts of the settings manager's and the script scheduler's code from which unit tests prove every address and offset VIrage reads there. For unattended direct boot, `crates/asi/src/title/direct.rs` adds 11 expected byte sequences (196 bytes in total), including two padding ranges. The patcher checks the originals before changing code in memory and uses them for rollback. Unit tests keep both counts exact. VIrage needs a legally obtained copy of the game and a compatibility layer, neither of which is provided here.

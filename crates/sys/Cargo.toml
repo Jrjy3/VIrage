@@ -1,6 +1,6 @@
 [package]
 name = "virage-sys"
-description = "BenchFlight Windows system helpers: System32 DLL loader, QPC clock and privacy-preserving background-load sampler"
+description = "VIrage Windows system helpers: System32 DLL loader, QPC clock and privacy-preserving background-load sampler"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

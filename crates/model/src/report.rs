@@ -836,7 +836,7 @@ pub fn flown_m(speed_kmh: f64, route_time_s: f64, duration_s: f64, length_m: f64
     round((speed_kmh / 3.6 * route_time_s.min(duration_s)).min(length_m).max(0.0), 1)
 }
 
-/// How the frames were measured (constant for this BenchFlight version).
+/// How the frames were measured (constant for this VIrage version).
 pub fn measurement_json() -> Value {
     json!({
         "frame_source": "native_engine_frames",
@@ -1099,7 +1099,7 @@ impl RunReport {
             format!("run {}/{}", self.run_index, self.runs_planned)
         };
         let mut t = format!(
-            "BenchFlight {} | {} ({}, {:.0} s @ {:.0} km/h) | {run} | {}\n",
+            "VIrage {} | {} ({}, {:.0} s @ {:.0} km/h) | {run} | {}\n",
             env!("CARGO_PKG_VERSION"),
             self.route.name,
             self.route.mode,

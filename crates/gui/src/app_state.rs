@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Persistent companion GUI configuration (`benchflight_gui.json`), port
-//! profiles, and benchmark run settings.
+//! Persistent companion GUI configuration (`virage_gui.json`, with fallback
+//! read of legacy `benchflight_gui.json`), port profiles, and benchmark run
+//! settings.
 //!
 //! Configuration is stored portably next to the runner executable so nothing
 //! reads OS account profiles or writes outside the runner folder.
@@ -18,7 +19,10 @@ pub const GUI_CONFIG_SCHEMA: &str = "virage.gui.config";
 /// Legacy v0.1 GUI config schema accepted across 1.x (#49).
 pub const LEGACY_GUI_CONFIG_SCHEMA: &str = "benchflight.gui.config";
 pub const GUI_CONFIG_VERSION: u64 = 1;
-pub const GUI_CONFIG_FILENAME: &str = "benchflight_gui.json";
+pub const GUI_CONFIG_FILENAME: &str = "virage_gui.json";
+/// Legacy v0.1 GUI config filename read as fallback when `virage_gui.json`
+/// does not exist yet (#49).
+pub const LEGACY_GUI_CONFIG_FILENAME: &str = "benchflight_gui.json";
 
 /// How the runner launches a benchmark series across processes (ROADMAP F2 / F2b).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -392,7 +396,7 @@ impl IdleLimits {
     }
 }
 
-/// Top-level persisted state (`benchflight_gui.json`).
+/// Top-level persisted state (`virage_gui.json`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GuiConfig {
     pub profiles: Vec<PortProfile>,
@@ -401,6 +405,9 @@ pub struct GuiConfig {
     pub results_root: String,
     pub idle_limits: IdleLimits,
     pub dark_mode: bool,
+    /// `false` = Simple default view (Setup -> Install -> Run -> Result);
+    /// `true` = Advanced view with Profiles, Queue, A/B compare, CSV matrix & About.
+    pub advanced_mode: bool,
 }
 
 impl Default for GuiConfig {
@@ -412,6 +419,7 @@ impl Default for GuiConfig {
             results_root: String::new(),
             idle_limits: IdleLimits::default(),
             dark_mode: true,
+            advanced_mode: false,
         }
     }
 }
@@ -476,6 +484,7 @@ impl GuiConfig {
             "results_root": self.results_root,
             "idle_limits": self.idle_limits.to_json(),
             "dark_mode": self.dark_mode,
+            "advanced_mode": self.advanced_mode,
         })
     }
 
@@ -507,27 +516,59 @@ impl GuiConfig {
                 .get("idle_limits")
                 .map_or_else(IdleLimits::default, IdleLimits::from_json),
             dark_mode: v.get("dark_mode").and_then(Value::as_bool).unwrap_or(true),
+            advanced_mode: v
+                .get("advanced_mode")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         }
     }
 
-    /// Loads `benchflight_gui.json`. Returns `(Default, None)` when the file
-    /// does not exist yet, or `(Default, Some(warning))` on malformed JSON so
-    /// the GUI always opens cleanly.
+    /// Loads `virage_gui.json` (falling back to sibling `benchflight_gui.json`
+    /// from before #49 when `virage_gui.json` does not exist yet). Returns
+    /// `(Default, None)` when neither file exists, or `(Default, Some(warning))`
+    /// on malformed JSON so the GUI always opens cleanly.
     pub fn load(path: &Path) -> (Self, Option<String>) {
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
+        let (read_path, legacy_note) = match std::fs::read_to_string(path) {
+            Ok(t) => return Self::parse_loaded(path, &t, None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let legacy = path
+                    .file_name()
+                    .is_some_and(|n| n == GUI_CONFIG_FILENAME)
+                    .then(|| path.with_file_name(LEGACY_GUI_CONFIG_FILENAME));
+                match legacy.filter(|p| p.is_file()) {
+                    Some(old) => (
+                        old,
+                        Some(format!(
+                            "loaded legacy {LEGACY_GUI_CONFIG_FILENAME}; next save writes {GUI_CONFIG_FILENAME}"
+                        )),
+                    ),
+                    None => return (Self::default(), None),
+                }
+            }
             Err(e) => return (Self::default(), Some(format!("could not read {}: {e}", path.display()))),
         };
-        match serde_json::from_str::<Value>(&text) {
+        match std::fs::read_to_string(&read_path) {
+            Ok(t) => Self::parse_loaded(&read_path, &t, legacy_note),
+            Err(e) => (Self::default(), Some(format!("could not read {}: {e}", read_path.display()))),
+        }
+    }
+
+    fn parse_loaded(path: &Path, text: &str, extra_note: Option<String>) -> (Self, Option<String>) {
+        match serde_json::from_str::<Value>(text) {
             Ok(v) => {
-                let note = match v.get("schema") {
+                let schema_note = match v.get("schema") {
                     None => None,
                     Some(Value::String(s)) if s == GUI_CONFIG_SCHEMA || s == LEGACY_GUI_CONFIG_SCHEMA => None,
                     Some(other) => Some(format!(
                         "unrecognized schema {other} in {} (expected {GUI_CONFIG_SCHEMA}; loading known fields)",
                         path.display()
                     )),
+                };
+                let note = match (schema_note, extra_note) {
+                    (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
                 };
                 (Self::from_json(&v), note)
             }
@@ -538,7 +579,7 @@ impl GuiConfig {
         }
     }
 
-    /// Atomically writes `benchflight_gui.json` via a sibling `.tmp` file.
+    /// Atomically writes `virage_gui.json` via a sibling `.tmp` file.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
@@ -623,12 +664,28 @@ mod tests {
                 block_launch_when_busy: true,
             },
             dark_mode: false,
+            advanced_mode: true,
         };
 
         cfg.save(&cfg_path).unwrap();
         let (loaded, warn) = GuiConfig::load(&cfg_path);
         assert!(warn.is_none(), "{warn:?}");
         assert_eq!(loaded, cfg);
+
+        // Legacy benchflight_gui.json is read when virage_gui.json does not exist yet.
+        let legacy_dir = temp_path("legacy-fallback");
+        let legacy_path = legacy_dir.join(LEGACY_GUI_CONFIG_FILENAME);
+        let new_path = legacy_dir.join(GUI_CONFIG_FILENAME);
+        cfg.save(&legacy_path).unwrap();
+        let (from_legacy, legacy_warn) = GuiConfig::load(&new_path);
+        assert_eq!(from_legacy, cfg);
+        assert!(
+            legacy_warn
+                .as_deref()
+                .is_some_and(|w| w.contains(LEGACY_GUI_CONFIG_FILENAME)),
+            "{legacy_warn:?}"
+        );
+        let _ = std::fs::remove_dir_all(&legacy_dir);
 
         // Generated INI must parse back with zero warnings.
         let ini_cfg = loaded.settings.to_config();

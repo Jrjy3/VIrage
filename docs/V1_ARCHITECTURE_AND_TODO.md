@@ -30,23 +30,24 @@ checklist to ship **v1.0** (Discussion #33).
 | --- | --- | --- | --- |
 | `crates/model` | `virage-model` | Routes, INI, statistics, stutter/cold-cache analysis, settings/comparability seal, verifier, offline `report.html` | Windows + Linux |
 | `crates/sys` | `virage-sys` | System32-only DLL loader (`system_dll_path`, `system_library`), QPC clock (`qpc_frequency`, `qpc_now`, `qpc_ticks_to_ns`, `qpc_now_ns`), privacy-preserving PDH/Win32 background sampler (`Sampler`, `HostSampler`, `gpu_split_excluding`) | Windows |
-| `crates/asi` | `virage-asi` | Port-independent in-game benchmark DLL (`BenchFlight.asi`) with `interactive` default feature vs `--no-default-features` headless build | Windows |
+| `crates/asi` | `virage-asi` | Port-independent in-game benchmark DLL (`VIrage.asi` / `virage.dll`) with `interactive` default feature vs `--no-default-features` headless build | Windows |
 | `crates/gui` | `virage-gui` | Companion CLI `VIrage-App` (`verify`, `report`, `check-ini`, `check-idle`) | Windows + Linux |
 | ~~`crates/virage`~~ | ~~`virage`~~ | Removed in v1.0 (#45): the unified DLL (`crates/asi`) does its work; the route scout returns in v1.1 (#106) | |
 
 ### Core v1.0 Architectural Seams Built on `dev-v1`
 - **Headless vs. interactive feature builds (`crates/asi`)**:
   - Default (`interactive` feature): full Win32 click-through layered status
-    overlay + hotkey loop, shipped with `BenchFlight.ini`.
+    overlay + hotkey loop, shipped with `VIrage.ini`.
   - Headless (`--no-default-features`): zero `user32.dll` and zero `gdi32.dll`
     imports, enforced in PE import verification by `tools\package.ps1 -Headless`
-    (output: `dist\BenchFlight-<version>-headless\`), shipped with
-    `BenchFlight.headless.ini` (`auto_start = true`, `exit_after_run = true`,
+    (output: `dist\virage-v<version>-headless-win-x64\`), shipped with
+    `VIrage.headless.ini` (`auto_start = true`, `exit_after_run = true`,
     `overlay = off`, `beep = false`, validated by `check-ini` in CI).
 - **Unified port entry points & `BootPatcher` extension slot**:
-  - `BenchFlight.asi` exports the 4 named PE entry points `DllMain`,
-    `InitializeASI`, `kelvaroq_on_title_mapped`, and `victory_on_title_mapped`
-    (verified by `tools\package.ps1`).
+  - `VIrage.asi` exports the named PE entry points `DllMain`,
+    `InitializeASI`, `virage_on_title_mapped`, `virage_expect_title_mapped`,
+    `virage_register_pre_exit`, `kelvaroq_on_title_mapped`, and
+    `victory_on_title_mapped` (verified by `tools\package.ps1`).
   - Unattended exit-after-run sessions register VIrage direct boot through
     `BootPatcher`. Only the mapped callback can install these patches.
     Live validation of the resulting world and script state remains pending.
@@ -68,8 +69,9 @@ checklist to ship **v1.0** (Discussion #33).
     `pdh.dll`, `K32EnumProcesses`, `GetSystemTimes`/`GetProcessTimes`,
     `GlobalMemoryStatusEx`, multi-PID `--exclude-pid` with
     `PROCESS_QUERY_LIMITED_INFORMATION`, invalid PDH counter filtering).
-  - Emits numeric-only JSON (`benchflight.idle`) or continuous JSONL
-    (`--stream`, `benchflight.idle.sample`); dynamic PID exclusion lifecycle
+  - Emits numeric-only JSON (`virage.idle`) or continuous JSONL
+    (`--stream`, `virage.idle.sample`, with legacy `benchflight.idle*` accepted
+    across 1.x); dynamic PID exclusion lifecycle
     and field/exit-code alignment with `virage/record.py`'s `LoadMonitor` are
     tracked in E1 / J1.
 - **Unified CI (`.github/workflows/ci.yml`)**:

@@ -24,7 +24,9 @@ static FAMILY_SEMIBOLD: LazyLock<FontFamily> =
     LazyLock::new(|| FontFamily::Name(Arc::from(FONT_SEMIBOLD)));
 static FAMILY_BOLD: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name(Arc::from(FONT_BOLD)));
 
-/// Semantic design tokens for both Dark ("Obsidian Studio") and Light ("Daylight Lab") themes.
+/// Semantic design tokens for VIrage Dark ("Obsidian Volt") and Light ("Chalk Volt") themes,
+/// derived directly from `assets/brand/virage-wordmark.png` (`#101018` obsidian, `#E0F050`
+/// volt-lime `VI` mark, `#F4F4EE` warm alabaster text).
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub dark: bool,
@@ -60,7 +62,10 @@ pub struct Palette {
     pub purple: Color32,
     pub purple_soft: Color32,
     pub purple_border: Color32,
+    /// High-contrast dark obsidian ink for volt-lime primary buttons.
     pub on_accent: Color32,
+    /// Crisp white ink for dark semantic filled buttons (emerald / crimson).
+    pub on_semantic: Color32,
 }
 
 impl Palette {
@@ -71,78 +76,80 @@ impl Palette {
     pub fn dark() -> Self {
         Self {
             dark: true,
-            bg_canvas: Color32::from_rgb(11, 14, 20),
-            bg_header: Color32::from_rgb(16, 20, 30),
-            bg_surface: Color32::from_rgb(21, 27, 39),
-            bg_surface_alt: Color32::from_rgb(28, 36, 52),
-            bg_elevated: Color32::from_rgb(38, 49, 70),
-            bg_console: Color32::from_rgb(10, 13, 20),
-            border_subtle: Color32::from_rgb(48, 60, 84),
-            border_strong: Color32::from_rgb(80, 98, 134),
-            text_primary: Color32::from_rgb(245, 248, 253),
-            text_secondary: Color32::from_rgb(196, 208, 226),
-            text_dim: Color32::from_rgb(154, 170, 196),
-            accent: Color32::from_rgb(132, 198, 255),
-            accent_fill: Color32::from_rgb(30, 104, 208),
-            accent_fill_hover: Color32::from_rgb(38, 116, 224),
-            accent_soft: Color32::from_rgba_unmultiplied(64, 150, 245, 38),
-            accent_border: Color32::from_rgba_unmultiplied(132, 198, 255, 140),
-            emerald: Color32::from_rgb(86, 228, 138),
+            bg_canvas: Color32::from_rgb(16, 16, 24),
+            bg_header: Color32::from_rgb(19, 19, 29),
+            bg_surface: Color32::from_rgb(23, 23, 34),
+            bg_surface_alt: Color32::from_rgb(30, 30, 44),
+            bg_elevated: Color32::from_rgb(38, 38, 56),
+            bg_console: Color32::from_rgb(11, 11, 17),
+            border_subtle: Color32::from_rgb(42, 43, 60),
+            border_strong: Color32::from_rgb(67, 69, 94),
+            text_primary: Color32::from_rgb(244, 244, 238),
+            text_secondary: Color32::from_rgb(198, 199, 210),
+            text_dim: Color32::from_rgb(162, 164, 178),
+            accent: Color32::from_rgb(224, 240, 80),
+            accent_fill: Color32::from_rgb(216, 234, 62),
+            accent_fill_hover: Color32::from_rgb(230, 245, 94),
+            accent_soft: Color32::from_rgba_unmultiplied(224, 240, 80, 30),
+            accent_border: Color32::from_rgba_unmultiplied(224, 240, 80, 118),
+            emerald: Color32::from_rgb(88, 224, 140),
             emerald_fill: Color32::from_rgb(18, 120, 56),
-            emerald_fill_hover: Color32::from_rgb(21, 132, 62),
+            emerald_fill_hover: Color32::from_rgb(21, 134, 64),
             emerald_soft: Color32::from_rgba_unmultiplied(34, 197, 94, 34),
-            emerald_border: Color32::from_rgba_unmultiplied(86, 228, 138, 135),
-            amber: Color32::from_rgb(252, 196, 48),
+            emerald_border: Color32::from_rgba_unmultiplied(88, 224, 140, 125),
+            amber: Color32::from_rgb(246, 196, 69),
             amber_soft: Color32::from_rgba_unmultiplied(245, 158, 11, 36),
-            amber_border: Color32::from_rgba_unmultiplied(252, 196, 48, 135),
-            rose: Color32::from_rgb(255, 150, 150),
+            amber_border: Color32::from_rgba_unmultiplied(246, 196, 69, 125),
+            rose: Color32::from_rgb(255, 152, 152),
             rose_fill: Color32::from_rgb(196, 38, 46),
-            rose_fill_hover: Color32::from_rgb(210, 48, 56),
+            rose_fill_hover: Color32::from_rgb(212, 48, 56),
             rose_soft: Color32::from_rgba_unmultiplied(239, 68, 68, 36),
-            rose_border: Color32::from_rgba_unmultiplied(255, 150, 150, 145),
-            purple: Color32::from_rgb(198, 184, 255),
+            rose_border: Color32::from_rgba_unmultiplied(255, 152, 152, 135),
+            purple: Color32::from_rgb(200, 186, 255),
             purple_soft: Color32::from_rgba_unmultiplied(152, 135, 239, 38),
-            purple_border: Color32::from_rgba_unmultiplied(198, 184, 255, 145),
-            on_accent: Color32::from_rgb(255, 255, 255),
+            purple_border: Color32::from_rgba_unmultiplied(200, 186, 255, 135),
+            on_accent: Color32::from_rgb(16, 16, 24),
+            on_semantic: Color32::from_rgb(255, 255, 255),
         }
     }
 
     pub fn light() -> Self {
         Self {
             dark: false,
-            bg_canvas: Color32::from_rgb(241, 244, 249),
+            bg_canvas: Color32::from_rgb(244, 244, 238),
             bg_header: Color32::from_rgb(255, 255, 255),
             bg_surface: Color32::from_rgb(255, 255, 255),
-            bg_surface_alt: Color32::from_rgb(245, 248, 252),
-            bg_elevated: Color32::from_rgb(233, 239, 248),
-            bg_console: Color32::from_rgb(245, 247, 252),
-            border_subtle: Color32::from_rgb(212, 221, 234),
-            border_strong: Color32::from_rgb(168, 182, 204),
-            text_primary: Color32::from_rgb(15, 23, 42),
-            text_secondary: Color32::from_rgb(56, 70, 92),
-            text_dim: Color32::from_rgb(84, 98, 118),
-            accent: Color32::from_rgb(18, 86, 182),
-            accent_fill: Color32::from_rgb(29, 104, 208),
-            accent_fill_hover: Color32::from_rgb(22, 89, 184),
-            accent_soft: Color32::from_rgba_unmultiplied(37, 125, 224, 22),
-            accent_border: Color32::from_rgba_unmultiplied(18, 86, 182, 115),
-            emerald: Color32::from_rgb(8, 102, 48),
-            emerald_fill: Color32::from_rgb(15, 124, 61),
-            emerald_fill_hover: Color32::from_rgb(12, 106, 52),
+            bg_surface_alt: Color32::from_rgb(236, 236, 228),
+            bg_elevated: Color32::from_rgb(226, 226, 216),
+            bg_console: Color32::from_rgb(240, 240, 232),
+            border_subtle: Color32::from_rgb(216, 216, 206),
+            border_strong: Color32::from_rgb(180, 180, 166),
+            text_primary: Color32::from_rgb(20, 20, 29),
+            text_secondary: Color32::from_rgb(60, 61, 74),
+            text_dim: Color32::from_rgb(80, 82, 96),
+            accent: Color32::from_rgb(62, 78, 0),
+            accent_fill: Color32::from_rgb(216, 234, 62),
+            accent_fill_hover: Color32::from_rgb(199, 218, 44),
+            accent_soft: Color32::from_rgba_unmultiplied(116, 144, 0, 22),
+            accent_border: Color32::from_rgba_unmultiplied(62, 78, 0, 108),
+            emerald: Color32::from_rgb(8, 98, 46),
+            emerald_fill: Color32::from_rgb(15, 120, 58),
+            emerald_fill_hover: Color32::from_rgb(12, 102, 50),
             emerald_soft: Color32::from_rgba_unmultiplied(16, 145, 72, 20),
-            emerald_border: Color32::from_rgba_unmultiplied(8, 102, 48, 110),
-            amber: Color32::from_rgb(134, 68, 0),
+            emerald_border: Color32::from_rgba_unmultiplied(8, 98, 46, 105),
+            amber: Color32::from_rgb(128, 64, 0),
             amber_soft: Color32::from_rgba_unmultiplied(217, 134, 14, 22),
-            amber_border: Color32::from_rgba_unmultiplied(134, 68, 0, 110),
-            rose: Color32::from_rgb(172, 22, 32),
-            rose_fill: Color32::from_rgb(190, 32, 42),
-            rose_fill_hover: Color32::from_rgb(166, 25, 34),
+            amber_border: Color32::from_rgba_unmultiplied(128, 64, 0, 105),
+            rose: Color32::from_rgb(166, 20, 30),
+            rose_fill: Color32::from_rgb(188, 30, 40),
+            rose_fill_hover: Color32::from_rgb(164, 24, 34),
             rose_soft: Color32::from_rgba_unmultiplied(214, 46, 54, 20),
-            rose_border: Color32::from_rgba_unmultiplied(172, 22, 32, 110),
-            purple: Color32::from_rgb(82, 50, 196),
+            rose_border: Color32::from_rgba_unmultiplied(166, 20, 30, 105),
+            purple: Color32::from_rgb(78, 46, 190),
             purple_soft: Color32::from_rgba_unmultiplied(106, 76, 226, 20),
-            purple_border: Color32::from_rgba_unmultiplied(82, 50, 196, 110),
-            on_accent: Color32::from_rgb(255, 255, 255),
+            purple_border: Color32::from_rgba_unmultiplied(78, 46, 190, 105),
+            on_accent: Color32::from_rgb(16, 16, 24),
+            on_semantic: Color32::from_rgb(255, 255, 255),
         }
     }
 }
@@ -345,9 +352,9 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     v.panel_fill = p.bg_canvas;
     v.window_fill = p.bg_surface;
     v.faint_bg_color = if dark {
-        Color32::from_rgb(33, 42, 60)
+        Color32::from_rgb(34, 34, 50)
     } else {
-        Color32::from_rgb(235, 240, 248)
+        Color32::from_rgb(232, 232, 223)
     };
     v.extreme_bg_color = p.bg_console;
     v.code_bg_color = p.bg_console;
@@ -359,8 +366,8 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     v.striped = false;
     v.slider_trailing_fill = true;
 
-    v.window_corner_radius = CornerRadius::same(12);
-    v.menu_corner_radius = CornerRadius::same(10);
+    v.window_corner_radius = CornerRadius::same(8);
+    v.menu_corner_radius = CornerRadius::same(7);
     v.window_stroke = Stroke::new(1.0_f32, p.border_strong);
     v.window_shadow = Shadow {
         offset: [0, 8],
@@ -378,7 +385,7 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     v.selection.bg_fill = p.accent_soft;
     v.selection.stroke = Stroke::new(1.0_f32, p.accent);
 
-    let r_ctrl = CornerRadius::same(7);
+    let r_ctrl = CornerRadius::same(6);
 
     v.widgets.noninteractive.bg_fill = p.bg_surface;
     v.widgets.noninteractive.weak_bg_fill = p.bg_surface_alt;
@@ -417,13 +424,14 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     ctx.set_style(style);
 }
 
-/// Generates a crisp 32x32 procedural RGBA window/taskbar icon (rounded dark
-/// slate badge with blue-emerald telemetry chevron).
+/// Generates a crisp 32x32 procedural RGBA window/taskbar icon matching
+/// `assets/brand/virage-icon.png` (deep `#101018` obsidian badge with electric
+/// `#E0F050` volt-lime road-bend `VI` mark).
 pub fn build_app_icon() -> egui::IconData {
     const SIZE: usize = 32;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
     let half = (SIZE as f32) * 0.5;
-    let radius = 7.0f32;
+    let radius = 6.0f32;
     let inner_box = half - radius;
 
     for y in 0..SIZE {
@@ -439,40 +447,31 @@ pub fn build_app_icon() -> egui::IconData {
                 continue;
             }
 
-            // Base obsidian slate with subtle vertical sheen
-            let grad = py / (SIZE as f32);
-            let mut r = 14.0 + grad * 10.0;
-            let mut g = 19.0 + grad * 13.0;
-            let mut b = 30.0 + grad * 18.0;
+            // Deep VIrage obsidian `#101018`
+            let mut r = 16.0f32;
+            let mut g = 16.0f32;
+            let mut b = 24.0f32;
 
-            // Crisp outer accent border ring
-            if dist > -1.8 {
-                let border_t = ((dist + 1.8) / 1.3).clamp(0.0, 1.0);
-                r = r + (51.0 - r) * border_t * 0.75;
-                g = g + (140.0 - g) * border_t * 0.75;
-                b = b + (237.0 - b) * border_t * 0.75;
+            // Subtle crisp hairline border
+            if dist > -1.3 {
+                let border_t = ((dist + 1.3) / 1.0).clamp(0.0, 1.0);
+                r += (54.0 - r) * border_t;
+                g += (56.0 - g) * border_t;
+                b += (76.0 - b) * border_t;
             }
 
-            // Upper electric-blue chevron wing: (7,12) -> (16,7) -> (25,14)
-            let d_upper =
-                dist_seg(px, py, 7.5, 13.5, 15.5, 8.0).min(dist_seg(px, py, 15.5, 8.0, 24.5, 14.5));
-            if d_upper < 2.2 {
-                let t = ((2.2 - d_upper) / 1.1).clamp(0.0, 1.0);
-                r = r + (66.0 - r) * t;
-                g = g + (165.0 - g) * t;
-                b = b + (255.0 - b) * t;
-            }
-
-            // Lower emerald telemetry pulse: (7,21) -> (13,21) -> (16,15) -> (19,23) -> (25,20)
-            let d_lower = dist_seg(px, py, 7.0, 21.5, 12.5, 21.5)
-                .min(dist_seg(px, py, 12.5, 21.5, 16.0, 15.0))
-                .min(dist_seg(px, py, 16.0, 15.0, 19.5, 23.5))
-                .min(dist_seg(px, py, 19.5, 23.5, 25.0, 19.5));
-            if d_lower < 1.85 {
-                let t = ((1.85 - d_lower) / 0.95).clamp(0.0, 1.0);
-                r = r + (34.0 - r) * t;
-                g = g + (211.0 - g) * t;
-                b = b + (110.0 - b) * t;
+            // Iconic VIrage road-bend `V` (flat upper-left lead-in -> dip -> climb)
+            let d_v = dist_seg(px, py, 6.0, 12.5, 11.2, 12.5)
+                .min(dist_seg(px, py, 11.2, 12.5, 15.8, 20.5))
+                .min(dist_seg(px, py, 15.8, 20.5, 20.5, 12.5));
+            // Bold vertical `I` bar
+            let d_i = dist_seg(px, py, 24.8, 12.2, 24.8, 20.6);
+            let d_mark = d_v.min(d_i);
+            if d_mark < 2.25 {
+                let t = ((2.25 - d_mark) / 0.95).clamp(0.0, 1.0);
+                r += (224.0 - r) * t;
+                g += (240.0 - g) * t;
+                b += (80.0 - b) * t;
             }
 
             let idx = (y * SIZE + x) * 4;
@@ -503,12 +502,12 @@ fn dist_seg(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     (px - cx).hypot(py - cy)
 }
 
-/// Primary elevated content card container.
+/// Primary content surface container (flat, quiet 1px hairline).
 pub fn card_frame(p: &Palette) -> Frame {
     Frame::new()
         .fill(p.bg_surface)
         .stroke(Stroke::new(1.0_f32, p.border_subtle))
-        .corner_radius(CornerRadius::same(12))
+        .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(16))
 }
 
@@ -517,7 +516,7 @@ pub fn well_frame(p: &Palette) -> Frame {
     Frame::new()
         .fill(p.bg_surface_alt)
         .stroke(Stroke::new(1.0_f32, p.border_subtle))
-        .corner_radius(CornerRadius::same(9))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(12, 10))
 }
 
@@ -526,7 +525,7 @@ pub fn console_frame(p: &Palette) -> Frame {
     Frame::new()
         .fill(p.bg_console)
         .stroke(Stroke::new(1.0_f32, p.border_subtle))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(10, 8))
 }
 
@@ -536,7 +535,7 @@ pub fn callout_frame(p: &Palette, tone: Tone) -> Frame {
     Frame::new()
         .fill(bg)
         .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(9))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(12, 9))
 }
 
@@ -621,24 +620,21 @@ pub fn pill_badge(ui: &mut Ui, p: &Palette, text: &str, tone: Tone, dot: bool) {
         });
 }
 
-/// Paints the stylized BenchFlight × VIrage vector brand emblem.
+/// Paints the official VIrage obsidian badge with the volt-lime road-bend `VI`
+/// mark (`assets/brand/virage-icon.png`).
 pub fn paint_brand_emblem(ui: &mut Ui, size: f32, p: &Palette) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let painter = ui.painter();
-    let cr = CornerRadius::same((size * 0.26).round().clamp(4.0, 14.0) as u8);
+    let cr = CornerRadius::same((size * 0.20).round().clamp(4.0, 10.0) as u8);
 
-    let bg = if p.dark {
-        Color32::from_rgb(17, 24, 39)
+    let bg = Color32::from_rgb(16, 16, 24);
+    let border = if p.dark {
+        Color32::from_rgb(54, 56, 76)
     } else {
-        Color32::from_rgb(15, 23, 42)
+        Color32::from_rgb(28, 28, 40)
     };
     painter.rect_filled(rect, cr, bg);
-    painter.rect_stroke(
-        rect,
-        cr,
-        Stroke::new(1.25_f32, p.accent_border),
-        StrokeKind::Inside,
-    );
+    painter.rect_stroke(rect, cr, Stroke::new(1.0_f32, border), StrokeKind::Inside);
 
     let pt = |nx: f32, ny: f32| -> Pos2 {
         Pos2::new(
@@ -646,24 +642,22 @@ pub fn paint_brand_emblem(ui: &mut Ui, size: f32, p: &Palette) {
             rect.top() + ny * rect.height(),
         )
     };
-    let w = (size / 28.0).max(1.0);
+    let s = (size / 30.0).max(0.85);
+    let volt = Color32::from_rgb(224, 240, 80);
 
-    // Upper blue flight chevron
-    let blue = Color32::from_rgb(76, 168, 255);
-    let wing_stroke = Stroke::new(2.2 * w, blue);
-    painter.line_segment([pt(0.20, 0.44), pt(0.50, 0.23)], wing_stroke);
-    painter.line_segment([pt(0.50, 0.23), pt(0.80, 0.46)], wing_stroke);
+    // Road-bend `V` polyline: flat lead-in -> diagonal dip -> crisp apex -> diagonal climb
+    let v_stroke = Stroke::new(3.1 * s, volt);
+    let pts = vec![
+        pt(0.16, 0.37),
+        pt(0.35, 0.37),
+        pt(0.50, 0.65),
+        pt(0.65, 0.37),
+    ];
+    painter.add(Shape::line(pts, v_stroke));
 
-    // Lower emerald precision pulse line
-    let green = Color32::from_rgb(34, 211, 110);
-    let pulse_stroke = Stroke::new(1.85 * w, green);
-    painter.line_segment([pt(0.18, 0.69), pt(0.38, 0.69)], pulse_stroke);
-    painter.line_segment([pt(0.38, 0.69), pt(0.50, 0.46)], pulse_stroke);
-    painter.line_segment([pt(0.50, 0.46), pt(0.62, 0.76)], pulse_stroke);
-    painter.line_segment([pt(0.62, 0.76), pt(0.82, 0.62)], pulse_stroke);
-
-    // Crisp apex node dot
-    painter.circle_filled(pt(0.50, 0.23), 1.8 * w, Color32::WHITE);
+    // Vertical `I` bar right beside the `V`
+    let i_bar = Rect::from_min_max(pt(0.73, 0.31), pt(0.84, 0.69));
+    painter.rect_filled(i_bar, CornerRadius::same(1), volt);
 }
 
 /// Paints a crisp geometric vector icon inside `rect`.
@@ -893,8 +887,8 @@ pub fn nav_pill(ui: &mut Ui, p: &Palette, icon: Icon, label: &str, active: bool)
     let font = font_semibold(13.0);
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), font, p.text_primary);
-    let desired = Vec2::new(galley.size().x + 42.0, 34.0);
+        .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+    let desired = Vec2::new(galley.size().x + 42.0, 32.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -909,11 +903,11 @@ pub fn nav_pill(ui: &mut Ui, p: &Palette, icon: Icon, label: &str, active: bool)
     };
 
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(8), bg);
+    painter.rect_filled(rect, CornerRadius::same(6), bg);
     if border != Color32::TRANSPARENT {
         painter.rect_stroke(
             rect,
-            CornerRadius::same(8),
+            CornerRadius::same(6),
             Stroke::new(1.0_f32, border),
             StrokeKind::Inside,
         );
@@ -939,6 +933,65 @@ pub fn nav_pill(ui: &mut Ui, p: &Palette, icon: Icon, label: &str, active: bool)
     resp
 }
 
+/// Compact segmented `Simple | Advanced` switch for the top header.
+/// Returns `true` if the user toggled modes.
+pub fn mode_toggle(ui: &mut Ui, p: &Palette, advanced: &mut bool) -> bool {
+    let mut changed = false;
+    Frame::new()
+        .fill(p.bg_canvas)
+        .stroke(Stroke::new(1.0_f32, p.border_subtle))
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(Margin::same(2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (label, target, tip) in [
+                    (
+                        "Simple",
+                        false,
+                        "Guided 4-step workflow: setup, install, run, and view your latest result",
+                    ),
+                    (
+                        "Advanced",
+                        true,
+                        "Full workspace: multi-port profiles, batch queue, A/B compare, CSV matrix & verifier",
+                    ),
+                ] {
+                    let active = *advanced == target;
+                    let font = font_semibold(12.2);
+                    let galley = ui
+                        .painter()
+                        .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+                    let desired = Vec2::new(galley.size().x + 22.0, 26.0);
+                    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let (bg, fg) = if active {
+                        (p.accent_fill, p.on_accent)
+                    } else if resp.hovered() {
+                        (p.bg_elevated, p.text_primary)
+                    } else {
+                        (Color32::TRANSPARENT, p.text_secondary)
+                    };
+                    if bg != Color32::TRANSPARENT {
+                        ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+                    }
+                    let text_pos = Pos2::new(
+                        rect.center().x - galley.size().x * 0.5,
+                        rect.center().y - galley.size().y * 0.5,
+                    );
+                    ui.painter().galley(text_pos, galley, fg);
+                    if resp.on_hover_text(tip).clicked() && !active {
+                        *advanced = target;
+                        changed = true;
+                    }
+                }
+            });
+        });
+    changed
+}
+
 /// High-prominence filled CTA button with vector icon.
 pub fn primary_button(
     ui: &mut Ui,
@@ -952,7 +1005,7 @@ pub fn primary_button(
     let font = font_semibold(13.5);
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), font, p.on_accent);
+        .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
     let icon_w = if icon.is_some() { 22.0 } else { 0.0 };
     let min_w = if height >= 36.0 { 130.0 } else { 78.0 };
     let desired = Vec2::new((galley.size().x + icon_w + 26.0).max(min_w), height);
@@ -966,26 +1019,26 @@ pub fn primary_button(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
 
-    let (base, hover) = if emerald {
-        (p.emerald_fill, p.emerald_fill_hover)
+    let (base, hover, ink) = if emerald {
+        (p.emerald_fill, p.emerald_fill_hover, p.on_semantic)
     } else {
-        (p.accent_fill, p.accent_fill_hover)
+        (p.accent_fill, p.accent_fill_hover, p.on_accent)
     };
     let (bg, fg, border) = if !enabled {
         (p.bg_surface_alt, p.text_dim, p.border_subtle)
     } else if resp.is_pointer_button_down_on() {
-        (base, p.on_accent, base)
+        (base, ink, base)
     } else if resp.hovered() {
-        (hover, p.on_accent, hover)
+        (hover, ink, hover)
     } else {
-        (base, p.on_accent, base)
+        (base, ink, base)
     };
 
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(9), bg);
+    painter.rect_filled(rect, CornerRadius::same(6), bg);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(9),
+        CornerRadius::same(6),
         Stroke::new(1.0_f32, border),
         StrokeKind::Inside,
     );
@@ -1042,10 +1095,10 @@ pub fn secondary_button(
     };
 
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(8), bg);
+    painter.rect_filled(rect, CornerRadius::same(6), bg);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(8),
+        CornerRadius::same(6),
         Stroke::new(1.0_f32, border),
         StrokeKind::Inside,
     );
@@ -1081,7 +1134,7 @@ pub fn danger_button(
     let fg = if !enabled {
         p.text_dim
     } else if filled {
-        p.on_accent
+        p.on_semantic
     } else {
         p.rose
     };
@@ -1114,10 +1167,10 @@ pub fn danger_button(
     };
 
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(9), bg);
+    painter.rect_filled(rect, CornerRadius::same(6), bg);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(9),
+        CornerRadius::same(6),
         Stroke::new(1.0_f32, border),
         StrokeKind::Inside,
     );
@@ -1212,10 +1265,10 @@ pub fn icon_button(ui: &mut Ui, p: &Palette, icon: Icon, tooltip: &str) -> bool 
         p.border_subtle
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(8), bg);
+    painter.rect_filled(rect, CornerRadius::same(6), bg);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(8),
+        CornerRadius::same(6),
         Stroke::new(1.0_f32, border),
         StrokeKind::Inside,
     );
@@ -1348,7 +1401,7 @@ pub fn kpi_tile(
     let frame_resp = Frame::new()
         .fill(p.bg_surface)
         .stroke(Stroke::new(1.0_f32, p.border_subtle))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(14, 11))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -1427,10 +1480,10 @@ pub fn empty_state(ui: &mut Ui, p: &Palette, icon: Icon, title: &str, hint: &str
         ui.add_space(28.0);
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::hover());
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(12), p.bg_surface_alt);
+            .rect_filled(rect, CornerRadius::same(8), p.bg_surface_alt);
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(12),
+            CornerRadius::same(8),
             Stroke::new(1.0_f32, p.border_subtle),
             StrokeKind::Inside,
         );
@@ -1456,26 +1509,28 @@ pub fn empty_state(ui: &mut Ui, p: &Palette, icon: Icon, title: &str, hint: &str
     });
 }
 
-/// Quiet, non-intrusive circular `?` badge that opens a structured player-friendly
-/// explanation tooltip on hover without cluttering the layout.
+/// Quiet, low-contrast `?` indicator that shows a clean explanation on hover
+/// without adding visual clutter when idle.
 pub fn help_tip(ui: &mut Ui, p: &Palette, title: &str, body: &str) {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(17.0), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::Help);
     }
     let (bg, border, fg) = if resp.hovered() {
         (p.accent_soft, p.accent_border, p.accent)
     } else {
-        (p.bg_surface_alt, p.border_subtle, p.text_dim)
+        (Color32::TRANSPARENT, p.border_subtle, p.text_dim)
     };
     let painter = ui.painter();
-    painter.circle_filled(rect.center(), 8.0, bg);
-    painter.circle_stroke(rect.center(), 8.0, Stroke::new(1.0_f32, border));
+    if bg != Color32::TRANSPARENT {
+        painter.circle_filled(rect.center(), 7.5, bg);
+    }
+    painter.circle_stroke(rect.center(), 7.5, Stroke::new(1.0_f32, border));
     painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
         "?",
-        font_semibold(10.5),
+        font_semibold(10.0),
         fg,
     );
 
@@ -1561,9 +1616,9 @@ mod tests {
     fn dark_and_light_palettes_meet_wcag_aa_contrast() {
         for (name, p) in [("dark", Palette::dark()), ("light", Palette::light())] {
             let faint_stripe = if p.dark {
-                Color32::from_rgb(33, 42, 60)
+                Color32::from_rgb(34, 34, 50)
             } else {
-                Color32::from_rgb(235, 240, 248)
+                Color32::from_rgb(232, 232, 223)
             };
             for (surf_name, surf) in [
                 ("bg_canvas", p.bg_canvas),
@@ -1632,19 +1687,28 @@ mod tests {
                 "{name}: selection contrast {sel_cr:.2} < 4.5"
             );
 
-            // Filled CTA buttons must maintain >= 4.5:1 contrast with white label
+            // Primary volt-lime CTA buttons must maintain >= 4.5:1 contrast with dark obsidian ink
             for (btn_name, fill) in [
                 ("accent_fill", p.accent_fill),
                 ("accent_fill_hover", p.accent_fill_hover),
-                ("emerald_fill", p.emerald_fill),
-                ("emerald_fill_hover", p.emerald_fill_hover),
-                ("rose_fill", p.rose_fill),
-                ("rose_fill_hover", p.rose_fill_hover),
             ] {
                 let cr = contrast_ratio(p.on_accent, fill);
                 assert!(
                     cr >= 4.5,
                     "{name}: on_accent on {btn_name} contrast {cr:.2} < 4.5"
+                );
+            }
+            // Semantic filled buttons (emerald / crimson) must maintain >= 4.5:1 contrast with white ink
+            for (btn_name, fill) in [
+                ("emerald_fill", p.emerald_fill),
+                ("emerald_fill_hover", p.emerald_fill_hover),
+                ("rose_fill", p.rose_fill),
+                ("rose_fill_hover", p.rose_fill_hover),
+            ] {
+                let cr = contrast_ratio(p.on_semantic, fill);
+                assert!(
+                    cr >= 4.5,
+                    "{name}: on_semantic on {btn_name} contrast {cr:.2} < 4.5"
                 );
             }
         }
