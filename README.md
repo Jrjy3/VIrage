@@ -19,7 +19,7 @@ You do **not** need Cargo, Rust, Python, Git, or PowerShell. Everything works th
 1. Open the [Releases page](https://github.com/VIrage-bench/VIrage/releases) *(or download the latest `package` artifact from GitHub Actions while `dev-v1` is in pre-release)*.
 2. Download the bundle that includes **`VIrage-App.exe` and `mods\VIrage.asi`** so one-click install works in Step 4:
    - **`virage-v<version>-headless-win-x64.zip`** — ready-to-use automated bundle (`VIrage-App.exe`, `mods\VIrage.asi`, `mods\VIrage.ini`, and `mods\routes\`; starts automatically and exits after the run, without F6 or the live overlay).
-   - *(Want the interactive **F6 + live overlay** `VIrage.asi` build? Until unified v1.0 release packaging lands in [#45](https://github.com/VIrage-bench/VIrage/issues/45) / [#49](https://github.com/VIrage-bench/VIrage/issues/49), build `dist\VIrage-<version>\` with `tools\package.ps1` below. If you instead want the command-line multi-zone track runner `virage.exe`, grab `virage-v<version>-win-x64.zip` — see [docs/usage.md](docs/usage.md).)*
+   - *(The interactive **F6 + live overlay** `VIrage.asi` is not part of the v1.0.0 downloads; it is planned for v1.0.1, see [#145](https://github.com/VIrage-bench/VIrage/issues/145). Until then you can build `dist\VIrage-<version>\` yourself with `tools\package.ps1`, see [Building from Source](#building-from-source). If you instead want the command-line multi-zone track runner `virage.exe`, grab `virage-v<version>-win-x64.zip` — see [docs/usage.md](docs/usage.md).)*
 
 ### 2. Unpack (and where to put it)
 1. Right-click the ZIP file → **Extract All…**
@@ -41,12 +41,12 @@ You do **not** need Cargo, Rust, Python, Git, or PowerShell. Everything works th
 *Safe by design:* the app refuses to write into your game folder, backs up any existing `VIrage.ini`, and preserves custom/edited routes and hand-edited `VIrage.ini` files when you uninstall later.
 
 ### 5. Start a Benchmark
-Pick whichever way you prefer — don't touch mouse or keyboard while the flight is running:
+Don't touch mouse or keyboard while the flight is running:
 
-- **Option A — Launch straight from the app (easiest):**
+- **Option A — Launch straight from the app:**
   1. Open the **Benchmark** tab, choose a route (default: 60-second city flight) and preset, and click **`Start Benchmark Series`** — or queue several runs in the **Benchmark Queue** panel using **`Add to Queue`** and **`Run Queue`**.
   2. *(Optional: the app waits until your PC is idle so background programs don't ruin your FPS.)*
-- **Option B — Start inside the game with F6** *(interactive `VIrage.asi` build)*:
+- **Option B — Start inside the game with F6** *(not in the v1.0.0 downloads: only with an interactive `VIrage.asi` you built yourself, planned for v1.0.1)*:
   1. Start your port normally and load into the game world (standing on foot, not in a car, no menu open).
   2. Press **F6** (change the key anytime in the app or `VIrage.ini`).
   3. Wait ~10 s for warm-up, then let the 60 s flight finish (short beeps mark start and end).
@@ -60,7 +60,7 @@ Pick whichever way you prefer — don't touch mouse or keyboard while the flight
 <summary><strong>Manual install / uninstall (without opening the Companion App)</strong></summary>
 
 1. Open the extracted ZIP's `mods\` folder and copy `VIrage.asi`, `VIrage.ini`, and the `routes\` folder into your port's `mods\` folder.
-2. Start the game, load into the world on foot, and press **F6**.
+2. Start the game. The benchmark starts by itself about 10 seconds after the world is live, and the game closes when the results are written. *(With an interactive build you made yourself: load into the world on foot and press **F6**.)*
 3. Results are saved in `mods\VIrage\results\<timestamp>_<route>\` — double-click `report.html` inside that folder.
 4. To uninstall manually, delete `VIrage.asi`, `VIrage.ini`, `routes\`, and `VIrage\` from your port's `mods\` folder.
 
@@ -77,10 +77,10 @@ VIrage works on Windows 10/11 x64 with title build **1.0.2.1** (`game_scarlett_m
 | **Kelvaroq** | Actively live-validated | Yes (`kelvaroq_on_title_mapped`) |
 | **VODKA** | Actively live-validated | Yes (automatic one-shot entry gate, no save files written) |
 | **Victory** | Supported (no longer actively tested) | Yes (`victory_on_title_mapped`) |
-| **Legend** | Interactive F6 (no longer actively tested) | Save-based interactive mode |
+| **Legend** | Interactive F6, which is not in the v1.0.0 downloads (no longer actively tested) | Save-based interactive mode |
 | **Other 1.0.2.1 ports** | Supported via `mods\` or `*_LOAD_DLLS` | Automatic entry gate or save-based fallback |
 
-> **Tip for first-time interactive runs (F6):** If you launch into a brand-new save interactively (without unattended Direct Boot), finish the opening story intro before benchmarking — the intro renders a much lighter scene and can interrupt the flight. Every run records whether the intro was active so results can't be mixed up accidentally.
+> **Tip for first-time interactive runs (F6, not in the v1.0.0 downloads):** If you launch into a brand-new save interactively (without unattended Direct Boot), finish the opening story intro before benchmarking — the intro renders a much lighter scene and can interrupt the flight. Every run records whether the intro was active so results can't be mixed up accidentally.
 
 ---
 
@@ -94,6 +94,8 @@ VIrage works on Windows 10/11 x64 with title build **1.0.2.1** (`game_scarlett_m
 - Multi-zone **VIrage TOML tracks** (`tracks/`): see [docs/scenarios.md](docs/scenarios.md).
 
 ### Live status overlay
+*Interactive build only: not in the v1.0.0 downloads, planned for v1.0.1 together with F6.*
+
 A small, click-through panel at the top right of the game window shows progress, warm-up, warnings, and where results were saved. It is a separate Win32 window (never drawn into the game's frames or hooked into D3D12/DXGI).
 
 Set **`overlay`** in the Companion App (or `VIrage.ini` / `VIRAGE_OVERLAY`):
