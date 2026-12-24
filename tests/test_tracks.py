@@ -11,7 +11,7 @@ BUILT_IN = sorted(TRACKS.rglob("*.toml"))
 # Results are only comparable under the same hash. If this test fails because the
 # reference changed on purpose, update the value and say in the release notes that
 # earlier results cannot be compared.
-REFERENCE_SHA256 = "2bac4a4037b3751c0e63d00b4e2539532c882459bea67dd40f024c6a37cb428c"
+REFERENCE_SHA256 = "8bb86e64be52d571f7046cf4dd6a2768a941fc51b1c5cd8e7c871d387b84d2e4"
 
 
 @pytest.mark.parametrize("path", BUILT_IN, ids=lambda p: p.relative_to(ROOT).as_posix())
@@ -29,7 +29,9 @@ def test_reference_is_unchanged():
         "port-gellhorn-road",
         "jason-house",
         "fast-drive",
+        "fast-drive",
     ]
+    assert [p.seconds for p in passes if p.part == "fast-drive"] == [206, 140]
     assert {p.flight_motion for p in passes} == {"camera"}
     assert {p.track_sha256 for p in passes} == {REFERENCE_SHA256}
 
@@ -81,3 +83,14 @@ def test_track_cannot_include_itself(write_track):
 def test_camera_path_round_trip():
     samples = [(0.0, 1.5, 2.0, 3.0, -6.0, 90.0), (0.1, 1.6, 2.1, 3.0, -6.0, 91.0)]
     assert read_camera_path(camera_path_csv(samples), "path") == samples
+
+
+def test_speed_mps_on_a_stationary_path_is_refused(write_track):
+    """Rust and Python agree: a pass that does not move cannot be given a speed."""
+    text = (
+        '[route]\nmotion = "camera"\n'
+        '[[passes]]\nname = "a"\nspeed_mps = 0\n'
+        "[path]\nsamples = [[0, 1, 2, 3, 0, 0], [5, 1, 2, 3, 0, 90]]\n"
+    )
+    with pytest.raises(ValueError, match="moves"):
+        read_track(write_track(text))

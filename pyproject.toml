@@ -1,13 +1,13 @@
 [project]
 name = "virage-bench"
-version = "0.7.3"
+version = "1.0.0"
 description = "Reproducible benchmark runner for a recent, widely known retail game on Windows"
 readme = "packaging/PYPI.md"
 requires-python = ">=3.12"
 dependencies = []
-# The wheel holds virage.dll (GPL-3.0-or-later, with windows-sys, MIT); native addresses from the
-# GTA VI NativeDB (CC BY 4.0).
-license = "GPL-3.0-or-later AND CC-BY-4.0"
+# The wheel holds virage.dll and VIrage-App.exe built from VIrage's Rust sources
+# (GPL-3.0-or-later; crate license notices are bundled in THIRD_PARTY_LICENSES.txt).
+license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 authors = [{ name = "The VIrage Team" }]
 keywords = ["benchmark", "performance", "frametime"]
@@ -39,7 +39,6 @@ packages = ["virage"]
 
 [tool.hatch.build.targets.wheel.force-include]
 tracks = "virage/tracks"
-"sample-load.ps1" = "virage/sample-load.ps1"
 
 [tool.hatch.build.targets.wheel.hooks.custom]
 
@@ -47,7 +46,7 @@ tracks = "virage/tracks"
 target-version = "py312"
 line-length = 100
 include = ["*.py", "*.pyi", "**/*.py", "**/*.pyi"]
-extend-exclude = [".agents", ".specify", "local", "runs"]
+extend-exclude = [".agents", ".specify", "local", "runs", "target", "dist", "ports", "BenchFlight"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "UP", "B"]

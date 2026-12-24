@@ -1,0 +1,16 @@
+# VIrage DLL: title code it may write, build 1.0.2.1 (RVA from the image base).
+# start_rva end_rva_exclusive kind name
+0x00f51cb0 0x00f51cb9 hook camManager::CommitRenderedFrame
+0x00fdad31 0x00fdad36 direct_boot HUD render
+0x021b7097 0x021b709b direct_boot phase 3 wait
+0x021b75bd 0x021b75c1 direct_boot phase 13 wait
+0x021b8e70 0x021b8e75 direct_boot front-end graph
+0x028d12fb 0x028d1300 direct_boot save catalogue
+0x028d1f49 0x028d1f59 direct_boot Xbox worker
+0x028d2219 0x028d2238 direct_boot file worker
+0x029def1c 0x029def23 direct_boot start script writer
+0x03ce15f0 0x03ce15f7 direct_boot script fade out
+0x03dec110 0x03dec11e hook scrThread::UpdateAll
+0x055ff285 0x055ff2bf direct_boot file helper
+0x055ffd08 0x055ffd3e direct_boot Xbox helper
+0x056a1ec8 0x056a1ecd entry_gate title entry point (only when the port does not call the mapped-title export)
