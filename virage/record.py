@@ -216,7 +216,10 @@ class LoadMonitor:
     Win32/PDH counters that read numbers only, never a process name.
 
     The stream leaves out the PIDs it starts with, so it runs in two phases: the
-    preflight samples the whole host, then `exclude` restarts it without the game."""
+    preflight samples the whole host, then `exclude` restarts it without the game. From
+    then on the GPU load is that of the GPU the game renders on, once it uses one: on
+    hybrid laptops the compositor copies the game's frames to the display GPU, load the
+    game itself causes."""
 
     # Windows can take long to start its counters the first time after a boot.
     FIRST_SAMPLE_SECONDS = 60
@@ -231,12 +234,12 @@ class LoadMonitor:
         self.runner = runner
         self.start()
 
-    def start(self, *exclude):
+    def start(self, *game):
         # --timeout 0: the stream runs until it is stopped (its default ends it after 30 s).
         command = [self.runner, "check-idle", "--stream", "--timeout", "0"]
         command += ["--interval-ms", str(self.INTERVAL_MS)]
-        for pid in exclude:
-            command += ["--exclude-pid", str(pid)]
+        for pid in game:
+            command += ["--game-pid", str(pid)]
         self.process = subprocess.Popen(
             command,
             stdout=subprocess.PIPE,
@@ -288,6 +291,8 @@ class LoadMonitor:
             "overloaded": overloaded,
             "background_cpu_percent": cpu,
             "background_gpu_busiest_engine_percent": gpu,
+            "background_gpu_other_adapters_percent": data.get("background_gpu_other_adapters_pct"),
+            "render_adapter": data.get("render_adapter"),
             "invalid_gpu_counters": data.get("invalid_gpu_counters", 0),
             "gpu_status": data.get("gpu_status"),
             "vram_other_mib": data.get("vram_other_mib"),

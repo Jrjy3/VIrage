@@ -164,8 +164,27 @@ def test_the_game_is_excluded_by_restarting_the_stream(monkeypatch):
     monitor = record.LoadMonitor(io.StringIO(), None, "VIrage-App.exe")
     monitor.exclude(4242)
     assert started[0][:5] == ["VIrage-App.exe", "check-idle", "--stream", "--timeout", "0"]
-    assert "--exclude-pid" not in started[0]
-    assert started[1][-2:] == ["--exclude-pid", "4242"]
+    assert "--game-pid" not in started[0]
+    assert started[1][-2:] == ["--game-pid", "4242"]
+
+
+def test_load_on_another_gpu_than_the_game_s_is_logged_not_judged():
+    # A hybrid laptop: the compositor works on the display GPU, the game on the other.
+    line = {
+        "background_cpu_pct": 5.0,
+        "background_gpu_pct": 3.0,
+        "background_gpu_other_adapters_pct": 30.0,
+        "render_adapter": "luid_0x00000000_0x000142db",
+    }
+    monitor = object.__new__(record.LoadMonitor)
+    monitor.rows = queue.Queue()
+    monitor.rows.put((123, json.dumps(line)))
+    monitor.log_file = io.StringIO()
+    entry = monitor.sample("session", Namespace(max_background_cpu=15, max_background_gpu=20))
+    assert entry["overloaded"] is False
+    assert entry["background_gpu_busiest_engine_percent"] == 3
+    assert entry["background_gpu_other_adapters_percent"] == 30
+    assert entry["render_adapter"] == "luid_0x00000000_0x000142db"
 
 
 def test_slow_counters_are_awaited_once(monkeypatch):

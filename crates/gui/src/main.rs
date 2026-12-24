@@ -74,10 +74,14 @@ VIrage-App check-ini <VIrage.ini>
 
 VIrage-App check-idle [--timeout <secs>] [--interval-ms <ms>] [--consecutive <n>]
                              [--max-cpu <pct>] [--max-gpu <pct>] [--max-vram-mib <mib>]
-                             [--min-ram-mib <mib>] [--exclude-pid <pid>]... [--stream]
+                             [--min-ram-mib <mib>] [--exclude-pid <pid>]...
+                             [--game-pid <pid>]... [--stream]
     Samples host background CPU, RAM, VRAM and GPU load (numbers only, no
     process names) via native Windows counters and waits until the machine is
     idle for --consecutive samples (default: 2, or 1 when --timeout 0).
+    --exclude-pid leaves a process out of every total. --game-pid does the
+    same for the game, and once it uses a GPU, --max-gpu looks only at that
+    GPU (on hybrid laptops the display GPU copies the game's frames).
     Writes JSON to stdout (or JSONL lines with --stream). Exit code 0 when idle
     (or --stream ends cleanly), 1 when busy/timed out, 2 on usage error, 3 on
     runtime/counter error.
@@ -125,6 +129,7 @@ pub(crate) struct CheckIdleArgs {
     pub(crate) max_vram_mib: Option<f64>,
     pub(crate) min_ram_mib: f64,
     pub(crate) exclude_pids: Vec<u32>,
+    pub(crate) game_pids: Vec<u32>,
     pub(crate) stream: bool,
 }
 
@@ -139,6 +144,7 @@ impl Default for CheckIdleArgs {
             max_vram_mib: None,
             min_ram_mib: 1024.0,
             exclude_pids: Vec::new(),
+            game_pids: Vec::new(),
             stream: false,
         }
     }
@@ -274,6 +280,12 @@ fn parse_args(args: &[String]) -> Result<Command, UsageError> {
                         };
                         a.exclude_pids.push(pid);
                     }
+                    "--game-pid" => {
+                        let Some(pid) = it.next().and_then(|v| v.parse::<u32>().ok()) else {
+                            return err("--game-pid needs a numeric process ID");
+                        };
+                        a.game_pids.push(pid);
+                    }
                     "--stream" => a.stream = true,
                     o if o.starts_with("--") => return Err(UsageError(format!("unknown option {o}"))),
                     other => return Err(UsageError(format!("unexpected argument {other}"))),
@@ -306,6 +318,9 @@ pub(crate) struct IdleReading {
     pub(crate) interval_s: f64,
     pub(crate) background_cpu_pct: f64,
     pub(crate) background_gpu_pct: Option<f64>,
+    pub(crate) background_gpu_other_adapters_pct: Option<f64>,
+    /// The game's GPU as `luid_0x..._0x...`.
+    pub(crate) render_adapter: Option<String>,
     pub(crate) vram_other_mib: Option<f64>,
     pub(crate) ram_total_mib: f64,
     pub(crate) ram_other_mib: f64,
@@ -327,6 +342,8 @@ impl From<virage_sys::background::IdleSample> for IdleReading {
             interval_s: s.interval_s,
             background_cpu_pct: s.background_cpu_pct,
             background_gpu_pct: s.background_gpu_pct,
+            background_gpu_other_adapters_pct: s.background_gpu_other_adapters_pct,
+            render_adapter: s.render_adapter.map(virage_sys::background::luid_text),
             vram_other_mib: s.vram_other_mib,
             ram_total_mib: s.ram_total_mib,
             ram_other_mib: s.ram_other_mib,
@@ -396,6 +413,8 @@ fn idle_sample_json(sample: &IdleReading, idle: bool, reasons: &[String]) -> Val
         "reasons": reasons,
         "background_cpu_pct": round(sample.background_cpu_pct, 2),
         "background_gpu_pct": sample.background_gpu_pct.map(|v| round(v, 2)),
+        "background_gpu_other_adapters_pct": sample.background_gpu_other_adapters_pct.map(|v| round(v, 2)),
+        "render_adapter": sample.render_adapter,
         "vram_other_mib": sample.vram_other_mib.map(|v| round(v, 1)),
         "ram_total_mib": round(sample.ram_total_mib, 0),
         "ram_other_mib": round(sample.ram_other_mib, 1),
@@ -445,6 +464,7 @@ fn idle_result_json(args: &CheckIdleArgs, summary: &IdleSummary<'_>) -> Value {
             "max_vram_mib": args.max_vram_mib,
             "min_ram_mib": args.min_ram_mib,
             "excluded_pids": args.exclude_pids,
+            "game_pids": args.game_pids,
         },
         "last_sample": last_sample,
     })
@@ -457,7 +477,7 @@ fn run_check_idle(a: &CheckIdleArgs) -> Result<bool, CliError> {
 
     use virage_sys::background::HostSampler;
 
-    let mut sampler = HostSampler::new(a.exclude_pids.clone(), None);
+    let mut sampler = HostSampler::new(a.exclude_pids.clone(), a.game_pids.clone());
     let interval = Duration::from_millis(a.interval_ms);
     let started = Instant::now();
 
@@ -995,6 +1015,8 @@ pub(crate) mod tests {
                 "1234",
                 "--exclude-pid",
                 "5678",
+                "--game-pid",
+                "4242",
                 "--stream",
             ])),
             Ok(Command::CheckIdle(CheckIdleArgs {
@@ -1006,6 +1028,7 @@ pub(crate) mod tests {
                 max_vram_mib: Some(2048.0),
                 min_ram_mib: 4096.0,
                 exclude_pids: vec![1234, 5678],
+                game_pids: vec![4242],
                 stream: true,
             }))
         );
@@ -1023,6 +1046,8 @@ pub(crate) mod tests {
             &["check-idle", "--max-vram-mib", "-1"],
             &["check-idle", "--min-ram-mib", "-1"],
             &["check-idle", "--exclude-pid", "abc"],
+            &["check-idle", "--game-pid", "abc"],
+            &["check-idle", "--game-pid"],
             &["check-idle", "--unknown"],
             &["check-idle", "extra"],
         ] {
@@ -1039,6 +1064,8 @@ pub(crate) mod tests {
             interval_s: 1.002,
             background_cpu_pct: 2.4,
             background_gpu_pct: Some(1.5),
+            background_gpu_other_adapters_pct: Some(0.0),
+            render_adapter: None,
             vram_other_mib: Some(512.0),
             ram_total_mib: 32_768.0,
             ram_other_mib: 8_192.0,
@@ -1089,6 +1116,19 @@ pub(crate) mod tests {
             evaluate_idle(&vram_err, &with_vram_limit),
             (false, vec!["vram_counter=error".to_owned()])
         );
+
+        // Load on a GPU the game does not render on is reported, never judged.
+        let hybrid = IdleReading {
+            background_gpu_other_adapters_pct: Some(30.456),
+            render_adapter: Some("luid_0x00000000_0x000142db".to_owned()),
+            ..base.clone()
+        };
+        assert_eq!(evaluate_idle(&hybrid, &args), (true, Vec::new()));
+        let hybrid_doc = idle_sample_json(&hybrid, true, &[]);
+        assert_eq!(hybrid_doc["background_gpu_pct"], json!(1.5));
+        assert_eq!(hybrid_doc["background_gpu_other_adapters_pct"], json!(30.46));
+        assert_eq!(hybrid_doc["render_adapter"], json!("luid_0x00000000_0x000142db"));
+        assert_eq!(idle_sample_json(&base, true, &[])["render_adapter"], Value::Null);
 
         // Each threshold produces its numeric-only reason.
         let busy = IdleReading {
