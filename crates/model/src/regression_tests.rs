@@ -289,14 +289,13 @@ fn schema() -> Value {
 #[test]
 fn b06_schema_background_columns_are_what_the_writer_emits() {
     let s = schema();
-    let columns = s.pointer("/properties/background/properties/columns/enum/0").expect("background.columns in the schema");
+    let columns = s.pointer("/properties/background/properties/columns/enum").expect("background.columns in the schema");
     let mut r = sample_report(1, 60.0, true);
     r.background = Some(crate::background::tests::sample_load(1.0, Some(400.0)));
     let doc = r.to_json(&Config::default());
-    assert_eq!(&doc["background"]["columns"], columns);
+    assert_eq!(doc["background"]["columns"], columns[0]);
     // Older documents: the same columns without the ones appended since.
-    let older = s.pointer("/properties/background/properties/columns/enum/1").unwrap();
-    assert_eq!(older, &json!(crate::background::COLUMNS[..crate::background::COLUMNS_WITHOUT_WINDOWS]));
+    assert_eq!(columns, &json!(crate::background::COLUMN_COUNTS.map(|n| &crate::background::COLUMNS[..n])));
 }
 
 #[test]
@@ -779,16 +778,20 @@ fn b06_the_schema_validates_every_kind_of_document() {
     let frames = sample_frames(60.0, false);
     fly(&mut nofg, &frames);
     let (_, nofg) = finish_run(&mut nofg, &frames, &c).unwrap();
-    // Written before Windows' own CPU load was recorded.
-    let mut older = started.clone();
-    crate::background::tests::without_windows_columns(&mut older["background"]);
+    // Written before Windows' own CPU load, or only `dwm`, was recorded.
+    let [_, before_dwm, before_windows] = crate::background::COLUMN_COUNTS.map(|n| {
+        let mut d = started.clone();
+        crate::background::tests::with_columns(&mut d["background"], n);
+        d
+    });
     for (name, doc) in [
         ("honest", &honest),
         ("started", &started),
         ("skipped", &skipped),
         ("prewarm_only", &pre),
         ("fg_unavailable", &nofg),
-        ("older_background", &older),
+        ("before_dwm", &before_dwm),
+        ("before_windows", &before_windows),
     ] {
         validate_run(doc).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let errs = schema_check(doc);

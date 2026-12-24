@@ -825,19 +825,22 @@ fn definition_member_present(key: &str, doc: &Value) -> bool {
 /// The document carries this version's definitions: every definition in it
 /// has this version's text, and it lacks only the definitions of members it
 /// does not have either (members added later in the same version, such as
-/// `overlay` or `capture_qpc_window`: an older document has neither). A
-/// document without Windows' own CPU load has the older `background` text.
+/// `overlay` or `capture_qpc_window`: an older document has neither). The
+/// `background` text is the one for the document's own columns.
 fn definitions_match(stored: &Value, want: &Value, doc: &Value) -> bool {
     let (Some(s), Some(w)) = (stored.as_object(), want.as_object()) else {
         return false;
     };
-    let older = json!(report::background_definition(false));
-    // `None`: no background load at all, so either version wrote it.
-    let windows_split = doc.get("background").and_then(Value::as_object).map(|b| b.contains_key("cpu_other_without_windows_avg_pct"));
-    let same = |k: &String, text: &Value| match (k.as_str(), windows_split) {
-        ("background", Some(false)) => *text == older,
-        ("background", None) => w.get(k) == Some(text) || *text == older,
-        _ => w.get(k) == Some(text),
+    // `None`: no background load at all, so any version may have written it.
+    let columns = doc.pointer("/background/columns").and_then(Value::as_array).map(Vec::len);
+    let same = |k: &String, text: &Value| {
+        if k != "background" {
+            return w.get(k) == Some(text);
+        }
+        background::COLUMN_COUNTS
+            .iter()
+            .filter(|&&n| columns.is_none_or(|c| c == n))
+            .any(|&n| *text == json!(report::background_definition(n)))
     };
     s.iter().all(|(k, text)| same(k, text))
         && w.keys()
@@ -2239,24 +2242,29 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_document_without_windows_own_load_keeps_the_older_background_text() {
+    fn an_older_document_keeps_its_own_background_text() {
         let (json_text, _csv, _route) = honest_run(0);
         let doc: Value = serde_json::from_str(&json_text).unwrap();
         let want = report::definitions_json();
-        let mut older = doc.clone();
-        crate::background::tests::without_windows_columns(&mut older["background"]);
-        older["definitions"]["background"] = json!(report::background_definition(false));
-        assert!(definitions_match(&older["definitions"], &want, &older));
+        let docs = background::COLUMN_COUNTS.map(|n| {
+            let mut d = doc.clone();
+            crate::background::tests::with_columns(&mut d["background"], n);
+            d["definitions"]["background"] = json!(report::background_definition(n));
+            d
+        });
+        assert_eq!(docs[0], doc);
         // Each text describes its own rule only.
-        assert!(!definitions_match(&older["definitions"], &want, &doc));
-        assert!(!definitions_match(&doc["definitions"], &want, &older));
-        // Without any background load either version may have written it.
-        older["background"] = Value::Null;
-        assert!(definitions_match(&older["definitions"], &want, &older));
-        assert!(definitions_match(&doc["definitions"], &want, &older));
-        let mut edited = older.clone();
-        edited["definitions"]["background"] = json!("some load");
-        assert!(!definitions_match(&edited["definitions"], &want, &edited));
+        for (i, text) in docs.iter().enumerate() {
+            for (j, d) in docs.iter().enumerate() {
+                assert_eq!(definitions_match(&text["definitions"], &want, d), i == j, "text {i}, document {j}");
+            }
+            // Without any background load any version may have written it.
+            let mut none = text.clone();
+            none["background"] = Value::Null;
+            assert!(definitions_match(&none["definitions"], &want, &none));
+            none["definitions"]["background"] = json!("some load");
+            assert!(!definitions_match(&none["definitions"], &want, &none));
+        }
     }
 
     #[test]

@@ -82,8 +82,9 @@ VIrage-App check-idle [--timeout <secs>] [--interval-ms <ms>] [--consecutive <n>
     --exclude-pid leaves a process out of every total. --game-pid does the
     same for the game, and once it uses a GPU, --max-gpu looks only at that
     GPU (on hybrid laptops the display GPU copies the game's frames). It also
-    leaves Windows' own System and Memory Compression processes out of
-    --max-cpu, which then work mostly for the game; their load is reported.
+    leaves Windows' own System, Memory Compression and dwm (desktop
+    compositor) processes out of --max-cpu, which then work mostly for the
+    game; their load is reported.
     Writes JSON to stdout (or JSONL lines with --stream). Exit code 0 when idle
     (or --stream ends cleanly), 1 when busy/timed out, 2 on usage error, 3 on
     runtime/counter error.
@@ -321,6 +322,7 @@ pub(crate) struct IdleReading {
     pub(crate) background_cpu_pct: f64,
     pub(crate) windows_system_cpu_pct: Option<f64>,
     pub(crate) windows_memory_compression_cpu_pct: Option<f64>,
+    pub(crate) windows_dwm_cpu_pct: Option<f64>,
     pub(crate) background_gpu_pct: Option<f64>,
     pub(crate) background_gpu_other_adapters_pct: Option<f64>,
     /// The game's GPU as `luid_0x..._0x...`.
@@ -347,6 +349,7 @@ impl From<virage_sys::background::IdleSample> for IdleReading {
             background_cpu_pct: s.background_cpu_pct,
             windows_system_cpu_pct: s.windows_cpu.system_pct,
             windows_memory_compression_cpu_pct: s.windows_cpu.memory_compression_pct,
+            windows_dwm_cpu_pct: s.windows_cpu.dwm_pct,
             background_gpu_pct: s.background_gpu_pct,
             background_gpu_other_adapters_pct: s.background_gpu_other_adapters_pct,
             render_adapter: s.render_adapter.map(virage_sys::background::luid_text),
@@ -420,6 +423,7 @@ fn idle_sample_json(sample: &IdleReading, idle: bool, reasons: &[String]) -> Val
         "background_cpu_pct": round(sample.background_cpu_pct, 2),
         "windows_system_cpu_pct": sample.windows_system_cpu_pct.map(|v| round(v, 2)),
         "windows_memory_compression_cpu_pct": sample.windows_memory_compression_cpu_pct.map(|v| round(v, 2)),
+        "windows_dwm_cpu_pct": sample.windows_dwm_cpu_pct.map(|v| round(v, 2)),
         "background_gpu_pct": sample.background_gpu_pct.map(|v| round(v, 2)),
         "background_gpu_other_adapters_pct": sample.background_gpu_other_adapters_pct.map(|v| round(v, 2)),
         "render_adapter": sample.render_adapter,
@@ -1073,6 +1077,7 @@ pub(crate) mod tests {
             background_cpu_pct: 2.4,
             windows_system_cpu_pct: Some(0.2),
             windows_memory_compression_cpu_pct: None,
+            windows_dwm_cpu_pct: Some(0.1),
             background_gpu_pct: Some(1.5),
             background_gpu_other_adapters_pct: Some(0.0),
             render_adapter: None,
@@ -1144,6 +1149,7 @@ pub(crate) mod tests {
         let paging = IdleReading {
             windows_system_cpu_pct: Some(17.004),
             windows_memory_compression_cpu_pct: Some(8.0),
+            windows_dwm_cpu_pct: Some(3.996),
             ..base.clone()
         };
         assert_eq!(evaluate_idle(&paging, &args), (true, Vec::new()));
@@ -1151,6 +1157,7 @@ pub(crate) mod tests {
         assert_eq!(paging_doc["background_cpu_pct"], json!(2.4));
         assert_eq!(paging_doc["windows_system_cpu_pct"], json!(17.0));
         assert_eq!(paging_doc["windows_memory_compression_cpu_pct"], json!(8.0));
+        assert_eq!(paging_doc["windows_dwm_cpu_pct"], json!(4.0));
         assert_eq!(idle_sample_json(&base, true, &[])["windows_memory_compression_cpu_pct"], Value::Null);
 
         // Each threshold produces its numeric-only reason.

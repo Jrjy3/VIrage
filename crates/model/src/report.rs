@@ -880,20 +880,24 @@ pub fn definitions_json() -> Value {
         "snapshots": "Non-invasive post-run verification PNG snapshots captured after the measured window closes (never inside the measured frames and without hooking DXGI/D3D12) at fixed route poses, with SHA-256 hashes verified by VIrage-App verify. null when not recorded.",
         "frame_generation": format!("Present_Start events (IDs 42/55) of the Microsoft-Windows-DXGI ETW provider for this process only, counted in the measured QPC window on the busiest swap chain, divided by the title frames of the window (CSV rows). ratio >= {} = generated pictures (fg_detected), multiplier_est = round(ratio). No hook, no DXGI object of the title is touched. Needs a member of 'Performance Log Users' or an administrator; otherwise status = unavailable.", framegen::FG_RATIO_THRESHOLD),
         "settings": "The title's settings, only read (never written), at the start and at the end of the measurement: the 117 members of the reflected graphics/advanced/video structures of the settings manager's current block, its base profile (Series S / Series X), the applied output size and scaling mode and the final render size. fingerprint = SHA-256 of 'benchflight.settings.v1\\n' + the canonical JSON of the base profile and every member except display calibration (HDR brightness, black level, gamma) and the adapter/monitor choice. seal: VALIDATED \u{b7} <PRESET> when the run meets config.preset (output size, base profile, motion blur off, frame generation measured off, a valid prewarm run with the same fingerprint, settings applied and unchanged during the run, a valid run); CUSTOM (NON-COMPLIANT: <reasons>) when it does not; CUSTOM / UNRANKED without a preset; NOT RATED (prewarm run) for the prewarm run.",
-        "background": background_definition(true),
+        "background": background_definition(background::COLUMNS.len()),
     })
 }
 
-/// The definition of `background`, for documents with Windows' own CPU load
-/// (`windows_split`) or as it was written before.
-pub(crate) fn background_definition(windows_split: bool) -> String {
-    let (windows, judged) = if windows_split {
-        (
+/// The definition of `background` in documents with this many columns
+/// ([`background::COLUMN_COUNTS`]): the older texts stay as they were written.
+pub(crate) fn background_definition(columns: usize) -> String {
+    let judged_without_windows = "cpu_other_without_windows_avg";
+    let (windows, judged) = match columns {
+        background::COLUMNS_WITHOUT_WINDOWS => ("", "cpu_other_avg"),
+        background::COLUMNS_WITHOUT_DWM => (
             "windows_system_cpu_pct and windows_memory_compression_cpu_pct = the parts of it used by Windows' own System and Memory Compression processes ('Process(System)' and 'Process(Memory Compression)\\% Processor Time', the only two instances read; null when Windows gives no value): they page, zero and compress memory for the title, so cpu_other_without_windows = cpu_other - both. ",
-            "cpu_other_without_windows_avg",
-        )
-    } else {
-        ("", "cpu_other_avg")
+            judged_without_windows,
+        ),
+        _ => (
+            "windows_system_cpu_pct, windows_memory_compression_cpu_pct and windows_dwm_cpu_pct = the parts of it used by Windows' own System, Memory Compression and dwm (desktop compositor) processes ('Process(System)', 'Process(Memory Compression)' and 'Process(dwm)\\% Processor Time', the only three instances read; null when Windows gives no value): they page, zero and compress memory for the title and put its frames on the screen, so cpu_other_without_windows = cpu_other - all three. ",
+            judged_without_windows,
+        ),
     };
     format!("Every process except the title's, numbers only (no names). Process count: K32EnumProcesses (average and peak). RAM in use by others = installed - available - the title's working set; it therefore includes the kernel, drivers and the file cache in use, and the title's own memory outside its working set (modified pages). CPU of others = system busy time - the title's (GetSystemTimes / GetProcessTimes), as a share of all processors. {}VRAM of others = PDH 'GPU Process Memory(*)\\Local Usage' of every other process on the title's adapter (MiB = 2^20 bytes). GPU, per engine of the title's adapter, from the summed 'GPU Engine(*)\\Utilization Percentage': gpu_game_pct = the title's busiest engine, gpu_contention_pct = the others' share of that engine, gpu_other_pct = the others' busiest engine; Windows attributes engine time per process and under contention those shares can overlap, so a sample whose gpu_game_pct + gpu_contention_pct exceeds {} % is counted in gpu_overlap_samples and decides nothing. One sample every {} s from the start of the measurement plus a 1 s baseline before the run. ELEVATED_BACKGROUND_LOAD when {} >= {} %, the average gpu_contention_pct of the consistent samples >= {} %, vram_other_avg >= max({} MiB, {} x vram_total) or ram_available_min < {} MiB.", windows, background::GPU_OVERLAP_MAX_PCT, background::INTERVAL_S, judged, background::CPU_OTHER_AVG_MAX_PCT, background::GPU_CONTENTION_AVG_MAX_PCT, background::VRAM_OTHER_AVG_MAX_MIB, background::VRAM_OTHER_AVG_MAX_SHARE, background::RAM_AVAILABLE_MIN_MIB)
 }
@@ -1266,7 +1270,7 @@ impl RunReport {
                 let s = b.summary();
                 let n = |v: Option<f64>, unit: &str| v.map_or("n/a".to_owned(), |v| format!("{v:.1}{unit}"));
                 t += &format!(
-                    "Background: {} | other processes avg {} / peak {} | CPU others avg {} / peak {} (without Windows' own avg {}: System avg {}, Memory Compression avg {}) | VRAM others avg {} of {} | RAM available min {}\n",
+                    "Background: {} | other processes avg {} / peak {} | CPU others avg {} / peak {} (without Windows' own avg {}: System avg {}, Memory Compression avg {}, dwm avg {}) | VRAM others avg {} of {} | RAM available min {}\n",
                     b.verdict_text(),
                     n(s.process_count_avg, ""),
                     s.process_count_peak.map_or("n/a".to_owned(), |v| format!("{v:.0}")),
@@ -1275,6 +1279,7 @@ impl RunReport {
                     n(s.cpu_other_without_windows_avg_pct, " %"),
                     n(s.windows_system_cpu_avg_pct, " %"),
                     n(s.windows_memory_compression_cpu_avg_pct, " %"),
+                    n(s.windows_dwm_cpu_avg_pct, " %"),
                     n(s.vram_other_avg_mib, " MiB"),
                     n(b.vram_total_mib, " MiB"),
                     n(s.ram_available_min_mib, " MiB"),

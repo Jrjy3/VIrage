@@ -188,11 +188,13 @@ def test_load_on_another_gpu_than_the_game_s_is_logged_not_judged():
 
 
 def test_windows_own_cpu_load_is_logged_not_judged():
-    # Windows pages and compresses memory for the game: check-idle left both out already.
+    # Windows pages and compresses memory for the game and presents its frames: check-idle
+    # left all of it out already.
     line = {
         "background_cpu_pct": 3.0,
         "windows_system_cpu_pct": 17.0,
         "windows_memory_compression_cpu_pct": 8.0,
+        "windows_dwm_cpu_pct": 4.0,
     }
     monitor = object.__new__(record.LoadMonitor)
     monitor.rows = queue.Queue()
@@ -203,6 +205,7 @@ def test_windows_own_cpu_load_is_logged_not_judged():
     assert entry["background_cpu_percent"] == 3
     assert entry["windows_system_cpu_percent"] == 17
     assert entry["windows_memory_compression_cpu_percent"] == 8
+    assert entry["windows_dwm_cpu_percent"] == 4
 
 
 def test_slow_counters_are_awaited_once(monkeypatch):

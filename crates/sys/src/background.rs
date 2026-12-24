@@ -20,10 +20,10 @@
 //! only (it is not in the import table: a `pdh.dll` beside the title is
 //! never loaded).
 //!
-//! Both samplers also read the CPU load of two parts of Windows itself, the
-//! `System` and `Memory Compression` processes, by asking PDH for exactly
-//! these two instances of `\Process(*)\% Processor Time`. No other instance
-//! is listed or read.
+//! Both samplers also read the CPU load of three parts of Windows itself, the
+//! `System`, `Memory Compression` and `dwm` processes, by asking PDH for
+//! exactly these three instances of `\Process(*)\% Processor Time`. No other
+//! instance is listed or read.
 //!
 //! Why `Local Usage` and not `Dedicated Usage`: measured on an RTX 4080
 //! (16 GiB), one process reported 69 924 MiB of `Dedicated Usage` and the
@@ -56,6 +56,9 @@ const ENGINE_COUNTER: &str = r"\GPU Engine(*)\Utilization Percentage";
 const SYSTEM_CPU_COUNTER: &str = r"\Process(System)\% Processor Time";
 /// Windows compressing memory instead of paging it out when RAM runs low.
 const COMPRESSION_CPU_COUNTER: &str = r"\Process(Memory Compression)\% Processor Time";
+/// Windows' desktop compositor, which puts the title's frames on the screen.
+/// With several users logged on there is one each, and only the first is read.
+const DWM_CPU_COUNTER: &str = r"\Process(dwm)\% Processor Time";
 /// `PDH_FMT_NOCAP100`: a process may use more than one processor.
 const PDH_FMT_NOCAP100: u32 = 0x8000;
 
@@ -457,22 +460,24 @@ fn open_pdh() -> (Option<Pdh>, String, String) {
     }
 }
 
-/// CPU load of Windows' `System` and `Memory Compression` processes, each in
-/// percent of all processors; `None` where Windows gives no value (`Memory
-/// Compression` does not run on every PC).
+/// CPU load of Windows' `System`, `Memory Compression` and `dwm` processes,
+/// each in percent of all processors; `None` where Windows gives no value
+/// (`Memory Compression` does not run on every PC).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct WindowsCpu {
     pub system_pct: Option<f64>,
     pub memory_compression_pct: Option<f64>,
+    pub dwm_pct: Option<f64>,
 }
 
-/// A PDH query over the two counters of [`WindowsCpu`], of its own: it is read
+/// A PDH query over the three counters of [`WindowsCpu`], of its own: it is read
 /// right beside the system's CPU times, and works without the GPU counters.
 struct WindowsCpuQuery {
     api: &'static PdhApi,
     query: isize,
     system: Option<isize>,
     compression: Option<isize>,
+    dwm: Option<isize>,
 }
 
 impl WindowsCpuQuery {
@@ -489,8 +494,8 @@ impl WindowsCpuQuery {
             // SAFETY: our query, a NUL-terminated path, an out pointer.
             (unsafe { (api.add_english_counter)(query, p.as_ptr(), 0, &mut c) } == 0).then_some(c)
         };
-        let (system, compression) = (add(SYSTEM_CPU_COUNTER), add(COMPRESSION_CPU_COUNTER));
-        Some(Self { api, query, system, compression })
+        let (system, compression, dwm) = (add(SYSTEM_CPU_COUNTER), add(COMPRESSION_CPU_COUNTER), add(DWM_CPU_COUNTER));
+        Some(Self { api, query, system, compression, dwm })
     }
 
     /// The load since the last call; no value on the first one.
@@ -513,7 +518,11 @@ impl WindowsCpuQuery {
             let one_processor = unsafe { v.Anonymous.doubleValue };
             one_processor.is_finite().then(|| (one_processor / processors).clamp(0.0, 100.0))
         };
-        WindowsCpu { system_pct: read(self.system), memory_compression_pct: read(self.compression) }
+        WindowsCpu {
+            system_pct: read(self.system),
+            memory_compression_pct: read(self.compression),
+            dwm_pct: read(self.dwm),
+        }
     }
 }
 
@@ -626,6 +635,7 @@ impl Sampler {
             gpu_contention_pct: gpu_contention,
             windows_system_cpu_pct: windows.system_pct,
             windows_memory_compression_cpu_pct: windows.memory_compression_pct,
+            windows_dwm_cpu_pct: windows.dwm_pct,
         };
         self.load.cost_ms.push(started.elapsed().as_secs_f64() * 1000.0);
         Some(s)
@@ -745,7 +755,8 @@ impl HostSampler {
     /// counters. Once `game_pids` use a GPU, only that GPU counts in
     /// `background_gpu_pct` (see [`render_adapter`]). With `game_pids`,
     /// `background_cpu_pct` leaves out Windows' own load ([`WindowsCpu`]): most
-    /// of it is then work for the game, such as paging its data in.
+    /// of it is then work for the game, such as paging its data in and
+    /// presenting its frames.
     pub fn new(excluded_pids: Vec<u32>, game_pids: Vec<u32>) -> Self {
         // SAFETY: plain query.
         let own_pid = unsafe { GetCurrentProcessId() };
@@ -836,8 +847,7 @@ impl HostSampler {
         if !self.game_pids.is_empty() {
             background_cpu_pct = cpu_without_windows(
                 background_cpu_pct,
-                windows_cpu.system_pct,
-                windows_cpu.memory_compression_pct,
+                &[windows_cpu.system_pct, windows_cpu.memory_compression_pct, windows_cpu.dwm_pct],
             );
         }
 
@@ -1142,10 +1152,13 @@ mod tests {
         assert!(sample.ram_total_mib > 0.0);
         assert!(sample.ram_other_mib >= 0.0 && sample.ram_other_mib <= sample.ram_total_mib);
         assert!((0.0..=100.0).contains(&sample.background_cpu_pct));
-        // Every Windows has a `System` process; `Memory Compression` is optional.
+        // Every Windows has a `System` process; `Memory Compression` is
+        // optional, and `dwm` needs a desktop.
         let system = sample.windows_cpu.system_pct.expect("CPU load of the System process");
         assert!((0.0..=100.0).contains(&system));
-        assert!(sample.windows_cpu.memory_compression_pct.is_none_or(|v| (0.0..=100.0).contains(&v)));
+        for v in [sample.windows_cpu.memory_compression_pct, sample.windows_cpu.dwm_pct] {
+            assert!(v.is_none_or(|v| (0.0..=100.0).contains(&v)));
+        }
         assert!(sample.sampling_cost_ms >= 0.0);
         if sample.gpu_status == "ok" {
             assert!(sample.background_gpu_pct.is_some());
