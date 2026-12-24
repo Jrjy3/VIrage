@@ -20,7 +20,7 @@
 //! only (it is not in the import table: a `pdh.dll` beside the title is
 //! never loaded).
 //!
-//! `HostSampler` also reads the CPU load of two parts of Windows itself, the
+//! Both samplers also read the CPU load of two parts of Windows itself, the
 //! `System` and `Memory Compression` processes, by asking PDH for exactly
 //! these two instances of `\Process(*)\% Processor Time`. No other instance
 //! is listed or read.
@@ -35,7 +35,7 @@
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use virage_model::background::{BackgroundLoad, INTERVAL_S, Sample};
+use virage_model::background::{BackgroundLoad, INTERVAL_S, Sample, cpu_without_windows};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 use windows_sys::Win32::System::Performance::{
@@ -466,14 +466,8 @@ pub struct WindowsCpu {
     pub memory_compression_pct: Option<f64>,
 }
 
-/// The other programs' CPU load: `background_pct` without Windows' own share.
-pub fn cpu_without_windows(background_pct: f64, windows: WindowsCpu) -> f64 {
-    let own = windows.system_pct.unwrap_or(0.0) + windows.memory_compression_pct.unwrap_or(0.0);
-    (background_pct - own).max(0.0)
-}
-
-/// A PDH query over the two counters of [`WindowsCpu`]. Of its own, so the
-/// in-game sampler, which does not use it, does not pay for it.
+/// A PDH query over the two counters of [`WindowsCpu`], of its own: it is read
+/// right beside the system's CPU times, and works without the GPU counters.
 struct WindowsCpuQuery {
     api: &'static PdhApi,
     query: isize,
@@ -541,6 +535,7 @@ struct Mark {
 pub struct Sampler {
     own_pid: u32,
     pdh: Option<Pdh>,
+    windows_cpu: Option<WindowsCpuQuery>,
     adapter: Option<(u32, i32)>,
     mark: Option<Mark>,
     next_t: f64,
@@ -568,6 +563,7 @@ impl Sampler {
         Self {
             own_pid,
             pdh,
+            windows_cpu: WindowsCpuQuery::open(),
             adapter: adapter.map(|a| a.0),
             mark: None,
             next_t: f64::INFINITY,
@@ -586,6 +582,9 @@ impl Sampler {
         if let Some(p) = &self.pdh {
             p.collect();
         }
+        if let Some(w) = &self.windows_cpu {
+            w.collect();
+        }
         self.mark = self.take_mark();
     }
 
@@ -593,6 +592,8 @@ impl Sampler {
     pub fn sample(&mut self, t_s: f64) -> Option<Sample> {
         let started = Instant::now();
         let prev = self.mark?;
+        // Right before the CPU times, so both cover the same interval.
+        let windows = self.windows_cpu.as_ref().map(WindowsCpuQuery::collect).unwrap_or_default();
         let now = self.take_mark()?;
         self.mark = Some(now);
         let (cpu_other, cpu_game) = cpu_split(prev.sys, now.sys, now.game.saturating_sub(prev.game))?;
@@ -623,6 +624,8 @@ impl Sampler {
             gpu_other_pct: gpu,
             gpu_game_pct: gpu_game,
             gpu_contention_pct: gpu_contention,
+            windows_system_cpu_pct: windows.system_pct,
+            windows_memory_compression_cpu_pct: windows.memory_compression_pct,
         };
         self.load.cost_ms.push(started.elapsed().as_secs_f64() * 1000.0);
         Some(s)
@@ -831,7 +834,11 @@ impl HostSampler {
         let (mut background_cpu_pct, _) = cpu_split(prev_sys, now_sys, excluded_cpu)
             .ok_or_else(|| "system CPU time did not advance over the sampling interval".to_owned())?;
         if !self.game_pids.is_empty() {
-            background_cpu_pct = cpu_without_windows(background_cpu_pct, windows_cpu);
+            background_cpu_pct = cpu_without_windows(
+                background_cpu_pct,
+                windows_cpu.system_pct,
+                windows_cpu.memory_compression_pct,
+            );
         }
 
         let (ram_total_mib, ram_available_mib) =
@@ -1081,18 +1088,6 @@ mod tests {
     }
 
     #[test]
-    fn windows_own_load_is_taken_out_of_the_other_programs_load() {
-        let w = |system_pct, memory_compression_pct| WindowsCpu { system_pct, memory_compression_pct };
-        // Spikes of a clean run (#47): Windows works for the game, nobody else does.
-        assert_eq!(cpu_without_windows(28.0, w(Some(17.0), Some(8.0))), 3.0);
-        // A real other program still shows.
-        assert_eq!(cpu_without_windows(28.0, w(Some(2.0), None)), 26.0);
-        // No value: everything counts. Never negative.
-        assert_eq!(cpu_without_windows(28.0, WindowsCpu::default()), 28.0);
-        assert_eq!(cpu_without_windows(1.0, w(Some(1.5), None)), 0.0);
-    }
-
-    #[test]
     fn real_sampler_measures_this_machine() {
         let mut s = Sampler::new(None);
         s.prime();
@@ -1126,6 +1121,7 @@ mod tests {
         assert!((0.0..=100.0).contains(&sample.cpu_other_pct) && sample.cpu_game_pct > 0.0);
         // The test itself spun one processor for the whole interval.
         assert!(sample.cpu_game_pct >= 100.0 / crate::logical_cores() as f64 * 0.5);
+        assert!((0.0..=100.0).contains(&sample.windows_system_cpu_pct.expect("CPU load of the System process")));
         if s.load.vram_status == "ok" {
             assert!(sample.vram_other_mib.is_some());
         }

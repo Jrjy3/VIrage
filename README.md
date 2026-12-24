@@ -144,7 +144,7 @@ Results are written to `mods\VIrage\results\<YYYYMMDD-hhmmssZ>_<route>[_<label>]
 **Measured signals:**
 - **Frame times:** average FPS, P50/P95/P99/P99.9 ms, percentile lows (`p99_fps`) and worst-frame averages (`low_1pct_avg_fps`) at 1% and 0.1%, adaptive stutter (time in frames > 2× local median), hitches > 50/100/250 ms, three worst spikes with timestamp and coordinates, and `suspected_cold_cache` flag.
 - **Memory (every 0.5 s):** process VRAM, VRAM budget, shared GPU memory, working set, and commit size.
-- **Background load (numbers only):** CPU, RAM, VRAM, and per-engine GPU contention of all other processes, process count (`K32EnumProcesses`), and `CLEAN` vs. `ELEVATED_BACKGROUND_LOAD`.
+- **Background load (numbers only):** CPU, RAM, VRAM, and per-engine GPU contention of all other processes, process count (`K32EnumProcesses`), and `CLEAN` vs. `ELEVATED_BACKGROUND_LOAD`. The CPU load of Windows' own `System` and `Memory Compression` processes is recorded separately and does not decide the verdict.
 - **Game settings (117 reflected fields):** graphics, advanced, and video blocks, base profile (`Series S` when `HKLM\...\OEM\ConsoleMode == 0x60`, otherwise `Series X`), applied output/render size, and scaling mode.
 - **Optional verification snapshots (`proof_screenshots = true` / `VIRAGE_SNAPSHOTS=1`):** captures up to two downscaled 640×360 post-measurement PNGs via `PrintWindow` only when the game window is in the foreground (never records desktop/other windows; unavailable snapshots stay `[INFO]` and never invalidate a run).
 - **System info:** Windows build, CPU, RAM, and every GPU with exact driver version.
