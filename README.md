@@ -295,11 +295,24 @@ powershell -ExecutionPolicy Bypass -File tools\package.ps1 -Headless
 
 ---
 
+## Backup mirror on Radicle
+
+VIrage's full Git history is mirrored on [Radicle](https://radicle.dev), a peer-to-peer code network. If this GitHub repository ever becomes unavailable, the code, all branches and all release tags stay available there.
+
+- **Repository ID:** `rad:z3bSg6zb7w1REcpgmD8Uxxmaw3c9A`
+- **Browse it:** <https://radicle.network/nodes/radicle.nvds.be/rad:z3bSg6zb7w1REcpgmD8Uxxmaw3c9A>
+- **Clone it** (needs the [Radicle CLI](https://radicle.dev/install)): `rad clone rad:z3bSg6zb7w1REcpgmD8Uxxmaw3c9A`
+- **Help keep it online:** `rad seed rad:z3bSg6zb7w1REcpgmD8Uxxmaw3c9A` on any machine running a Radicle node.
+
+The mirror is updated from GitHub every 15 minutes. After each update, every branch and tag is checked against GitHub by its commit hash. Issues, pull requests and discussions are not part of the mirror.
+
+---
+
 ## Legal notice
 
 Copyright (C) 2026 The VIrage & BenchFlight contributors.
 
-VIrage / BenchFlight is free software under the GNU General Public License, version 3 or (at your option) any later version. See [LICENSE](LICENSE). It comes with no warranty; use it at your own risk. The source code of every release is at <https://github.com/VIrage-bench/VIrage>.
+VIrage / BenchFlight is free software under the GNU General Public License, version 3 or (at your option) any later version. See [LICENSE](LICENSE). It comes with no warranty; use it at your own risk. The source code of every release is at <https://github.com/VIrage-bench/VIrage>, with a [backup mirror on Radicle](#backup-mirror-on-radicle).
 
 This is an independent project. It is not affiliated with, endorsed by, or connected to the developer or publisher of the game, or to any of the compatibility layers it runs on. All trademarks belong to their owners.
 
