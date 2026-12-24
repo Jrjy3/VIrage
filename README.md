@@ -1,4 +1,4 @@
-<h1 align="center">VIrage v1.0 (dev-v1) — VIrage × BenchFlight</h1>
+<h1 align="center">VIrage v1.0 — VIrage × BenchFlight</h1>
 <p align="center"><img src="assets/brand/virage-wordmark.png" alt="VIrage" width="520"></p>
 <p align="center">
   <img src="assets/bench/fast-road.gif" alt="The camera drives the fast road at 150 km/h" width="49%">
@@ -7,7 +7,7 @@
 <p align="center"><sub>Two zones of the <a href="tracks/virage-reference.toml">reference track</a>: the fast road at 150 and 220 km/h and a walk through Jason's house, both replayed the same way on every run.</sub></p>
 <p align="center"><strong>One fair, reproducible in-game benchmark across every compatibility layer — no terminal, no Python, and no save files needed.</strong></p>
 
-> **Branch note (`dev-v1`):** This is the unified **VIrage v1.0** branch consolidating [VIrage](docs/VIRAGE.md) and BenchFlight. The v1.0 rename ([#49](https://github.com/VIrage-bench/VIrage/issues/49)) and UI/report redesign ([#96](https://github.com/VIrage-bench/VIrage/issues/96)) are complete: player files (`VIrage.asi`, `VIrage.ini`, `VIrage\`), environment overrides (`VIRAGE_*`), document schemas (`virage.*`, version `1.0.0`), overlay, companion app, and `report.html` all use VIrage naming, while legacy `BenchFlight.*` / `BENCHFLIGHT_*` / `benchflight.*` files and documents stay accepted across 1.x.
+> **New in v1.0:** [VIrage](docs/VIRAGE.md) and BenchFlight are now one tool. Player files (`VIrage.asi`, `VIrage.ini`, `VIrage\`), environment overrides (`VIRAGE_*`), document schemas (`virage.*`, version `1.0.0`), the companion app, and `report.html` all use the VIrage name. Old `BenchFlight.*` / `BENCHFLIGHT_*` / `benchflight.*` files and documents stay accepted across 1.x.
 
 ---
 
@@ -16,7 +16,7 @@
 You do **not** need Cargo, Rust, Python, Git, or PowerShell. Everything works through a normal Windows app.
 
 ### 1. Download
-1. Open the [Releases page](https://github.com/VIrage-bench/VIrage/releases) *(or download the latest `package` artifact from GitHub Actions while `dev-v1` is in pre-release)*.
+1. Open the [Releases page](https://github.com/VIrage-bench/VIrage/releases).
 2. Download the bundle that includes **`VIrage-App.exe` and `mods\VIrage.asi`** so one-click install works in Step 4:
    - **`virage-v<version>-headless-win-x64.zip`** — ready-to-use automated bundle (`VIrage-App.exe`, `mods\VIrage.asi`, `mods\VIrage.ini`, and `mods\routes\`; starts automatically and exits after the run, without F6 or the live overlay).
    - *(The interactive **F6 + live overlay** `VIrage.asi` is not part of the v1.0.0 downloads; it is planned for v1.0.1, see [#145](https://github.com/VIrage-bench/VIrage/issues/145). Until then you can build `dist\VIrage-<version>\` yourself with `tools\package.ps1`, see [Building from Source](#building-from-source). If you instead want the command-line multi-zone track runner `virage.exe`, grab `virage-v<version>-win-x64.zip` — see [docs/usage.md](docs/usage.md).)*
@@ -72,7 +72,7 @@ Don't touch mouse or keyboard while the flight is running:
 
 VIrage works on Windows 10/11 x64 with title build **1.0.2.1** (`game_scarlett_master.exe`) across compatibility layers — without modifying game files:
 
-| Port | Status on `dev-v1` | Direct boot (no save needed) |
+| Port | Status in v1.0 | Direct boot (no save needed) |
 |---|---|---|
 | **Kelvaroq** | Actively live-validated | Yes (`kelvaroq_on_title_mapped`) |
 | **VODKA** | Actively live-validated | Yes (automatic one-shot entry gate, no save files written) |
