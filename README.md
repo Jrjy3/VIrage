@@ -144,7 +144,7 @@ Results are written to `mods\VIrage\results\<YYYYMMDD-hhmmssZ>_<route>[_<label>]
 **Measured signals:**
 - **Frame times:** average FPS, P50/P95/P99/P99.9 ms, percentile lows (`p99_fps`) and worst-frame averages (`low_1pct_avg_fps`) at 1% and 0.1%, adaptive stutter (time in frames > 2× local median), hitches > 50/100/250 ms, three worst spikes with timestamp and coordinates, and `suspected_cold_cache` flag.
 - **Memory (every 0.5 s):** process VRAM, VRAM budget, shared GPU memory, working set, and commit size.
-- **Background load (numbers only):** CPU, RAM, VRAM, and per-engine GPU contention of all other processes, process count (`K32EnumProcesses`), and `CLEAN` vs. `ELEVATED_BACKGROUND_LOAD`.
+- **Background load (numbers only):** CPU, RAM, VRAM, and per-engine GPU contention of all other processes, process count (`K32EnumProcesses`), and `CLEAN` vs. `ELEVATED_BACKGROUND_LOAD`. The CPU load of Windows' own `System` and `Memory Compression` processes is recorded separately and does not decide the verdict.
 - **Game settings (117 reflected fields):** graphics, advanced, and video blocks, base profile (`Series S` when `HKLM\...\OEM\ConsoleMode == 0x60`, otherwise `Series X`), applied output/render size, and scaling mode.
 - **Optional verification snapshots (`proof_screenshots = true` / `VIRAGE_SNAPSHOTS=1`):** captures up to two downscaled 640×360 post-measurement PNGs via `PrintWindow` only when the game window is in the foreground (never records desktop/other windows; unavailable snapshots stay `[INFO]` and never invalidate a run).
 - **System info:** Windows build, CPU, RAM, and every GPU with exact driver version.
@@ -191,7 +191,7 @@ VIrage-App resolve-track <track.toml> [--json]
 - **`verify`**: checks every SHA-256 hash, recomputes all statistics and `inst_fps` from raw CSV, verifies route coverage (`route_path` / `route_complete`), checks FG/background/settings/INI rules/collectors/snapshots, validates whole series folder membership, and fails if any absolute path appears.
 - **`report`**: verifies every run first and generates an offline comparison `report.html` with downloadable PNG/SVG cards.
 - **`check-ini`**: validates a `VIrage.ini` and reports any unknown/invalid keys.
-- **`check-idle`**: native PDH/Win32 host-idle gate (numbers only, zero process names; replaces legacy PowerShell load sampling). With `--game-pid` the game is left out and only the GPU it renders on counts.
+- **`check-idle`**: native PDH/Win32 host-idle gate (numbers only, zero process names; replaces legacy PowerShell load sampling). With `--game-pid` the game is left out, only the GPU it renders on counts, and Windows' own `System` and `Memory Compression` load is reported instead of counted.
 - **`resolve-track`**: parses a VIrage `.toml` track, resolves its passes/checkpoints/environment schedule, and prints its canonical SHA-256 fingerprint (or structured `--json`).
 - **Runner CLI exit codes:** `0` = pass / report written, `1` = verification or check failed, `2` = CLI usage error, `3` = runtime/I/O/counter error.
 

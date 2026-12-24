@@ -289,11 +289,14 @@ fn schema() -> Value {
 #[test]
 fn b06_schema_background_columns_are_what_the_writer_emits() {
     let s = schema();
-    let columns = s.pointer("/properties/background/properties/columns/const").expect("background.columns const in the schema");
+    let columns = s.pointer("/properties/background/properties/columns/enum/0").expect("background.columns in the schema");
     let mut r = sample_report(1, 60.0, true);
     r.background = Some(crate::background::tests::sample_load(1.0, Some(400.0)));
     let doc = r.to_json(&Config::default());
     assert_eq!(&doc["background"]["columns"], columns);
+    // Older documents: the same columns without the ones appended since.
+    let older = s.pointer("/properties/background/properties/columns/enum/1").unwrap();
+    assert_eq!(older, &json!(crate::background::COLUMNS[..crate::background::COLUMNS_WITHOUT_WINDOWS]));
 }
 
 #[test]
@@ -776,7 +779,17 @@ fn b06_the_schema_validates_every_kind_of_document() {
     let frames = sample_frames(60.0, false);
     fly(&mut nofg, &frames);
     let (_, nofg) = finish_run(&mut nofg, &frames, &c).unwrap();
-    for (name, doc) in [("honest", &honest), ("started", &started), ("skipped", &skipped), ("prewarm_only", &pre), ("fg_unavailable", &nofg)] {
+    // Written before Windows' own CPU load was recorded.
+    let mut older = started.clone();
+    crate::background::tests::without_windows_columns(&mut older["background"]);
+    for (name, doc) in [
+        ("honest", &honest),
+        ("started", &started),
+        ("skipped", &skipped),
+        ("prewarm_only", &pre),
+        ("fg_unavailable", &nofg),
+        ("older_background", &older),
+    ] {
         validate_run(doc).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let errs = schema_check(doc);
         assert!(errs.is_empty(), "{name}: {errs:#?}");

@@ -825,12 +825,21 @@ fn definition_member_present(key: &str, doc: &Value) -> bool {
 /// The document carries this version's definitions: every definition in it
 /// has this version's text, and it lacks only the definitions of members it
 /// does not have either (members added later in the same version, such as
-/// `overlay` or `capture_qpc_window`: an older document has neither).
+/// `overlay` or `capture_qpc_window`: an older document has neither). A
+/// document without Windows' own CPU load has the older `background` text.
 fn definitions_match(stored: &Value, want: &Value, doc: &Value) -> bool {
     let (Some(s), Some(w)) = (stored.as_object(), want.as_object()) else {
         return false;
     };
-    s.iter().all(|(k, text)| w.get(k) == Some(text))
+    let older = json!(report::background_definition(false));
+    // `None`: no background load at all, so either version wrote it.
+    let windows_split = doc.get("background").and_then(Value::as_object).map(|b| b.contains_key("cpu_other_without_windows_avg_pct"));
+    let same = |k: &String, text: &Value| match (k.as_str(), windows_split) {
+        ("background", Some(false)) => *text == older,
+        ("background", None) => w.get(k) == Some(text) || *text == older,
+        _ => w.get(k) == Some(text),
+    };
+    s.iter().all(|(k, text)| same(k, text))
         && w.keys()
             .all(|k| s.contains_key(k) || !definition_member_present(k, doc))
 }
@@ -2227,6 +2236,27 @@ pub(crate) mod tests {
         partial["run"]["capture_end_qpc_ticks"] = Value::Null;
         partial["integrity"]["report_sha256"] = json!(report::report_sha256(&partial));
         fails(&partial.to_string(), &csv, Some(route.as_bytes()), "qpc_window");
+    }
+
+    #[test]
+    fn a_document_without_windows_own_load_keeps_the_older_background_text() {
+        let (json_text, _csv, _route) = honest_run(0);
+        let doc: Value = serde_json::from_str(&json_text).unwrap();
+        let want = report::definitions_json();
+        let mut older = doc.clone();
+        crate::background::tests::without_windows_columns(&mut older["background"]);
+        older["definitions"]["background"] = json!(report::background_definition(false));
+        assert!(definitions_match(&older["definitions"], &want, &older));
+        // Each text describes its own rule only.
+        assert!(!definitions_match(&older["definitions"], &want, &doc));
+        assert!(!definitions_match(&doc["definitions"], &want, &older));
+        // Without any background load either version may have written it.
+        older["background"] = Value::Null;
+        assert!(definitions_match(&older["definitions"], &want, &older));
+        assert!(definitions_match(&doc["definitions"], &want, &older));
+        let mut edited = older.clone();
+        edited["definitions"]["background"] = json!("some load");
+        assert!(!definitions_match(&edited["definitions"], &want, &edited));
     }
 
     #[test]

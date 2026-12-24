@@ -20,6 +20,11 @@
 //! only (it is not in the import table: a `pdh.dll` beside the title is
 //! never loaded).
 //!
+//! Both samplers also read the CPU load of two parts of Windows itself, the
+//! `System` and `Memory Compression` processes, by asking PDH for exactly
+//! these two instances of `\Process(*)\% Processor Time`. No other instance
+//! is listed or read.
+//!
 //! Why `Local Usage` and not `Dedicated Usage`: measured on an RTX 4080
 //! (16 GiB), one process reported 69 924 MiB of `Dedicated Usage` and the
 //! sum over all processes was 74 550 MiB, while `Local Usage` summed to
@@ -30,11 +35,12 @@
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use virage_model::background::{BackgroundLoad, INTERVAL_S, Sample};
+use virage_model::background::{BackgroundLoad, INTERVAL_S, Sample, cpu_without_windows};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 use windows_sys::Win32::System::Performance::{
-    PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_MORE_DATA,
+    PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE,
+    PDH_MORE_DATA,
 };
 use windows_sys::Win32::System::ProcessStatus::{K32EnumProcesses, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -46,6 +52,12 @@ use windows_sys::Win32::System::Threading::{
 const MIB: f64 = 1024.0 * 1024.0;
 const MEMORY_COUNTER: &str = r"\GPU Process Memory(*)\Local Usage";
 const ENGINE_COUNTER: &str = r"\GPU Engine(*)\Utilization Percentage";
+/// Windows' kernel work: paging, zeroing freed memory, drivers.
+const SYSTEM_CPU_COUNTER: &str = r"\Process(System)\% Processor Time";
+/// Windows compressing memory instead of paging it out when RAM runs low.
+const COMPRESSION_CPU_COUNTER: &str = r"\Process(Memory Compression)\% Processor Time";
+/// `PDH_FMT_NOCAP100`: a process may use more than one processor.
+const PDH_FMT_NOCAP100: u32 = 0x8000;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -295,9 +307,10 @@ pub fn cpu_split(sys0: (u64, u64, u64), sys1: (u64, u64, u64), game: u64) -> Opt
 type PdhOpenQueryFn = unsafe extern "system" fn(*const u16, usize, *mut isize) -> u32;
 type PdhAddCounterFn = unsafe extern "system" fn(isize, *const u16, usize, *mut isize) -> u32;
 type PdhQueryFn = unsafe extern "system" fn(isize) -> u32;
+type PdhValueFn = unsafe extern "system" fn(isize, u32, *mut u32, *mut PDH_FMT_COUNTERVALUE) -> u32;
 type PdhArrayFn = unsafe extern "system" fn(isize, u32, *mut u32, *mut u32, *mut PDH_FMT_COUNTERVALUE_ITEM_W) -> u32;
 
-/// The five functions of `pdh.dll` in use, from the system folder's copy
+/// The six functions of `pdh.dll` in use, from the system folder's copy
 /// (loaded once, kept for the life of the process).
 struct PdhApi {
     open_query: PdhOpenQueryFn,
@@ -305,6 +318,7 @@ struct PdhApi {
     collect_query_data: PdhQueryFn,
     close_query: PdhQueryFn,
     formatted_counter_array: PdhArrayFn,
+    formatted_counter_value: PdhValueFn,
 }
 
 fn pdh_api() -> Option<&'static PdhApi> {
@@ -324,6 +338,7 @@ fn pdh_api() -> Option<&'static PdhApi> {
                 collect_query_data: std::mem::transmute::<Raw, PdhQueryFn>(f(c"PdhCollectQueryData")?),
                 close_query: std::mem::transmute::<Raw, PdhQueryFn>(f(c"PdhCloseQuery")?),
                 formatted_counter_array: std::mem::transmute::<Raw, PdhArrayFn>(f(c"PdhGetFormattedCounterArrayW")?),
+                formatted_counter_value: std::mem::transmute::<Raw, PdhValueFn>(f(c"PdhGetFormattedCounterValue")?),
             })
         }
     })
@@ -442,6 +457,73 @@ fn open_pdh() -> (Option<Pdh>, String, String) {
     }
 }
 
+/// CPU load of Windows' `System` and `Memory Compression` processes, each in
+/// percent of all processors; `None` where Windows gives no value (`Memory
+/// Compression` does not run on every PC).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WindowsCpu {
+    pub system_pct: Option<f64>,
+    pub memory_compression_pct: Option<f64>,
+}
+
+/// A PDH query over the two counters of [`WindowsCpu`], of its own: it is read
+/// right beside the system's CPU times, and works without the GPU counters.
+struct WindowsCpuQuery {
+    api: &'static PdhApi,
+    query: isize,
+    system: Option<isize>,
+    compression: Option<isize>,
+}
+
+impl WindowsCpuQuery {
+    fn open() -> Option<Self> {
+        let api = pdh_api()?;
+        let mut query = 0isize;
+        // SAFETY: out pointer; closed in `drop`.
+        if unsafe { (api.open_query)(std::ptr::null(), 0, &mut query) } != 0 {
+            return None;
+        }
+        let add = |path: &str| {
+            let mut c = 0isize;
+            let p = wide(path);
+            // SAFETY: our query, a NUL-terminated path, an out pointer.
+            (unsafe { (api.add_english_counter)(query, p.as_ptr(), 0, &mut c) } == 0).then_some(c)
+        };
+        let (system, compression) = (add(SYSTEM_CPU_COUNTER), add(COMPRESSION_CPU_COUNTER));
+        Some(Self { api, query, system, compression })
+    }
+
+    /// The load since the last call; no value on the first one.
+    fn collect(&self) -> WindowsCpu {
+        // SAFETY: our query.
+        if unsafe { (self.api.collect_query_data)(self.query) } != 0 {
+            return WindowsCpu::default();
+        }
+        let processors = f64::from(crate::logical_cores().max(1));
+        let read = |counter: Option<isize>| {
+            // SAFETY: POD out-struct.
+            let mut v: PDH_FMT_COUNTERVALUE = unsafe { std::mem::zeroed() };
+            let format = PDH_FMT_DOUBLE | PDH_FMT_NOCAP100;
+            // SAFETY: a counter of our query; the type pointer may be null.
+            let rc = unsafe { (self.api.formatted_counter_value)(counter?, format, std::ptr::null_mut(), &mut v) };
+            if rc != 0 || (v.CStatus != PDH_CSTATUS_VALID_DATA && v.CStatus != PDH_CSTATUS_NEW_DATA) {
+                return None;
+            }
+            // SAFETY: `PDH_FMT_DOUBLE` fills the double.
+            let one_processor = unsafe { v.Anonymous.doubleValue };
+            one_processor.is_finite().then(|| (one_processor / processors).clamp(0.0, 100.0))
+        };
+        WindowsCpu { system_pct: read(self.system), memory_compression_pct: read(self.compression) }
+    }
+}
+
+impl Drop for WindowsCpuQuery {
+    fn drop(&mut self) {
+        // SAFETY: our query, closed once.
+        unsafe { (self.api.close_query)(self.query) };
+    }
+}
+
 /// One reference point for the rates.
 #[derive(Clone, Copy)]
 struct Mark {
@@ -453,6 +535,7 @@ struct Mark {
 pub struct Sampler {
     own_pid: u32,
     pdh: Option<Pdh>,
+    windows_cpu: Option<WindowsCpuQuery>,
     adapter: Option<(u32, i32)>,
     mark: Option<Mark>,
     next_t: f64,
@@ -480,6 +563,7 @@ impl Sampler {
         Self {
             own_pid,
             pdh,
+            windows_cpu: WindowsCpuQuery::open(),
             adapter: adapter.map(|a| a.0),
             mark: None,
             next_t: f64::INFINITY,
@@ -498,6 +582,9 @@ impl Sampler {
         if let Some(p) = &self.pdh {
             p.collect();
         }
+        if let Some(w) = &self.windows_cpu {
+            w.collect();
+        }
         self.mark = self.take_mark();
     }
 
@@ -505,6 +592,8 @@ impl Sampler {
     pub fn sample(&mut self, t_s: f64) -> Option<Sample> {
         let started = Instant::now();
         let prev = self.mark?;
+        // Right before the CPU times, so both cover the same interval.
+        let windows = self.windows_cpu.as_ref().map(WindowsCpuQuery::collect).unwrap_or_default();
         let now = self.take_mark()?;
         self.mark = Some(now);
         let (cpu_other, cpu_game) = cpu_split(prev.sys, now.sys, now.game.saturating_sub(prev.game))?;
@@ -535,6 +624,8 @@ impl Sampler {
             gpu_other_pct: gpu,
             gpu_game_pct: gpu_game,
             gpu_contention_pct: gpu_contention,
+            windows_system_cpu_pct: windows.system_pct,
+            windows_memory_compression_cpu_pct: windows.memory_compression_pct,
         };
         self.load.cost_ms.push(started.elapsed().as_secs_f64() * 1000.0);
         Some(s)
@@ -587,7 +678,11 @@ pub struct IdleSample {
     pub qpc_hz: u64,
     pub qpc_ns: Option<u64>,
     pub interval_s: f64,
+    /// Every process but the excluded ones; with the game known, also without
+    /// `windows_cpu`.
     pub background_cpu_pct: f64,
+    /// Windows' own load, always reported.
+    pub windows_cpu: WindowsCpu,
     /// Busiest engine on the GPU the game renders on; on every GPU while that
     /// one is unknown.
     pub background_gpu_pct: Option<f64>,
@@ -630,6 +725,7 @@ pub struct HostSampler {
     game_pids: Vec<u32>,
     excluded_handles: Vec<ExcludedProcess>,
     pdh: Option<Pdh>,
+    windows_cpu: Option<WindowsCpuQuery>,
     /// The GPU `game_pids` render on, kept across samples.
     render_adapter: Option<(u32, i32)>,
     vram_status: String,
@@ -647,7 +743,9 @@ impl HostSampler {
     /// Creates a host sampler excluding the current process and every PID in
     /// `excluded_pids` and `game_pids`, and immediately primes CPU and PDH rate
     /// counters. Once `game_pids` use a GPU, only that GPU counts in
-    /// `background_gpu_pct` (see [`render_adapter`]).
+    /// `background_gpu_pct` (see [`render_adapter`]). With `game_pids`,
+    /// `background_cpu_pct` leaves out Windows' own load ([`WindowsCpu`]): most
+    /// of it is then work for the game, such as paging its data in.
     pub fn new(excluded_pids: Vec<u32>, game_pids: Vec<u32>) -> Self {
         // SAFETY: plain query.
         let own_pid = unsafe { GetCurrentProcessId() };
@@ -676,6 +774,7 @@ impl HostSampler {
             game_pids,
             excluded_handles,
             pdh,
+            windows_cpu: WindowsCpuQuery::open(),
             render_adapter: None,
             vram_status,
             gpu_status,
@@ -691,6 +790,9 @@ impl HostSampler {
     pub fn prime(&mut self) {
         if let Some(p) = &self.pdh {
             p.collect();
+        }
+        if let Some(w) = &self.windows_cpu {
+            w.collect();
         }
         self.last_sys = system_times();
         // SAFETY: the pseudo handle of this process.
@@ -710,6 +812,8 @@ impl HostSampler {
         };
         let now_instant = Instant::now();
         let interval_s = now_instant.duration_since(self.last_instant).as_secs_f64();
+        // Right before the system's times, so both cover the same interval.
+        let windows_cpu = self.windows_cpu.as_ref().map(WindowsCpuQuery::collect).unwrap_or_default();
         let now_sys = system_times().ok_or_else(|| "GetSystemTimes failed".to_owned())?;
 
         // SAFETY: the pseudo handle of this process.
@@ -727,8 +831,15 @@ impl HostSampler {
             next_handle_cpus.push(now_t);
         }
 
-        let (background_cpu_pct, _) = cpu_split(prev_sys, now_sys, excluded_cpu)
+        let (mut background_cpu_pct, _) = cpu_split(prev_sys, now_sys, excluded_cpu)
             .ok_or_else(|| "system CPU time did not advance over the sampling interval".to_owned())?;
+        if !self.game_pids.is_empty() {
+            background_cpu_pct = cpu_without_windows(
+                background_cpu_pct,
+                windows_cpu.system_pct,
+                windows_cpu.memory_compression_pct,
+            );
+        }
 
         let (ram_total_mib, ram_available_mib) =
             ram_mib().ok_or_else(|| "GlobalMemoryStatusEx failed".to_owned())?;
@@ -795,6 +906,7 @@ impl HostSampler {
             qpc_ns,
             interval_s,
             background_cpu_pct,
+            windows_cpu,
             background_gpu_pct,
             background_gpu_other_adapters_pct,
             render_adapter: self.render_adapter,
@@ -1009,6 +1121,7 @@ mod tests {
         assert!((0.0..=100.0).contains(&sample.cpu_other_pct) && sample.cpu_game_pct > 0.0);
         // The test itself spun one processor for the whole interval.
         assert!(sample.cpu_game_pct >= 100.0 / crate::logical_cores() as f64 * 0.5);
+        assert!((0.0..=100.0).contains(&sample.windows_system_cpu_pct.expect("CPU load of the System process")));
         if s.load.vram_status == "ok" {
             assert!(sample.vram_other_mib.is_some());
         }
@@ -1029,6 +1142,10 @@ mod tests {
         assert!(sample.ram_total_mib > 0.0);
         assert!(sample.ram_other_mib >= 0.0 && sample.ram_other_mib <= sample.ram_total_mib);
         assert!((0.0..=100.0).contains(&sample.background_cpu_pct));
+        // Every Windows has a `System` process; `Memory Compression` is optional.
+        let system = sample.windows_cpu.system_pct.expect("CPU load of the System process");
+        assert!((0.0..=100.0).contains(&system));
+        assert!(sample.windows_cpu.memory_compression_pct.is_none_or(|v| (0.0..=100.0).contains(&v)));
         assert!(sample.sampling_cost_ms >= 0.0);
         if sample.gpu_status == "ok" {
             assert!(sample.background_gpu_pct.is_some());
