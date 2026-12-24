@@ -1,4 +1,5 @@
-"""Build virage.dll (crates/virage) into the tools folder the runner uses."""
+"""Build the VIrage DLL (crates/asi) and VIrage-App.exe (crates/gui) into the tools
+folder the runner uses."""
 
 import argparse
 import os
@@ -10,19 +11,29 @@ ROOT = Path(__file__).resolve().parent
 
 
 def prepare(root):
-    """Build the Rust DLL into `root`/virage.dll. Cargo rebuilds only what changed, so this
-    runs every time."""
+    """Build the Rust DLLs into `root`. Cargo rebuilds only what changed, so this runs
+    every time."""
     if not shutil.which("cargo"):
         raise ValueError("Install Rust (rustup, x86_64-pc-windows-msvc) and add cargo to PATH")
     root.mkdir(parents=True, exist_ok=True)
     target = root / "rust-target"
-    subprocess.run(
-        ["cargo", "build", "--release", "--locked", "-p", "virage", "--target-dir", target],
-        check=True,
-        cwd=ROOT,
-    )
+    release = target / "release"
     output = root / "virage.dll"
-    shutil.copy2(target / "release" / "virage.dll", output)
+
+    def build(*arguments):
+        command = ["cargo", "build", "--release", "--locked", *arguments, "--target-dir", target]
+        subprocess.run(command, check=True, cwd=ROOT)
+
+    # The VIrage DLL, headless: the runner never shows its overlay or reads its hotkeys, so
+    # it imports no window or drawing API. Copied before the next build, which may build
+    # the same file with the interactive features for the runner's own crates.
+    build("-p", "virage-asi", "--no-default-features")
+    shutil.copy2(release / "virage.dll", output)
+    build("-p", "virage-gui")
+    # The route scout's DLL of v0.7, until 1.0: gone with --scout (#106 brings it back).
+    (root / "virage-scout.dll").unlink(missing_ok=True)
+    # check-idle samples the background load (LoadMonitor in record.py).
+    shutil.copy2(release / "VIrage-App.exe", root / "VIrage-App.exe")
     # Tools from before 0.7 (ScriptHook VI and its plugins) are no longer used.
     shutil.rmtree(root / "shvi", ignore_errors=True)
     print(f"VIrage DLL: {output}")
@@ -34,7 +45,7 @@ if __name__ == "__main__":
     parser.add_argument("--tools", type=Path, default=Path("local/tools"))
     args = parser.parse_args()
     if os.name != "nt":
-        parser.error("virage.dll is built on Windows")
+        parser.error("the VIrage DLL is built on Windows")
     try:
         prepare(args.tools.resolve())
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

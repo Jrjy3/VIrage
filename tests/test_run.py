@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import time
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,18 +21,91 @@ class FakeMonitor:
     process = None
     overloaded = False
     interrupt = False
+    SAMPLE_SECONDS = 12
+    STARTUP_SAMPLE_SECONDS = 300
 
-    def __init__(self, log_file, errors):
+    def __init__(self, log_file, errors, runner):
         pass
 
     def wait_for_idle(self, args):
         pass
 
-    def sample(self, phase, args, *exclude):
+    def exclude(self, *pids):
+        self.excluded = pids
+
+    def sample(self, phase, args, wait=None):
         if self.interrupt:
             raise KeyboardInterrupt
         time.sleep(0.02)
         return {"qpc_ns": time.perf_counter_ns(), "overloaded": self.overloaded}
+
+
+def test_stalled_counters_do_not_hide_game_exit(tmp_path):
+    class Game:
+        returncode = 21
+        polls = 0
+
+        def poll(self):
+            self.polls += 1
+            return self.returncode if self.polls > 2 else None
+
+    class StalledMonitor:
+        SAMPLE_SECONDS = 12
+        STARTUP_SAMPLE_SECONDS = 300
+
+        def sample(self, phase, args, wait=None):
+            assert phase == "startup"
+            assert 0 < wait <= 1
+            return None
+
+    game = Game()
+    args = SimpleNamespace(startup_timeout=600)
+    with pytest.raises(record.RunFailure) as failure:
+        record.wait_for_session(
+            game, tmp_path, args, [SimpleNamespace(seconds=10)], StalledMonitor(), {}
+        )
+    assert failure.value.failure["code"] == record.GAME_EXIT_FAILURES[21]
+    assert game.polls > 2
+
+
+def test_first_pass_gets_full_counter_grace_after_slow_startup(tmp_path, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(record.time, "monotonic", lambda: clock[0])
+    documents = iter([[], [tmp_path / "run_01.json"], [tmp_path / "run_01.json"]])
+    monkeypatch.setattr(record, "run_documents", lambda _series: next(documents))
+    (tmp_path / "virage-loaded.txt").touch()
+
+    class Game:
+        returncode = 0
+        polls = 0
+
+        def poll(self):
+            self.polls += 1
+            return 0 if self.polls >= 3 else None
+
+    class Monitor:
+        SAMPLE_SECONDS = 12
+        STARTUP_SAMPLE_SECONDS = 300
+
+        def sample(self, phase, args, wait=None):
+            if phase == "startup":
+                clock[0] += 20
+            else:
+                assert phase == "session"
+                assert wait == 1
+            return None
+
+    assert (
+        record.wait_for_session(
+            Game(),
+            tmp_path,
+            SimpleNamespace(startup_timeout=600),
+            [SimpleNamespace(seconds=46)],
+            Monitor(),
+            {},
+        )
+        == []
+    )
 
 
 @pytest.fixture
@@ -45,6 +119,7 @@ def launch(tmp_path, monkeypatch, write_track):
             "port/victory.exe",
             "game/game.exe",
             "tools/virage.dll",
+            "tools/VIrage-App.exe",
             "title/7952987A/settings.ini",
             "title/7952987A/saves/slot/save.dat",
             "title/7952987A/saves/u/p/SettingsProfileSettings~1",
@@ -104,6 +179,18 @@ def test_complete_run(launch):
     assert report["summary"]["fps_mean"] == pytest.approx(100)
     assert report["summary"]["fps_mean_of_passes"] == pytest.approx(100)
     assert len(report["track"]["sha256"]) == 64
+    # One folder per pass, from the VIrage DLL's own series.
+    assert [entry["document"] for entry in report["passes"]] == [
+        f"{record.SESSION_DIR}/pass_01_one/run_01.json",
+        f"{record.SESSION_DIR}/pass_02_two/run_01.json",
+    ]
+
+
+def test_legacy_runner_name_is_accepted(launch, tmp_path):
+    tools = tmp_path / "tools"
+    (tools / "VIrage-App.exe").rename(tools / "BenchFlightRunner.exe")
+    code, report = launch("complete")
+    assert (code, report["status"]) == (0, "complete"), report.get("reason")
 
 
 def test_title_settings_without_the_save(launch, tmp_path):
@@ -120,34 +207,32 @@ def test_title_settings_without_the_save(launch, tmp_path):
 
 def test_run_starts_directly_with_virage_dll(launch, monkeypatch):
     monkeypatch.setenv("VICTORY_KEYS_FILE", "left over from another session")
+    monkeypatch.setenv("VIRAGE_LABEL", "left over virage setting")
+    monkeypatch.setenv("BENCHFLIGHT_LABEL", "left over legacy setting")
     code, report = launch("complete")
     assert (code, report["status"]) == (0, "complete"), report.get("reason")
     assert report["save_mode"] == "direct"
     assert len(report["boot_dll_sha256"]) == 64
     assert report["build"]["virage_dll_sha256"] == report["boot_dll_sha256"]
-    assert report["frame_source"].startswith("virage.dll")
+    assert report["frame_source"].startswith("VIrage DLL: native engine frames")
     [environment] = launch.environments
     run = Path(environment["BENCHMARK_RUN_DIR"])
-    # virage.dll alone, into an empty data folder of the run's own.
+    # The VIrage DLL alone, into an empty data folder of the run's own.
     assert environment["VICTORY_LOAD_DLLS"] == str(run / "virage.dll")
     assert environment["VICTORY_DATA_DIR"] == environment["KELVAROQ_DATA_DIR"] == str(run / "data")
-    assert environment["BENCHMARK_CAMERA_ONLY"] == "1"
-    assert environment["VIRAGE_FLIGHT"] == "1"
-    assert "VIRAGE_SCOUT" not in environment
+    # It plays the whole track by itself and ends the game.
+    # A copy of the track next to the DLL, which reads tracks only below its own folder.
+    assert environment["VIRAGE_ROUTE"] == "virage-track/sample.toml"
+    assert (run / "virage-track/sample.toml").is_file()
+    assert environment["VIRAGE_SERIES_DIR"] == str(run / record.SESSION_DIR)
+    assert environment["VIRAGE_AUTO"] == environment["VIRAGE_EXIT"] == "1"
+    assert (environment["VIRAGE_RUNS"], environment["VIRAGE_WARMUP_RUNS"]) == ("1", "0")
+    assert environment["VIRAGE_OVERLAY"] == "off"
+    assert "VIRAGE_LABEL" not in environment
+    assert not any(key.startswith(("BENCHFLIGHT_", "BENCHMARK_P")) for key in environment)
     # No input of any kind reaches the game.
     assert environment["VICTORY_KEYS"] == environment["KELVAROQ_KEYS"] == ""
     assert "VICTORY_KEYS_FILE" not in environment and "KELVAROQ_KEYS_FILE" not in environment
-
-
-def test_scout_opens_the_game_until_it_closes(launch):
-    code, report = launch("scout", "--scout")
-    assert (code, report["status"]) == (0, "complete"), report.get("reason")
-    assert report["mode"] == "scout"
-    [environment] = launch.environments
-    run = Path(environment["BENCHMARK_RUN_DIR"])
-    assert environment["VIRAGE_SCOUT"] == "1" and environment["VIRAGE_FLIGHT"] == "0"
-    assert environment["BENCHMARK_SCOUT_DIR"] == str(run / "scout")
-    assert (run / "scout").is_dir()
 
 
 def test_background_load_contaminates_the_run(launch, monkeypatch):
@@ -159,34 +244,83 @@ def test_background_load_contaminates_the_run(launch, monkeypatch):
 @pytest.mark.parametrize(
     ("mode", "number", "name"),
     [
-        ("scenario_error", 10, "scenario_error"),
         ("crash", 13, "game_exited"),
+        ("dll_invalid", 21, "run_invalid"),
         ("save_failed", 15, "save_failed"),
-        ("skipped_event", 17, "scenario_mismatch"),
         ("no_frames", 18, "frame_data"),
+        ("wrong_route", 17, "scenario_mismatch"),
     ],
 )
 def test_failed_run(launch, mode, number, name):
     code, report = launch(mode)
     assert (code, report["status"]) == (number, "failed"), report.get("reason")
     assert report["failure"]["code"] == name
-    if mode == "scenario_error":
-        assert report["failure"]["event"] == "camera_not_on_route"
+    if mode == "dll_invalid":
+        assert report["failure"]["game_exit_code"] == 21
     if mode == "crash":
         # What finished before the crash stays usable.
         assert report["failure"]["game_exit_code"] == 7
         assert report["failure"]["pass"] == 2
         assert [entry["status"] for entry in report["passes"]] == ["complete", "failed"]
-        assert report["passes"][0]["summary"]["fps_mean"] == pytest.approx(100)
+        assert report["passes"][0]["summary"]["avg_fps"] == pytest.approx(100)
 
 
-def test_frozen_game(launch, monkeypatch):
-    speed_up_timeouts(monkeypatch, 10)
+THREE_PASSES = """\
+[route]
+motion = "camera"
+start = [100.0, 0.0, 10.0]
+end = [140.0, 0.0, 10.0]
+
+[[passes]]
+name = "one"
+seconds = 8
+
+[[passes]]
+name = "two"
+seconds = 8
+
+[[passes]]
+name = "three"
+seconds = 8
+"""
+
+
+@pytest.mark.parametrize(
+    ("mode", "number", "name"), [("dll_invalid", 21, "run_invalid"), ("crash", 13, "game_exited")]
+)
+def test_the_failed_pass_is_the_one_named(launch, write_track, mode, number, name):
+    # Pass 2 of 3 stops the track: pass 3 never started.
+    code, report = launch(mode, "--track", str(write_track(THREE_PASSES, "three.toml")))
+    assert (code, report["failure"]["code"]) == (number, name), report.get("reason")
+    assert report["failure"]["pass"] == 2
+    assert [entry["status"] for entry in report["passes"]] == ["complete", "failed", "not_run"]
+
+
+def test_a_torn_document_keeps_the_crash_as_the_cause(launch):
+    code, report = launch("torn_crash")
+    assert (code, report["failure"]["code"]) == (13, "game_exited"), report.get("reason")
+    # Pass 1's document was read; pass 2 is the one the game died in.
+    assert report["failure"]["pass"] == 2
+    assert [entry["status"] for entry in report["passes"]] == ["complete", "failed"]
+    assert any("Cannot read the run documents" in e for e in report["cleanup_errors"])
+
+
+def test_game_that_never_ends_after_the_last_pass(launch, monkeypatch):
+    speed_up_timeouts(monkeypatch, 100)
+    code, report = launch("hang_at_exit")
+    assert (code, report["failure"]["code"]) == (12, "scenario_timeout"), report["reason"]
+    assert "after the last pass" in report["reason"]
+
+
+def test_pass_that_never_ends(launch, monkeypatch):
+    speed_up_timeouts(monkeypatch, 100)
     code, report = launch("stall")
-    assert (code, report["failure"]["code"]) == (14, "frames_stalled"), report["reason"]
+    assert (code, report["failure"]["code"]) == (12, "scenario_timeout"), report["reason"]
+    assert [entry["status"] for entry in report["passes"]] == ["complete", "failed"]
 
 
-def test_game_that_never_starts_the_flight(launch):
+def test_game_that_never_starts_the_flight(launch, monkeypatch):
+    speed_up_timeouts(monkeypatch, 100)
     code, report = launch("silent", "--startup-timeout", "1")
     assert (code, report["failure"]["code"]) == (11, "startup_timeout"), report["reason"]
 
@@ -205,7 +339,7 @@ def test_default_port_settings(launch):
     assert environment["VICTORY_DATA_DIR"] == environment["KELVAROQ_DATA_DIR"]
     assert report["launch"]["load_dlls_env"] == ["VICTORY_LOAD_DLLS", "KELVAROQ_LOAD_DLLS"]
     assert report["launch"]["env_prefix"] == ["VICTORY_", "KELVAROQ_"]
-    assert environment["BENCHMARK_BOOT_FALLBACK"] == "1"
+    assert "BENCHMARK_BOOT_FALLBACK" not in environment
 
 
 def test_other_port_variables(launch):
@@ -227,14 +361,17 @@ def test_mods_dir_holds_the_loader_for_the_run_only(launch, tmp_path, monkeypatc
     code, report = launch(mode, "--mods-dir", str(mods))
     assert code == number, report.get("reason")
     [environment] = launch.environments
-    assert environment["BENCHMARK_BOOT_FALLBACK"] == "1"
+    assert "BENCHMARK_BOOT_FALLBACK" not in environment
     assert report["launch"]["mods_dir"] == {
         "path": str(mods.resolve()),
         "present": ["trainer.dll"],
-        "added": ["virage.dll"],
+        "added": ["virage.dll", "virage-track"],
     }
     assert sorted(path.name for path in mods.iterdir()) == ["trainer.dll"]
     assert (mods / "trainer.dll").read_text(encoding="utf-8") == "theirs"
+    # The DLL's log comes along with the run.
+    run = Path(environment["BENCHMARK_RUN_DIR"])
+    assert (run / "virage/VIrage.log").is_file()
 
 
 def test_mods_dir_left_over_loader_blocks_the_run(launch, tmp_path):
@@ -251,6 +388,9 @@ def test_port_that_never_loads_the_hook(launch, monkeypatch):
     speed_up_timeouts(monkeypatch, 100)
     code, report = launch("no_hook")
     assert (code, report["failure"]["code"]) == (20, "hook_not_loaded"), report["reason"]
+    # No pass had started: no failure.pass, and no pass is marked failed.
+    assert "pass" not in report["failure"]
+    assert {entry["status"] for entry in report["passes"]} == {"not_run"}
 
 
 def test_unknown_track_is_a_usage_error():
@@ -277,7 +417,7 @@ def test_inject_loads_virage_dll_when_the_port_does_not(launch, monkeypatch, tmp
     [environment] = launch.environments
     # By default the runner loads virage.dll itself, the same file as in the port's list.
     assert environment["VICTORY_LOAD_DLLS"].endswith("virage.dll")
-    assert environment["BENCHMARK_BOOT_FALLBACK"] == "1"
+    assert "BENCHMARK_BOOT_FALLBACK" not in environment
     assert report["launch"]["inject"] == "injected"
     [(pid, dll)] = calls
     assert pid > 0 and dll == environment["VICTORY_LOAD_DLLS"]
@@ -343,3 +483,20 @@ def test_minixs_play_command_and_its_log(launch, tmp_path, monkeypatch):
     assert report["launch"]["port_log"] == external_log.name
     run = Path(launch.environments[0]["BENCHMARK_RUN_DIR"])
     assert (run / external_log.name).is_file()
+
+
+def test_collector_contract(launch, tmp_path):
+    """docs/collectors.md: the game inherits BENCHMARK_METRICS_DIR, every pass and the
+    whole run get a half-open [capture_start_qpc_ns, capture_end_qpc_ns) window."""
+    code, report = launch("complete")
+    assert code == 0, report.get("reason")
+    [run] = (tmp_path / "runs").glob("*/")
+    environment = launch.environments[-1]
+    assert Path(environment["BENCHMARK_METRICS_DIR"]) == run / "metrics"
+    assert (run / "metrics").is_dir()
+    assert report["metrics"] == {"schema": 1, "directory": "metrics", "clock": "qpc_ns"}
+    windows = [(p["capture_start_qpc_ns"], p["capture_end_qpc_ns"]) for p in report["passes"]]
+    assert all(start < end for start, end in windows)
+    assert all(end <= start for (_, end), (start, _) in pairwise(windows))
+    assert report["capture_start_qpc_ns"] == windows[0][0]
+    assert report["capture_end_qpc_ns"] == windows[-1][1]

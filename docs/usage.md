@@ -33,7 +33,7 @@ uv sync --locked
 uv run --locked python record.py --help
 ~~~
 
-Build `virage.dll` (Rust, `crates/virage`):
+Build `virage.dll` (Rust, `crates/asi`) and `VIrage-App.exe`:
 
 ~~~powershell
 uv run --locked python prepare_tools.py
@@ -56,10 +56,10 @@ is the common baseline (the camera flies alone over six zones); `atlantic` and
 
 ## How long a run takes
 
-`virage-reference` takes about 11 minutes from launch to the report: about
+`virage-reference` takes about 14 minutes from launch to the report: about
 80 s to load, then for each zone about 20 s to get there and warm up before
 its measured flight. Four zones fly 51 to 60 s each, the walk through Jason's
-house 46 s and the road at 180 km/h 172 s: about 7½ minutes measured. A first
+house 46 s and the road at 150 km/h (206 s) then 220 km/h (140 s): about 10½ minutes measured. A first
 launch that still prepares shaders, a slow disk or the wait for the PC to be
 idle make it longer. `record.py` prints the expected duration of the chosen
 track before it starts the game.
@@ -67,14 +67,14 @@ track before it starts the game.
 ## What a run does
 
 1. The runner waits for the PC to be idle (`--max-background-cpu`, `--max-background-gpu`, `--idle-timeout`), creates the run folder in `runs/` and an empty data folder for the game inside it.
-2. It starts the port with the game and loads `virage.dll` into it. A port that reads a DLL list (`VICTORY_LOAD_DLLS`, `KELVAROQ_LOAD_DLLS` or `--load-dlls-env`) loads the same file a little earlier; with `--mods-dir` the port loads it from its mods folder instead.
+2. It starts the port with the game and loads `virage.dll`, the VIrage DLL, into it. A port that reads a DLL list (`VICTORY_LOAD_DLLS`, `KELVAROQ_LOAD_DLLS` or `--load-dlls-env`) loads the same file a little earlier; with `--mods-dir` the port loads it from its mods folder instead.
 3. Once the game is in memory, `virage.dll` changes it there, never on disk, and only on build 1.0.2.1:
    - the startup screens (legal notices, profile, "press a key", setup) are never created, so no key is sent;
    - the game lists no save, so every run is a new game, even if the port provides a save, and every save it asks to write completes without writing, so no save is ever written;
    - the prologue scripts (opening cinematic, prison scene and its messages) never start, and script fade-outs are off;
    - the gameplay HUD (area names, status bars, radar) is not drawn.
-4. `virage.dll` then flies the track: for each pass, the scripted camera is shown on the route from the first frame, the character hidden, the world streaming around the camera. It writes `scenario.jsonl`, captures every frame in `presents.csv` and writes process counters to `metrics/virage.jsonl`.
-5. The runner follows `scenario.jsonl`, stops the game at the end and writes `run.json` and the summary. See the [results guide](results.md).
+4. `virage.dll` then reads the track and flies it: for each pass, the scripted camera is shown on the route, the world streaming around it. It writes a run document per pass into `virage/` in the run folder, then ends the game with the run's [exit code](failures.md#one-table-for-every-launcher).
+5. The runner samples the background load meanwhile, then writes `run.json` from the run documents. See the [results guide](results.md).
 
 Set port options through its environment, `--arg=VALUE` or `--victory-arg=VALUE`. Use `--title-arg=VALUE` for title arguments and `--cache` for the derived-data cache.
 
@@ -82,7 +82,7 @@ Set port options through its environment, `--arg=VALUE` or `--victory-arg=VALUE`
 
 | Option | Default | Use |
 | --- | --- | --- |
-| `--track NAME_OR_PATH` | required (optional with `--scout`) | A built-in track (`virage-reference`, `atlantic`, …) or a TOML file. See the [scenario guide](scenarios.md). |
+| `--track NAME_OR_PATH` | required | A built-in track (`virage-reference`, `atlantic`, …) or a TOML file. See the [scenario guide](scenarios.md). |
 | `--executable PATH` (`--victory`) | required | The port that runs the game. |
 | `--game PATH` | required | The game's `game_scarlett_master.exe`; its folder holds the game files. |
 | `--title-settings PATH` | none | A `<data>/<title id>` folder whose game and profile settings the run starts with (`settings.ini`, `storage/settings`, profile settings). Saves next to them are never copied. |
@@ -95,18 +95,17 @@ Set port options through its environment, `--arg=VALUE` or `--victory-arg=VALUE`
 | `--env-prefix PREFIX` | `VICTORY_`, `KELVAROQ_` | The prefix of the port's data, cache and key settings. Repeat it. |
 | `--mods-dir PATH` | none | A folder whose DLLs the port loads by itself. |
 | `--no-inject` | off | Do not load `virage.dll` into the port from the runner; rely on the port's DLL list or `--mods-dir`. (`--inject`, from 0.6, is now the default and still accepted.) |
-| `--scout` | off | Start the game with the route scout instead of a benchmark, to write a track by playing. See [Author a zone by playing](scenarios.md#author-a-zone-by-playing). |
 | `--startup-timeout SECONDS` | 300 | Time allowed to reach the first flight event. |
 | `--idle-timeout SECONDS` | 30 | Time allowed for the PC to become idle before the launch. |
 | `--max-background-cpu PERCENT` | 15 | Total CPU from other programs above which the run waits, or is marked `contaminated` if it happens during the capture. |
-| `--max-background-gpu PERCENT` | 20 | The same for the busiest GPU engine outside the port, on the GPU the port renders on. |
+| `--max-background-gpu PERCENT` | 20 | The same for the busiest GPU engine outside the port. |
 | `--wpr` | off | Record a Windows diagnostic trace (administrator terminal). See [Diagnose a flyover freeze](development.md#diagnose-a-flyover-freeze). |
 
 ## Environment variables
 
 | Variable | Use |
 | --- | --- |
-| `VIRAGE_FLIGHT`, `VIRAGE_SCOUT`, `BENCHMARK_*` | Set by the runner for each run (mode, track, passes, run folder). Do not set them by hand. |
+| `VIRAGE_*`, `BENCHMARK_*` (and legacy `BENCHFLIGHT_*`) | Set by the runner for each run (track, run folder, harness mode). Do not set them by hand; the runner drops any left in the shell. |
 
 
 ## Record with the Kelvaroq engine
@@ -138,7 +137,7 @@ The runner gives the port the DLL to load (`virage.dll`) in `VICTORY_LOAD_DLLS` 
 | --- | --- |
 | `--load-dlls-env NAME` | The variable the port reads its DLL list from. Repeat it for several. It replaces the two defaults. |
 | `--env-prefix PREFIX` | The prefix of the port's settings, such as `OTHER_` for `OTHER_DATA_DIR`. Repeat it for several. It replaces the two defaults. |
-| `--no-inject` | By default the runner loads `virage.dll` into every port itself, right after starting it, as well as giving it the DLL list: a port that reads the list loads the same file earlier. If injection fails, the run stops with `hook_not_loaded`. `--no-inject` leaves loading to the port alone. With `--mods-dir` the runner does not inject. The idea of loading into any port comes from [BenchFlight](https://github.com/fixafail/BenchFlight); none of its code is used. |
+| `--no-inject` | By default the runner loads `virage.dll` into every port itself, right after starting it, as well as giving it the DLL list: a port that reads the list loads the same file earlier. If injection fails, the run stops with `hook_not_loaded`. `--no-inject` leaves loading to the port alone. With `--mods-dir` the runner does not inject. |
 | `--mods-dir PATH` | The folder whose DLLs the port loads by itself. The runner puts `virage.dll` there for the run, and removes it at the end, whatever the outcome. There, `virage.dll` patches the game from its own thread. |
 
 With `--mods-dir`, the runner never touches the files already in the folder. It lists them in `run.json` (`launch.mods_dir.present`) and warns that other mods may change the measurement. It refuses to start if a `virage*.dll` file from an earlier run is still there: delete it with the port closed. A port that calls no function of the DLLs it loads gets the startup patches from a thread of `virage.dll`; if the port loads it after the game showed its first screens, they come too late, and the run cannot reach the world.
@@ -152,7 +151,7 @@ uv run --locked python record.py --track virage-reference `
     --mods-dir "$env:LOCALAPPDATA\darner\mods"
 ~~~
 
-The runner waits for two background-load samples below the limits. A breach during capture marks the run `contaminated`. Defaults are 15% total CPU and 20% for the busiest GPU engine outside Victory. Once the port uses a GPU, only that GPU's engines count: on a laptop whose screen hangs off another GPU (NVIDIA Optimus, MSHybrid and similar), the compositor copying the game's frames to the display GPU is load the game itself causes. The port's GPU is the one its busiest 3D engine runs on, and it stays chosen through idle seconds and ties; another GPU replaces it only once it carries at least 10% of the port's load. Until a GPU with a recognized LUID is identified, every GPU counts, and a background engine whose counter name has no LUID always counts. `load.jsonl` records the choice as `render_adapter` and keeps the busiest engine on the other GPUs as `background_gpu_other_adapters_percent`. Adjust them with `--max-background-cpu` and `--max-background-gpu`.
+The runner waits for two background-load samples below the limits. A breach during capture marks the run `contaminated`. Defaults are 15% total CPU and 20% for the busiest GPU engine outside Victory. Adjust them with `--max-background-cpu` and `--max-background-gpu`.
 
 Use `--wpr` from an administrator terminal to [capture a Windows diagnostic trace](development.md#diagnose-a-flyover-freeze).
 

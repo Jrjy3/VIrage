@@ -1,5 +1,6 @@
-"""Check the virage.dll prepare_tools.py built: x64, loadable, with the ports' entry
-points, and with no need for the Visual C++ runtime, which a player's PC may not have.
+"""Check the tools prepare_tools.py built: virage.dll x64, headless, loadable, with the
+ports' entry points, and VIrage-App.exe able to sample the load; neither needs the Visual C++
+runtime, which a player's PC may not have.
 
 Run after prepare_tools.py: python tests/check_tools.py [local/tools]
 """
@@ -7,6 +8,7 @@ Run after prepare_tools.py: python tests/check_tools.py [local/tools]
 import ctypes
 import re
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -50,19 +52,44 @@ def imports(data):
 
 
 def main(tools):
-    path = tools.resolve() / "virage.dll"
     errors = []
+    for name in ("virage.dll",):
+        path = tools.resolve() / name
+        try:
+            needed = imports(path.read_bytes())
+            if runtime := [dll for dll in needed if RUNTIME.fullmatch(dll)]:
+                errors.append(f"{name}: needs {', '.join(runtime)}")
+            if name == "virage.dll" and (
+                ui := {"user32.dll", "gdi32.dll"} & set(map(str.lower, needed))
+            ):
+                errors.append(f"{name}: the headless DLL imports {', '.join(sorted(ui))}")
+            library = ctypes.WinDLL(str(path))
+            print(f"{name}: {', '.join(needed)}")
+            for entry in (
+                "victory_on_title_mapped",
+                "kelvaroq_on_title_mapped",
+                # The neutral exports of sdk/virage.h (#97, #98).
+                "virage_on_title_mapped",
+                "virage_expect_title_mapped",
+                "virage_set_pre_exit_callback",
+            ):
+                if not hasattr(library, entry):
+                    errors.append(f"{name}: the port's entry point {entry} is missing")
+        except (OSError, ValueError, struct.error) as error:
+            errors.append(f"{name}: {error}")
+    runner = tools.resolve() / "VIrage-App.exe"
     try:
-        needed = imports(path.read_bytes())
+        needed = imports(runner.read_bytes())
         if runtime := [dll for dll in needed if RUNTIME.fullmatch(dll)]:
-            errors.append(f"virage.dll: needs {', '.join(runtime)}")
-        library = ctypes.WinDLL(str(path))
-        print(f"virage.dll: {', '.join(needed)}")
-        for entry in ("victory_on_title_mapped", "kelvaroq_on_title_mapped"):
-            if not hasattr(library, entry):
-                errors.append(f"virage.dll: the port's entry point {entry} is missing")
-    except (OSError, ValueError, struct.error) as error:
-        errors.append(f"virage.dll: {error}")
+            errors.append(f"VIrage-App.exe: needs {', '.join(runtime)}")
+        print(f"VIrage-App.exe: {', '.join(needed)}")
+        # One sample, whatever the load: the counters must open on this PC.
+        command = [runner, "check-idle", "--timeout", "0", "--max-cpu", "100", "--max-gpu", "100"]
+        result = subprocess.run(command, capture_output=True, timeout=60)
+        if result.returncode != 0:
+            errors.append(f"VIrage-App.exe check-idle: exit {result.returncode}")
+    except (OSError, ValueError, struct.error, subprocess.SubprocessError) as error:
+        errors.append(f"VIrage-App.exe: {error}")
     for error in errors:
         print(f"error: {error}", file=sys.stderr)
     return bool(errors)

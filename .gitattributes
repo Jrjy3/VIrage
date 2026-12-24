@@ -1,3 +1,21 @@
-# track.sha256 in run.json hashes these files byte for byte. A checkout that
-# turned LF into CRLF would give the same track another hash.
+# Route files are hashed byte for byte (route_sha256 in every result).
+# The same route must have the same bytes on every checkout and machine,
+# whatever core.autocrlf says.
+*.flight text eol=lf
+
+# VIrage track files: track.sha256 in run.json hashes these files byte for byte.
+# A checkout that turned LF into CRLF would give the same track another hash
+# (checked by tests/test_tracks.py::test_built_in_track_loads).
 /tracks/**/*.toml text eol=lf
+
+# Files compiled into VIrage.asi with include_str!: their bytes are part
+# of the binary and so of mod_sha256. Fixed line ends give the same binary
+# from every checkout (the INI keeps Windows line ends for Notepad).
+VIrage.ini text eol=crlf
+VIrage.headless.ini text eol=crlf
+crates/model/assets/** text eol=lf
+
+# Copied into release folders byte for byte (SHA256SUMS.txt / licenses):
+# the same bytes from every checkout.
+LICENSE text eol=lf
+*.md text eol=lf

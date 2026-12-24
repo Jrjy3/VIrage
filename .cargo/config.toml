@@ -1,4 +1,5 @@
-# The DLLs run inside the port's process: link the C runtime statically, so they need no
-# Visual C++ redistributable (tests/check_tools.py checks it).
+# Link the MSVC C runtime statically: VIrage.asi and virage.dll run inside
+# the port's process and must not need the Visual C++ Redistributable on other
+# machines (checked by tools/package.ps1 and tests/check_tools.py).
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]

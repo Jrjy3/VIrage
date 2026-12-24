@@ -1,11 +1,12 @@
 Sources of VIrage @VERSION@
 
-virage\          VIrage: the runner (Python), virage.dll (Rust, crates\virage) and the
+virage\          VIrage: the runner (Python), virage.dll and VIrage-App.exe (Rust,
+                 crates\asi, crates\gui, crates\model, crates\sys) and the
                  scripts that build the release
 
 To build it all again, from virage\ (see docs\development.md), with Rust and uv:
 
   uv run --locked --group release python package.py
 
-virage.dll uses the windows-sys crate (MIT), fetched by Cargo at the version in
-Cargo.lock.
+The Rust crates they use are fetched by Cargo at the versions in Cargo.lock;
+their licenses are listed in THIRD_PARTY_LICENSES.txt.

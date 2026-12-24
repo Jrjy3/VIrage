@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Static GPU benchmark (B5): fixed elevated camera looking down the Vice River
+# drawbridge corridor into Brickell Avenue. Minimal streaming noise once settled,
+# isolating GPU/shader/lighting cost at a deterministic scene and time of day.
+name static_gpu_30s
+mode static_camera
+warmup_s 8.0
+duration_s 30.0
+fov 58.0
+time_of_day 15:00
+weather am_clear
+disable_dof true
+
+wp -479.0 -575.0 13.5
+look_at -554.0 -775.0 10.0

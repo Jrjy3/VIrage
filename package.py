@@ -39,8 +39,11 @@ def copy_licenses(output):
     files = {
         "VIrage": ROOT / "LICENSE",
         "Python": Path(sys.base_prefix) / "LICENSE.txt",
-        # Compiled into virage.dll (Cargo.lock): windows-sys and windows-link, MIT.
+        # Compiled into virage.dll (Cargo.lock), MIT. Every Rust crate of virage.dll
+        # and VIrage-App.exe is also listed in THIRD_PARTY_LICENSES.txt (#104).
         "windows-sys": ROOT / "packaging/windows-sys-LICENSE.txt",
+        # Compiled into VIrage-App.exe (Cargo.lock): linked Rust crate notices.
+        "THIRD_PARTY_LICENSES": ROOT / "THIRD_PARTY_LICENSES.txt",
     }
     [files["PyInstaller"]] = [
         file.locate()
@@ -50,6 +53,24 @@ def copy_licenses(output):
     files["libffi"] = ROOT / "packaging/libffi-LICENSE.txt"
     for name, source in files.items():
         shutil.copyfile(source, output / f"{name}.txt")
+
+
+def package_headless(work, version):
+    """The headless VIrage.asi for port developers, built and checked (privacy, PE
+    imports and exports) by tools/package.ps1 -Headless, as a zip of its own."""
+    subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass"]
+        + ["-File", ROOT / "tools/package.ps1", "-Headless"],
+        check=True,
+        cwd=ROOT,
+        # Started from PowerShell 7 (as on CI), Windows PowerShell would inherit its module
+        # path and miss its own modules (Get-FileHash); without it, it builds its own.
+        env={k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"},
+    )
+    [built] = (ROOT / "dist").glob("VIrage-*-headless")
+    folder = work / f"virage-v{version}-headless-win-x64"
+    shutil.move(built, folder)
+    return folder
 
 
 def package(output):
@@ -78,7 +99,8 @@ def package(output):
         (work / "dist/virage").rename(app)
         shutil.copytree(work / "tools", app / "tools")
         shutil.copytree(ROOT / "tracks", app / "tracks")
-        shutil.copy2(ROOT / "sample-load.ps1", app)
+        # For port developers: the hand-off header and the title ranges the DLL writes.
+        shutil.copytree(ROOT / "sdk", app / "sdk")
         fill("README.txt", app / "README.txt", VERSION=version)
         copy_licenses(app / "licenses")
         manifest = {
@@ -117,9 +139,10 @@ def package(output):
                 shutil.copyfile(ROOT / file, target)
         fill("SOURCE.txt", sources / "README.txt", VERSION=version)
 
+        headless = package_headless(work, version)
         archives = [
             Path(shutil.make_archive(output / folder.name, "zip", work, folder.name))
-            for folder in (app, sources)
+            for folder in (app, headless, sources)
         ]
         archives.append(Path(shutil.copy2(wheel, output)))
     (output / "SHA256SUMS").write_text(
