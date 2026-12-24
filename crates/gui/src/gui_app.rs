@@ -182,7 +182,7 @@ impl LiveIdleMonitor {
         let paused_bg = Arc::clone(&paused);
         let latest_bg = Arc::clone(&latest);
         let join = thread::spawn(move || {
-            let mut sampler = HostSampler::new(Vec::new(), None);
+            let mut sampler = HostSampler::new(Vec::new(), Vec::new());
             while !stop_bg.load(Ordering::Relaxed) {
                 if paused_bg.load(Ordering::Relaxed) {
                     thread::sleep(Duration::from_millis(200));

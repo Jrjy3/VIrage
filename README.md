@@ -182,14 +182,14 @@ Launching `VIrage-App.exe` with no arguments opens the Companion App GUI. Passin
 VIrage-App verify <run_NN.json | result folder>... [--official <sha256>]... [--restore-tolerance <m>]
 VIrage-App report <result folder>... [--out <file>]
 VIrage-App check-ini <VIrage.ini>
-VIrage-App check-idle [--max-cpu <pct>] [--max-gpu <pct>] [--min-ram-mib <mib>] [--timeout <s>] [--exclude-pid <pid>] [--stream]
+VIrage-App check-idle [--max-cpu <pct>] [--max-gpu <pct>] [--min-ram-mib <mib>] [--timeout <s>] [--exclude-pid <pid>] [--game-pid <pid>] [--stream]
 VIrage-App resolve-track <track.toml> [--json]
 ```
 
 - **`verify`**: checks every SHA-256 hash, recomputes all statistics and `inst_fps` from raw CSV, verifies route coverage (`route_path` / `route_complete`), checks FG/background/settings/INI rules/collectors/snapshots, validates whole series folder membership, and fails if any absolute path appears.
 - **`report`**: verifies every run first and generates an offline comparison `report.html` with downloadable PNG/SVG cards.
 - **`check-ini`**: validates a `VIrage.ini` and reports any unknown/invalid keys.
-- **`check-idle`**: native PDH/Win32 host-idle gate (numbers only, zero process names; replaces legacy PowerShell load sampling).
+- **`check-idle`**: native PDH/Win32 host-idle gate (numbers only, zero process names; replaces legacy PowerShell load sampling). With `--game-pid` the game is left out and only the GPU it renders on counts.
 - **`resolve-track`**: parses a VIrage `.toml` track, resolves its passes/checkpoints/environment schedule, and prints its canonical SHA-256 fingerprint (or structured `--json`).
 - **Runner CLI exit codes:** `0` = pass / report written, `1` = verification or check failed, `2` = CLI usage error, `3` = runtime/I/O/counter error.
 

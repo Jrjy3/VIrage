@@ -69,6 +69,8 @@ checklist to ship **v1.0** (Discussion #33).
     `pdh.dll`, `K32EnumProcesses`, `GetSystemTimes`/`GetProcessTimes`,
     `GlobalMemoryStatusEx`, multi-PID `--exclude-pid` with
     `PROCESS_QUERY_LIMITED_INFORMATION`, invalid PDH counter filtering).
+  - `--game-pid` leaves the game out as well and, once it uses a GPU, judges
+    only the load on that GPU (#122); the other GPUs' load is reported beside it.
   - Emits numeric-only JSON (`virage.idle`) or continuous JSONL
     (`--stream`, `virage.idle.sample`, with legacy `benchflight.idle*` accepted
     across 1.x); dynamic PID exclusion lifecycle

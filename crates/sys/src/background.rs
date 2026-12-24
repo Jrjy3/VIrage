@@ -64,6 +64,8 @@ pub struct Instance {
     pub phys: u32,
     /// Engine index (engine counter only).
     pub eng: Option<u32>,
+    /// Whether the engine is a 3D engine (`engtype_3D`).
+    pub three_d: bool,
 }
 
 /// Parses `pid_1234_luid_0x00000000_0x0000C3C1_phys_0[_eng_3_engtype_3D]`.
@@ -82,7 +84,64 @@ pub fn parse_instance(name: &str) -> Option<Instance> {
         Some(_) => return None,
         None => None,
     };
-    Some(Instance { pid, luid: (low, high as i32), phys, eng })
+    let three_d = t[7..].get(2..) == Some(&["engtype", "3D"][..]);
+    Some(Instance { pid, luid: (low, high as i32), phys, eng, three_d })
+}
+
+/// An adapter LUID as the PDH instance names write it: `luid_0x00000000_0x000142db`.
+pub fn luid_text((low, high): (u32, i32)) -> String {
+    format!("luid_0x{:08x}_0x{low:08x}", high as u32)
+}
+
+/// The load (percent of an engine) the game must put on another GPU before
+/// that one takes over as the game's GPU, so a moment when the render GPU
+/// idles does not move the choice to the display GPU.
+const RENDER_SWITCH_PCT: f64 = 10.0;
+
+/// The GPU the processes `game` render on after one engine reading: the GPU of
+/// their busiest engine, judged by the 3D engines when any is busy. Without a
+/// single busiest GPU (no load, or a tie) the `current` choice stays, and a
+/// known GPU gives way only to one the game loads by `RENDER_SWITCH_PCT`.
+pub fn render_adapter(items: &[(Instance, f64)], game: &[u32], current: Option<(u32, i32)>) -> Option<(u32, i32)> {
+    let busiest = |three_d: bool| {
+        let mut top: Option<((u32, i32), f64)> = None;
+        let mut tie = false;
+        for &(i, pct) in items {
+            if i.eng.is_none() || i.three_d != three_d || !game.contains(&i.pid) || !(pct > 0.0 && pct <= 100.0) {
+                continue;
+            }
+            match top {
+                Some((_, best)) if pct < best => {}
+                Some((luid, best)) if pct == best => tie |= luid != i.luid,
+                _ => (top, tie) = (Some((i.luid, pct)), false),
+            }
+        }
+        top.map(|(luid, pct)| (luid, pct, tie))
+    };
+    match busiest(true).or_else(|| busiest(false)) {
+        Some((luid, pct, false)) if current.is_none() || pct >= RENDER_SWITCH_PCT => Some(luid),
+        _ => current,
+    }
+}
+
+/// The background GPU load of one engine reading, `excluded` left out:
+/// `(busiest engine on the render GPU, busiest engine on the other GPUs,
+/// invalid readings)`. Every GPU counts as the render GPU while `render` is
+/// unknown.
+///
+/// On a laptop whose screen hangs off another GPU, the compositor copies each
+/// of the game's frames there: load the game itself causes, which does not
+/// compete with it. So the two are kept apart.
+pub fn background_gpu(items: &[(Instance, f64)], excluded: &[u32], render: Option<(u32, i32)>) -> (f64, f64, u32) {
+    let (on_render, _, _, mut invalid) = gpu_split_excluding(items, None, excluded, render);
+    let mut elsewhere = 0.0;
+    if let Some(render) = render {
+        let rest: Vec<_> = items.iter().copied().filter(|(i, _)| i.luid != render).collect();
+        let (busiest, _, _, more) = gpu_split_excluding(&rest, None, excluded, None);
+        elsewhere = busiest;
+        invalid = invalid.saturating_add(more);
+    }
+    (on_render, elsewhere, invalid)
 }
 
 /// VRAM in use (MiB, the card's local memory) by every process except
@@ -529,7 +588,13 @@ pub struct IdleSample {
     pub qpc_ns: Option<u64>,
     pub interval_s: f64,
     pub background_cpu_pct: f64,
+    /// Busiest engine on the GPU the game renders on; on every GPU while that
+    /// one is unknown.
     pub background_gpu_pct: Option<f64>,
+    /// Busiest engine on the other GPUs (0 while the render GPU is unknown).
+    pub background_gpu_other_adapters_pct: Option<f64>,
+    /// LUID of the GPU the game renders on, once one sample showed it.
+    pub render_adapter: Option<(u32, i32)>,
     pub vram_other_mib: Option<f64>,
     pub ram_total_mib: f64,
     pub ram_other_mib: f64,
@@ -562,9 +627,11 @@ impl Drop for ExcludedProcess {
 /// runners).
 pub struct HostSampler {
     excluded_pids: Vec<u32>,
+    game_pids: Vec<u32>,
     excluded_handles: Vec<ExcludedProcess>,
     pdh: Option<Pdh>,
-    adapter: Option<(u32, i32)>,
+    /// The GPU `game_pids` render on, kept across samples.
+    render_adapter: Option<(u32, i32)>,
     vram_status: String,
     gpu_status: String,
     last_sys: Option<(u64, u64, u64)>,
@@ -578,14 +645,15 @@ unsafe impl Send for HostSampler {}
 
 impl HostSampler {
     /// Creates a host sampler excluding the current process and every PID in
-    /// `excluded_pids`, optionally scoped to a single DXGI adapter LUID, and
-    /// immediately primes CPU and PDH rate counters.
-    pub fn new(excluded_pids: Vec<u32>, adapter: Option<(u32, i32)>) -> Self {
+    /// `excluded_pids` and `game_pids`, and immediately primes CPU and PDH rate
+    /// counters. Once `game_pids` use a GPU, only that GPU counts in
+    /// `background_gpu_pct` (see [`render_adapter`]).
+    pub fn new(excluded_pids: Vec<u32>, game_pids: Vec<u32>) -> Self {
         // SAFETY: plain query.
         let own_pid = unsafe { GetCurrentProcessId() };
-        let mut unique_pids = Vec::with_capacity(excluded_pids.len() + 1);
+        let mut unique_pids = Vec::with_capacity(excluded_pids.len() + game_pids.len() + 1);
         unique_pids.push(own_pid);
-        for pid in excluded_pids {
+        for pid in excluded_pids.into_iter().chain(game_pids.iter().copied()) {
             if pid != 0 && !unique_pids.contains(&pid) {
                 unique_pids.push(pid);
             }
@@ -605,9 +673,10 @@ impl HostSampler {
         let (pdh, vram_status, gpu_status) = open_pdh();
         let mut sampler = Self {
             excluded_pids: unique_pids,
+            game_pids,
             excluded_handles,
             pdh,
-            adapter,
+            render_adapter: None,
             vram_status,
             gpu_status,
             last_sys: None,
@@ -673,23 +742,26 @@ impl HostSampler {
         let proc_count = process_count(&self.excluded_pids)
             .ok_or_else(|| "K32EnumProcesses failed".to_owned())?;
 
-        let (mut vram, mut background_gpu_pct, mut invalid_gpu_counters) = (None, None, 0u32);
+        let (mut vram, mut invalid_gpu_counters) = (None, 0u32);
+        let (mut background_gpu_pct, mut background_gpu_other_adapters_pct) = (None, None);
         let mut gpu_status = self.gpu_status.clone();
         let mut vram_status = self.vram_status.clone();
         if let Some(p) = &self.pdh {
             if p.collect() {
                 if let Some(c) = p.memory {
                     match p.read(c) {
-                        Some(v) => vram = Some(vram_other_mib(&v, &self.excluded_pids, self.adapter)),
+                        Some(v) => vram = Some(vram_other_mib(&v, &self.excluded_pids, None)),
                         None => vram_status = "error: PDH memory counter read failed".to_owned(),
                     }
                 }
                 if let Some(c) = p.engine {
                     match p.read(c) {
                         Some(v) => {
-                            let (other, _, _, invalid) =
-                                gpu_split_excluding(&v, None, &self.excluded_pids, self.adapter);
-                            background_gpu_pct = Some(other);
+                            self.render_adapter = render_adapter(&v, &self.game_pids, self.render_adapter);
+                            let (on_render, elsewhere, invalid) =
+                                background_gpu(&v, &self.excluded_pids, self.render_adapter);
+                            background_gpu_pct = Some(on_render);
+                            background_gpu_other_adapters_pct = Some(elsewhere);
                             invalid_gpu_counters = invalid;
                         }
                         None => gpu_status = "error: PDH engine counter read failed".to_owned(),
@@ -724,6 +796,8 @@ impl HostSampler {
             interval_s,
             background_cpu_pct,
             background_gpu_pct,
+            background_gpu_other_adapters_pct,
+            render_adapter: self.render_adapter,
             vram_other_mib: vram,
             ram_total_mib,
             ram_other_mib,
@@ -744,9 +818,18 @@ mod tests {
     #[test]
     fn instance_names_give_numbers_only() {
         let m = parse_instance("pid_1234_luid_0x00000000_0x0000C3C1_phys_0").unwrap();
-        assert_eq!(m, Instance { pid: 1234, luid: (0xC3C1, 0), phys: 0, eng: None });
+        assert_eq!(m, Instance { pid: 1234, luid: (0xC3C1, 0), phys: 0, eng: None, three_d: false });
         let e = parse_instance("pid_88_luid_0x00000001_0x0000D1F6_phys_0_eng_3_engtype_VideoDecode").unwrap();
-        assert_eq!(e, Instance { pid: 88, luid: (0xD1F6, 1), phys: 0, eng: Some(3) });
+        assert_eq!(e, Instance { pid: 88, luid: (0xD1F6, 1), phys: 0, eng: Some(3), three_d: false });
+        assert_eq!(luid_text(e.luid), "luid_0x00000001_0x0000d1f6");
+        for (name, three_d) in [
+            ("pid_88_luid_0x00000000_0x0000D1F6_phys_0_eng_0_engtype_3D", true),
+            ("pid_88_luid_0x00000000_0x0000D1F6_phys_0_eng_0_engtype_Compute_0", false),
+            ("pid_88_luid_0x00000000_0x0000D1F6_phys_0_eng_0_engtype_", false),
+            ("pid_88_luid_0x00000000_0x0000D1F6_phys_0_eng_0", false),
+        ] {
+            assert_eq!(parse_instance(name).unwrap().three_d, three_d, "{name}");
+        }
         for bad in ["", "pid_x_luid_0x0_0x0_phys_0", "luid_0x0_0x0", "pid_1_luid_0x0_0x0_phys_0_foo_1", "_Total"] {
             assert_eq!(parse_instance(bad), None, "{bad}");
         }
@@ -756,7 +839,7 @@ mod tests {
     fn totals_leave_out_the_excluded_processes_and_other_adapters() {
         let gpu = (0xC3C1u32, 0i32);
         let igpu = (0xD1F6u32, 0i32);
-        let i = |pid, luid, eng| Instance { pid, luid, phys: 0, eng };
+        let i = |pid, luid, eng| Instance { pid, luid, phys: 0, eng, three_d: false };
         let mem = vec![
             (i(10, gpu, None), 512.0 * MIB),  // the title
             (i(20, gpu, None), 256.0 * MIB),  // a browser, say
@@ -787,7 +870,7 @@ mod tests {
     #[test]
     fn gpu_split_excluding_drops_excluded_pids_and_counts_invalid_values() {
         let gpu = (0xC3C1u32, 0i32);
-        let i = |pid, eng| Instance { pid, luid: gpu, phys: 0, eng: Some(eng) };
+        let i = |pid, eng| Instance { pid, luid: gpu, phys: 0, eng: Some(eng), three_d: false };
         let items = vec![
             (i(10, 0), 80.0),        // excluded runner/game PID
             (i(11, 0), 150.0),       // excluded PID with invalid value: ignored, not counted
@@ -802,6 +885,81 @@ mod tests {
         ];
         assert_eq!(gpu_split_excluding(&items, None, &[10, 11], Some(gpu)), (100.0, None, None, 4));
         assert_eq!(gpu_split_excluding(&items, None, &[10, 11, 27], Some(gpu)), (6.5, None, None, 4));
+    }
+
+    const RTX: (u32, i32) = (0x142DB, 0);
+    const IGPU: (u32, i32) = (0x13DF6, 0);
+    const GAME: u32 = 4242;
+    const DWM: u32 = 2116;
+
+    fn engine(pid: u32, luid: (u32, i32), pct: f64) -> (Instance, f64) {
+        (Instance { pid, luid, phys: 0, eng: Some(0), three_d: true }, pct)
+    }
+
+    fn copy_engine(pid: u32, luid: (u32, i32), pct: f64) -> (Instance, f64) {
+        (Instance { pid, luid, phys: 0, eng: Some(1), three_d: false }, pct)
+    }
+
+    /// The choice after `items`, and the background load it leads to.
+    fn hybrid(items: &[(Instance, f64)], current: Option<(u32, i32)>) -> (Option<(u32, i32)>, (f64, f64, u32)) {
+        let render = render_adapter(items, &[GAME], current);
+        (render, background_gpu(items, &[GAME], render))
+    }
+
+    #[test]
+    fn background_gpu_counts_only_the_games_gpu() {
+        // The game's own present copy on the display GPU does not make that its GPU.
+        let game = [engine(GAME, RTX, 99.0), engine(GAME, IGPU, 5.0)];
+        let on_display = [game[0], game[1], engine(DWM, IGPU, 30.0)];
+        assert_eq!(hybrid(&on_display, None), (Some(RTX), (0.0, 30.0, 0)));
+        let on_render = [game[0], game[1], engine(DWM, RTX, 30.0)];
+        assert_eq!(hybrid(&on_render, None), (Some(RTX), (30.0, 0.0, 0)));
+        // Invalid readings are counted on either GPU.
+        let broken = [game[0], engine(DWM, IGPU, 150.0), engine(DWM, RTX, -1.0)];
+        assert_eq!(hybrid(&broken, None), (Some(RTX), (0.0, 0.0, 2)));
+    }
+
+    #[test]
+    fn every_gpu_counts_until_the_games_gpu_is_known() {
+        // No game, a game not on a GPU yet, an idle one, a tie, an invalid reading.
+        let others = [engine(DWM, IGPU, 30.0), engine(DWM, RTX, 4.0)];
+        assert_eq!(render_adapter(&others, &[], None), None);
+        for game in [
+            vec![],
+            vec![engine(GAME, IGPU, 0.0), engine(GAME, RTX, 0.0)],
+            vec![engine(GAME, IGPU, 5.0), engine(GAME, RTX, 5.0)],
+            vec![engine(GAME, RTX, 150.0)],
+            vec![engine(GAME, RTX, f64::NAN)],
+        ] {
+            let items: Vec<_> = game.into_iter().chain(others).collect();
+            assert_eq!(hybrid(&items, None), (None, (30.0, 0.0, 0)), "{items:?}");
+        }
+    }
+
+    #[test]
+    fn the_games_gpu_survives_a_quiet_second_and_light_display_work() {
+        // The render GPU idles for a second while the present copy shows on the other.
+        let quiet = [engine(GAME, RTX, 0.0), engine(GAME, IGPU, 2.0), engine(DWM, RTX, 30.0)];
+        assert_eq!(hybrid(&quiet, Some(RTX)), (Some(RTX), (30.0, 0.0, 0)));
+        let tie = [engine(GAME, RTX, 50.0), engine(GAME, IGPU, 50.0), engine(DWM, IGPU, 30.0)];
+        assert_eq!(hybrid(&tie, Some(RTX)), (Some(RTX), (0.0, 30.0, 0)));
+        // A GPU that carries the game's load takes over; just below the limit it does not.
+        assert_eq!(render_adapter(&[engine(GAME, RTX, 9.9)], &[GAME], Some(IGPU)), Some(IGPU));
+        assert_eq!(render_adapter(&[engine(GAME, RTX, 10.0)], &[GAME], Some(IGPU)), Some(RTX));
+    }
+
+    #[test]
+    fn the_games_3d_engines_decide_its_gpu() {
+        let items = [copy_engine(GAME, IGPU, 40.0), engine(GAME, RTX, 20.0)];
+        assert_eq!(render_adapter(&items, &[GAME], None), Some(RTX));
+        // No 3D engine busy: the others decide.
+        let items = [copy_engine(GAME, IGPU, 40.0), engine(GAME, RTX, 0.0)];
+        assert_eq!(render_adapter(&items, &[GAME], None), Some(IGPU));
+        // A tie of two engines of one GPU is no tie; a later, busier GPU ends one.
+        let items = [engine(GAME, RTX, 20.0), engine(GAME, RTX, 20.0)];
+        assert_eq!(render_adapter(&items, &[GAME], None), Some(RTX));
+        let items = [engine(GAME, RTX, 20.0), engine(GAME, IGPU, 20.0), engine(GAME, RTX, 60.0)];
+        assert_eq!(render_adapter(&items, &[GAME], None), Some(RTX));
     }
 
     #[test]
@@ -860,7 +1018,7 @@ mod tests {
 
     #[test]
     fn host_sampler_measures_this_machine() {
-        let mut s = HostSampler::new(vec![0, u32::MAX], None);
+        let mut s = HostSampler::new(vec![0, u32::MAX], vec![u32::MAX - 1]);
         std::thread::sleep(std::time::Duration::from_millis(120));
         let sample = s.sample().expect("host idle sample");
         assert!(sample.qpc_hz > 0);
@@ -874,7 +1032,9 @@ mod tests {
         assert!(sample.sampling_cost_ms >= 0.0);
         if sample.gpu_status == "ok" {
             assert!(sample.background_gpu_pct.is_some());
+            assert_eq!(sample.background_gpu_other_adapters_pct, Some(0.0));
         }
+        assert_eq!(sample.render_adapter, None);
     }
 
     #[test]
