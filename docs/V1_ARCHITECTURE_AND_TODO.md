@@ -71,8 +71,9 @@ checklist to ship **v1.0** (Discussion #33).
     `PROCESS_QUERY_LIMITED_INFORMATION`, invalid PDH counter filtering).
   - `--game-pid` leaves the game out as well and, once it uses a GPU, judges
     only the load on that GPU (#122); the other GPUs' load is reported beside it.
-    It also takes Windows' own `System` and `Memory Compression` load out of the
-    CPU total (#47) and reports both; only these two fixed PDH instances are read.
+    It also takes Windows' own `System`, `Memory Compression` and `dwm` load out
+    of the CPU total (#47) and reports it; only these three fixed PDH instances
+    are read.
   - Emits numeric-only JSON (`virage.idle`) or continuous JSONL
     (`--stream`, `virage.idle.sample`, with legacy `benchflight.idle*` accepted
     across 1.x); dynamic PID exclusion lifecycle

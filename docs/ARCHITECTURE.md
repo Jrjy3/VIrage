@@ -374,16 +374,20 @@ share of the engine add up to at most 105 %; the other samples are kept
 and counted as overlapping, but they decide nothing.
 
 Windows itself works for the title: its `System` process pages and zeroes
-memory, its `Memory Compression` process compresses it. On an otherwise idle
-PC these two alone took the others' CPU average over the limit (#47). PDH
-therefore also reads `\Process(System)\% Processor Time` and
-`\Process(Memory Compression)\% Processor Time`, exactly these two instances
-and no list of processes. Both stay part of `cpu_other_pct` and are recorded
-beside it (`windows_system_cpu_pct`, `windows_memory_compression_cpu_pct`);
-the verdict uses the average without them
+memory, its `Memory Compression` process compresses it, and `dwm`, the desktop
+compositor, puts the title's frames on the screen. This work would count
+against a PC on which no other program runs (#47). PDH therefore also reads
+`\Process(<name>)\% Processor Time` for exactly these three instances, and no
+list of processes. They stay part of `cpu_other_pct` and are recorded beside
+it (`windows_system_cpu_pct`, `windows_memory_compression_cpu_pct`,
+`windows_dwm_cpu_pct`); the verdict uses the average without them
 (`cpu_other_without_windows_avg_pct`). When Windows gives no value, nothing is
-taken out. Documents written before that have 11 columns instead of 13 and
-are still checked by their own rule: all of the others' CPU load counts.
+taken out. `dwm` draws every window, so a video beside the title also raises
+it; the program that plays the video still counts with its own load.
+
+Older documents have fewer columns and are still checked by their own rule:
+with 11 columns all of the others' CPU load counts, with 13 columns all of it
+except `System` and `Memory Compression`.
 
 `pdh.dll` and `dxgi.dll` are loaded at run time from `System32` only
 (`LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_SYSTEM32`), never from the
@@ -391,8 +395,8 @@ game's folder, and neither is in the import table.
 
 A run is `ELEVATED_BACKGROUND_LOAD` if any of these holds:
 
-- other processes' CPU average, without `System` and `Memory Compression`,
-  ≥ 5 %,
+- other processes' CPU average, without `System`, `Memory
+  Compression` and `dwm`, ≥ 5 %,
 - their average share of the title's busiest GPU engine ≥ 5 % (consistent
   samples only),
 - their VRAM average ≥ max(1 GiB, 15 % of the card),

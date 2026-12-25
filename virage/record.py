@@ -219,8 +219,9 @@ class LoadMonitor:
     preflight samples the whole host, then `exclude` restarts it without the game. From
     then on the GPU load is that of the GPU the game renders on, once it uses one: on
     hybrid laptops the compositor copies the game's frames to the display GPU, load the
-    game itself causes. Windows' System and Memory Compression processes then leave the
-    CPU load too and are only logged: they page and compress memory for the game."""
+    game itself causes. Windows' System, Memory Compression and dwm processes then leave
+    the CPU load too and are only logged: they page and compress memory for the game and
+    put its frames on the screen."""
 
     # Windows can take long to start its counters the first time after a boot.
     FIRST_SAMPLE_SECONDS = 60
@@ -295,6 +296,7 @@ class LoadMonitor:
             "windows_memory_compression_cpu_percent": data.get(
                 "windows_memory_compression_cpu_pct"
             ),
+            "windows_dwm_cpu_percent": data.get("windows_dwm_cpu_pct"),
             "background_gpu_busiest_engine_percent": gpu,
             "background_gpu_other_adapters_percent": data.get("background_gpu_other_adapters_pct"),
             "render_adapter": data.get("render_adapter"),

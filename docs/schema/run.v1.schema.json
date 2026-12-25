@@ -1161,12 +1161,26 @@
           ],
           "description": "its maximum"
         },
+        "windows_dwm_cpu_avg_pct": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Windows' own desktop compositor (dwm), part of cpu_other_processes; null when Windows gives no value; absent in older documents"
+        },
+        "windows_dwm_cpu_peak_pct": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "its maximum"
+        },
         "cpu_other_without_windows_avg_pct": {
           "type": [
             "number",
             "null"
           ],
-          "description": "the others' CPU load without these two, average: decides the CPU part of the verdict. Absent in older documents, whose verdict uses cpu_other_processes_avg_pct"
+          "description": "the others' CPU load without these three (documents without the dwm column: the first two), average: decides the CPU part of the verdict. Absent in the oldest documents, whose verdict uses cpu_other_processes_avg_pct"
         },
         "cpu_game_avg_pct": {
           "type": [
@@ -1285,8 +1299,24 @@
           "minimum": 0
         },
         "columns": {
-          "description": "documents written before Windows' own CPU load was recorded have the first 11 columns only",
+          "description": "documents written before Windows' own CPU load was recorded have the first 11 columns only, before dwm was recorded the first 13",
           "enum": [
+            [
+              "t_s",
+              "process_count",
+              "ram_other_mib",
+              "ram_game_mib",
+              "ram_available_mib",
+              "cpu_other_pct",
+              "cpu_game_pct",
+              "vram_other_mib",
+              "gpu_other_pct",
+              "gpu_game_pct",
+              "gpu_contention_pct",
+              "windows_system_cpu_pct",
+              "windows_memory_compression_cpu_pct",
+              "windows_dwm_cpu_pct"
+            ],
             [
               "t_s",
               "process_count",
@@ -1322,7 +1352,7 @@
           "items": {
             "type": "array",
             "minItems": 11,
-            "maxItems": 13,
+            "maxItems": 14,
             "items": {
               "type": [
                 "number",

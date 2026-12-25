@@ -15,10 +15,11 @@
 //! [`GPU_OVERLAP_MAX_PCT`]; the other samples are counted as overlapping
 //! and kept in the series, but they decide nothing.
 //!
-//! CPU: Windows' own `System` and `Memory Compression` processes page, zero
-//! and compress memory for the title. On an otherwise idle PC they alone took
-//! the others' average over the limit (#47), so they are recorded beside the
-//! others' load and taken out for the verdict.
+//! CPU: three processes of Windows itself work for the title. `System` and
+//! `Memory Compression` page, zero and compress its memory, and `dwm` (the
+//! desktop compositor) puts its frames on the screen. They would count
+//! against a PC on which no other program runs (#47), so they are recorded
+//! beside the others' load and taken out for the verdict.
 //!
 //! Sampled once a second during the measured window, plus a pre-run
 //! baseline. This module holds the samples, the derived averages and peaks
@@ -77,16 +78,18 @@ pub struct Sample {
     /// Windows' `Memory Compression` process, part of `cpu_other_pct`; it
     /// does not run on every PC.
     pub windows_memory_compression_cpu_pct: Option<f64>,
+    /// Windows' desktop compositor `dwm`, part of `cpu_other_pct`.
+    pub windows_dwm_cpu_pct: Option<f64>,
 }
 
-/// The other programs' CPU load: `cpu_other_pct` without Windows' own two
-/// processes. A missing value takes nothing out.
-pub fn cpu_without_windows(cpu_other_pct: f64, system_pct: Option<f64>, memory_compression_pct: Option<f64>) -> f64 {
-    (cpu_other_pct - system_pct.unwrap_or(0.0) - memory_compression_pct.unwrap_or(0.0)).max(0.0)
+/// The other programs' CPU load: `cpu_other_pct` without `windows`, the
+/// shares of Windows' own processes. A missing value takes nothing out.
+pub fn cpu_without_windows(cpu_other_pct: f64, windows: &[Option<f64>]) -> f64 {
+    (cpu_other_pct - windows.iter().flatten().sum::<f64>()).max(0.0)
 }
 
 /// Columns of `background.series` (new columns are only ever appended).
-pub const COLUMNS: [&str; 13] = [
+pub const COLUMNS: [&str; 14] = [
     "t_s",
     "process_count",
     "ram_other_mib",
@@ -100,11 +103,16 @@ pub const COLUMNS: [&str; 13] = [
     "gpu_contention_pct",
     "windows_system_cpu_pct",
     "windows_memory_compression_cpu_pct",
+    "windows_dwm_cpu_pct",
 ];
 
-/// The columns of documents written before Windows' own load was recorded:
-/// their verdict counts all of `cpu_other_pct`.
+/// Documents written before Windows' own load was recorded have the first
+/// columns only: their verdict counts all of `cpu_other_pct`.
 pub const COLUMNS_WITHOUT_WINDOWS: usize = 11;
+/// The same before `dwm` was recorded: their verdict counts it.
+pub const COLUMNS_WITHOUT_DWM: usize = 13;
+/// Every number of columns a document may have, this version's first.
+pub const COLUMN_COUNTS: [usize; 3] = [COLUMNS.len(), COLUMNS_WITHOUT_DWM, COLUMNS_WITHOUT_WINDOWS];
 
 /// One rounded series row, as in the JSON.
 pub type Row = [Option<f64>; COLUMNS.len()];
@@ -131,6 +139,7 @@ impl Sample {
             self.gpu_contention_pct.map(|v| round(v, 2)),
             self.windows_system_cpu_pct.map(|v| round(v, 2)),
             self.windows_memory_compression_cpu_pct.map(|v| round(v, 2)),
+            self.windows_dwm_cpu_pct.map(|v| round(v, 2)),
         ]
     }
 }
@@ -170,6 +179,8 @@ pub struct Summary {
     pub windows_system_cpu_peak_pct: Option<f64>,
     pub windows_memory_compression_cpu_avg_pct: Option<f64>,
     pub windows_memory_compression_cpu_peak_pct: Option<f64>,
+    pub windows_dwm_cpu_avg_pct: Option<f64>,
+    pub windows_dwm_cpu_peak_pct: Option<f64>,
     /// Decides the CPU part of the verdict.
     pub cpu_other_without_windows_avg_pct: Option<f64>,
     pub cpu_game_avg_pct: Option<f64>,
@@ -205,7 +216,7 @@ fn min(v: &[f64]) -> Option<f64> {
 /// Averages and peaks of series rows.
 pub fn summarize(rows: &[Row]) -> Summary {
     let r = |o: Option<f64>, d| o.map(|v| round(v, d));
-    let programs: Vec<f64> = rows.iter().filter_map(|x| Some(cpu_without_windows(x[5]?, x[11], x[12]))).collect();
+    let programs: Vec<f64> = rows.iter().filter_map(|x| Some(cpu_without_windows(x[5]?, &x[11..=13]))).collect();
     let consistent: Vec<f64> = rows.iter().filter(|x| gpu_consistent(x) == Some(true)).filter_map(|x| x[10]).collect();
     Summary {
         process_count_avg: r(avg(&column(rows, 1)), 1),
@@ -220,6 +231,8 @@ pub fn summarize(rows: &[Row]) -> Summary {
         windows_system_cpu_peak_pct: max(&column(rows, 11)),
         windows_memory_compression_cpu_avg_pct: r(avg(&column(rows, 12)), 2),
         windows_memory_compression_cpu_peak_pct: max(&column(rows, 12)),
+        windows_dwm_cpu_avg_pct: r(avg(&column(rows, 13)), 2),
+        windows_dwm_cpu_peak_pct: max(&column(rows, 13)),
         cpu_other_without_windows_avg_pct: r(avg(&programs), 2),
         cpu_game_avg_pct: r(avg(&column(rows, 6)), 2),
         vram_other_avg_mib: r(avg(&column(rows, 7)), 1),
@@ -337,6 +350,7 @@ impl BackgroundLoad {
                     "gpu_contention_pct": r[10],
                     "windows_system_cpu_pct": r[11],
                     "windows_memory_compression_cpu_pct": r[12],
+                    "windows_dwm_cpu_pct": r[13],
                 })
             }),
             "background_process_count": s.process_count_peak.map(|v| v as u64),
@@ -352,6 +366,8 @@ impl BackgroundLoad {
             "windows_system_cpu_peak_pct": s.windows_system_cpu_peak_pct,
             "windows_memory_compression_cpu_avg_pct": s.windows_memory_compression_cpu_avg_pct,
             "windows_memory_compression_cpu_peak_pct": s.windows_memory_compression_cpu_peak_pct,
+            "windows_dwm_cpu_avg_pct": s.windows_dwm_cpu_avg_pct,
+            "windows_dwm_cpu_peak_pct": s.windows_dwm_cpu_peak_pct,
             "cpu_other_without_windows_avg_pct": s.cpu_other_without_windows_avg_pct,
             "cpu_game_avg_pct": s.cpu_game_avg_pct,
             "vram_total_mib": self.vram_total_mib.map(|v| round(v, 0)),
@@ -406,10 +422,10 @@ pub fn verdict_from_json(v: &Value) -> String {
 }
 
 /// Reads `background.series` back (the verifier): rows as wide as `columns`,
-/// this version's or those of [`COLUMNS_WITHOUT_WINDOWS`].
+/// one of [`COLUMN_COUNTS`].
 pub fn rows_from_json(v: &Value) -> Option<Vec<Row>> {
     let width = v.get("columns")?.as_array()?.len();
-    if width != COLUMNS.len() && width != COLUMNS_WITHOUT_WINDOWS {
+    if !COLUMN_COUNTS.contains(&width) {
         return None;
     }
     v.get("series")?
@@ -439,9 +455,10 @@ pub fn check_json(v: &Value) -> Vec<String> {
     let vram_total = v.get("vram_total_mib").and_then(Value::as_f64);
     let verdict = cleanliness(&s, vram_total);
     let n = |o: Option<f64>| o.map_or(Value::Null, |x| json!(x));
-    // An older document has no member for Windows' own load.
-    let older = v.get("columns") == Some(&json!(COLUMNS[..COLUMNS_WITHOUT_WINDOWS]));
-    let expect: [(&str, Value); 25] = [
+    let width = v.get("columns").and_then(Value::as_array).map_or(0, Vec::len);
+    // The oldest documents have no member for Windows' own load.
+    let split = width > COLUMNS_WITHOUT_WINDOWS;
+    let expect: [(&str, Value); 27] = [
         ("background_process_count", s.process_count_peak.map_or(Value::Null, |x| json!(x as u64))),
         ("background_process_count_avg", n(s.process_count_avg)),
         ("ram_other_processes_avg_mib", n(s.ram_other_avg_mib)),
@@ -454,7 +471,9 @@ pub fn check_json(v: &Value) -> Vec<String> {
         ("windows_system_cpu_peak_pct", n(s.windows_system_cpu_peak_pct)),
         ("windows_memory_compression_cpu_avg_pct", n(s.windows_memory_compression_cpu_avg_pct)),
         ("windows_memory_compression_cpu_peak_pct", n(s.windows_memory_compression_cpu_peak_pct)),
-        ("cpu_other_without_windows_avg_pct", n(s.cpu_other_without_windows_avg_pct.filter(|_| !older))),
+        ("windows_dwm_cpu_avg_pct", n(s.windows_dwm_cpu_avg_pct)),
+        ("windows_dwm_cpu_peak_pct", n(s.windows_dwm_cpu_peak_pct)),
+        ("cpu_other_without_windows_avg_pct", n(s.cpu_other_without_windows_avg_pct.filter(|_| split))),
         ("cpu_game_avg_pct", n(s.cpu_game_avg_pct)),
         ("vram_other_processes_avg_mib", n(s.vram_other_avg_mib)),
         ("vram_other_processes_peak_mib", n(s.vram_other_peak_mib)),
@@ -476,7 +495,7 @@ pub fn check_json(v: &Value) -> Vec<String> {
     if v.get("samples").and_then(Value::as_u64) != Some(rows.len() as u64) {
         bad.push("background.samples does not match the series".into());
     }
-    if !older && v.get("columns") != Some(&json!(COLUMNS)) {
+    if v.get("columns") != COLUMNS.get(..width).map(|c| json!(c)).as_ref() {
         bad.push("background.columns are not this version's columns".into());
     }
     let thresholds = json!({
@@ -517,6 +536,7 @@ pub(crate) mod tests {
                 gpu_contention_pct: Some(0.5),
                 windows_system_cpu_pct: Some(0.0),
                 windows_memory_compression_cpu_pct: None,
+                windows_dwm_cpu_pct: Some(0.0),
             }),
             samples: (0..60)
                 .map(|i| Sample {
@@ -533,6 +553,7 @@ pub(crate) mod tests {
                     gpu_contention_pct: Some(0.5),
                     windows_system_cpu_pct: Some(0.0),
                     windows_memory_compression_cpu_pct: None,
+                    windows_dwm_cpu_pct: Some(0.0),
                 })
                 .collect(),
             cost_ms: vec![2.0, 3.0],
@@ -564,13 +585,14 @@ pub(crate) mod tests {
         assert_eq!(BackgroundLoad::default().verdict_text(), "n/a");
     }
 
-    /// The clean run of #47: an idle PC, and Windows working for the title.
+    /// No other program runs, and Windows works for the title (#47).
     #[test]
     fn windows_own_work_for_the_title_is_recorded_and_not_judged() {
         let mut load = sample_load(10.0, Some(400.0));
         for (i, s) in load.samples.iter_mut().chain(&mut load.baseline).enumerate() {
             s.windows_system_cpu_pct = Some(if i % 2 == 0 { 6.0 } else { 4.0 });
-            s.windows_memory_compression_cpu_pct = Some(3.0);
+            s.windows_memory_compression_cpu_pct = Some(1.0);
+            s.windows_dwm_cpu_pct = Some(2.0);
         }
         let s = load.summary();
         assert_eq!((s.cpu_other_avg_pct, s.cpu_other_without_windows_avg_pct), (Some(10.2), Some(2.2)));
@@ -578,14 +600,26 @@ pub(crate) mod tests {
         assert_eq!(load.verdict_text(), "CLEAN");
         assert_eq!(load.baseline_cleanliness().unwrap().0, CLEAN);
         let v = load.to_json();
-        assert_eq!(v["windows_memory_compression_cpu_avg_pct"], json!(3.0));
+        assert_eq!(v["windows_memory_compression_cpu_avg_pct"], json!(1.0));
+        assert_eq!((&v["windows_dwm_cpu_avg_pct"], &v["windows_dwm_cpu_peak_pct"]), (&json!(2.0), &json!(2.0)));
         assert_eq!(v["cpu_other_processes_avg_pct"], json!(10.2), "keeps its meaning");
         assert!(check_json(&v).is_empty(), "{:?}", check_json(&v));
         // The verdict comes from the series: an edited share is found.
         let mut bad = v.clone();
         bad["windows_system_cpu_avg_pct"] = json!(1.0);
+        bad["windows_dwm_cpu_avg_pct"] = json!(4.0);
         bad["cpu_other_without_windows_avg_pct"] = json!(0.1);
-        assert_eq!(check_json(&bad).len(), 2, "{:?}", check_json(&bad));
+        assert_eq!(check_json(&bad).len(), 3, "{:?}", check_json(&bad));
+
+        // Written before `dwm` was recorded: it counts, and only it.
+        let mut before_dwm = v.clone();
+        with_columns(&mut before_dwm, COLUMNS_WITHOUT_DWM);
+        assert_eq!(before_dwm["series"][0].as_array().unwrap().len(), 13);
+        assert_eq!(check_json(&before_dwm), vec!["background.cpu_other_without_windows_avg_pct: json 2.2 vs series 4.2"]);
+        before_dwm["cpu_other_without_windows_avg_pct"] = json!(4.2);
+        assert!(check_json(&before_dwm).is_empty(), "{:?}", check_json(&before_dwm));
+        before_dwm["windows_dwm_cpu_avg_pct"] = json!(2.0);
+        assert_eq!(check_json(&before_dwm).len(), 1, "no column for it");
 
         // Another program on top is still a reason, without Windows' share.
         for s in &mut load.samples {
@@ -594,23 +628,24 @@ pub(crate) mod tests {
         assert_eq!(load.cleanliness().unwrap(), (ELEVATED, vec!["background_cpu_avg=12.2%".to_owned()]));
         // No counter: everything counts.
         for s in &mut load.samples {
-            (s.windows_system_cpu_pct, s.windows_memory_compression_cpu_pct) = (None, None);
+            (s.windows_system_cpu_pct, s.windows_memory_compression_cpu_pct, s.windows_dwm_cpu_pct) = (None, None, None);
         }
         assert_eq!(load.cleanliness().unwrap().1, vec!["background_cpu_avg=20.2%".to_owned()]);
-        assert_eq!(cpu_without_windows(1.0, Some(1.5), None), 0.0, "never negative");
+        assert_eq!(cpu_without_windows(1.0, &[Some(1.5), None]), 0.0, "never negative");
     }
 
-    /// `v` as written before Windows' own load was recorded.
-    pub(crate) fn without_windows_columns(v: &mut Value) {
-        for k in ["columns", "series"] {
-            for a in v[k].as_array_mut().unwrap() {
-                if let Some(row) = a.as_array_mut() {
-                    row.truncate(COLUMNS_WITHOUT_WINDOWS);
-                }
-            }
+    /// `v` with the members of an older document: `width` is one of
+    /// [`COLUMN_COUNTS`].
+    pub(crate) fn with_columns(v: &mut Value, width: usize) {
+        for row in v["series"].as_array_mut().unwrap() {
+            row.as_array_mut().unwrap().truncate(width);
         }
-        v["columns"].as_array_mut().unwrap().truncate(COLUMNS_WITHOUT_WINDOWS);
-        let new = |k: &String| k.starts_with("windows_") || k == "cpu_other_without_windows_avg_pct";
+        v["columns"].as_array_mut().unwrap().truncate(width);
+        let new = |k: &String| match width {
+            COLUMNS_WITHOUT_WINDOWS => k.starts_with("windows_") || k == "cpu_other_without_windows_avg_pct",
+            COLUMNS_WITHOUT_DWM => k.starts_with("windows_dwm_"),
+            _ => false,
+        };
         v["baseline"].as_object_mut().unwrap().retain(|k, _| !new(k));
         v.as_object_mut().unwrap().retain(|k, _| !new(k));
     }
@@ -618,7 +653,7 @@ pub(crate) mod tests {
     #[test]
     fn older_documents_keep_their_verdict() {
         let mut v = sample_load(10.0, Some(400.0)).to_json();
-        without_windows_columns(&mut v);
+        with_columns(&mut v, COLUMNS_WITHOUT_WINDOWS);
         assert_eq!((v["columns"].as_array().unwrap().len(), v["series"][0].as_array().unwrap().len()), (11, 11));
         assert_eq!(v["cleanliness_reasons"], json!(["background_cpu_avg=10.2%"]));
         assert!(check_json(&v).is_empty(), "{:?}", check_json(&v));
@@ -630,6 +665,14 @@ pub(crate) mod tests {
         let mut mixed = v.clone();
         mixed["columns"] = json!(COLUMNS);
         assert_eq!(check_json(&mixed), vec!["background.series malformed".to_owned()]);
+        for width in 0..=COLUMNS.len() + 1 {
+            let mut cut = sample_load(1.0, Some(400.0)).to_json();
+            cut["columns"] = json!([&COLUMNS[..], &["x"]].concat()[..width]);
+            for row in cut["series"].as_array_mut().unwrap() {
+                row.as_array_mut().unwrap().resize(width, Value::Null);
+            }
+            assert_eq!(rows_from_json(&cut).is_some(), COLUMN_COUNTS.contains(&width), "{width} columns");
+        }
     }
 
     #[test]
