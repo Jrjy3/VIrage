@@ -8,6 +8,7 @@ import ctypes
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import time
 import tomllib
@@ -49,11 +50,41 @@ def document(path, start, note, valid=True):
 
 if mode == "no_hook":
     wait_to_be_stopped()
+if mode in {"launcher", "restart"}:
+    # A launcher in front of the engine: the engine (this script again) runs as its
+    # child, and the launcher ends with the engine's exit code. With `restart` the
+    # first engine stops after pass 1 and a second one flies the track again.
+    children = Path(os.environ["FAKE_PORT_CHILD_FILE"])
+    modes = {"launcher": ["loaded"], "restart": ["one_pass", "loaded"]}[mode]
+    for engine_mode in modes:
+        engine = subprocess.Popen(
+            [sys.executable, __file__, *sys.argv[1:]],
+            env=dict(os.environ, FAKE_PORT_MODE=engine_mode),
+        )
+        with children.open("a", encoding="ascii") as file:
+            file.write(f"{engine.pid}\n")
+        code = engine.wait()
+    if os.environ.get("FAKE_PORT_LEFTOVER"):
+        # A process of the port that outlives the game.
+        subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    sys.exit(code)
 # What the VIrage DLL writes once it is in the game.
 # A port that loads the DLL from its list calls it at once; FAKE_PORT_CALLS=0 plays one
 # that does not, so the runner has to load the DLL into it.
 if os.environ.get("FAKE_PORT_CALLS") != "0":
     (run / "virage-loaded.txt").write_text("mapped-title call\n", encoding="utf-8")
+elif "FAKE_PORT_CHILD_FILE" in os.environ:
+    # The DLL flies only once the runner loaded it into this process.
+    # (A venv's python.exe runs the script in a child: the runner may name either one.)
+    loaded = [run / f"loaded-{pid}" for pid in (os.getpid(), os.getppid())]
+    deadline = time.monotonic() + 30
+    while not any(path.is_file() for path in loaded):
+        assert time.monotonic() < deadline, "virage.dll was not loaded"
+        time.sleep(0.02)
 if "FAKE_MODS_DIR_CHECK" in os.environ:
     # The mods folder holds the loader while the game runs.
     print("loader present:", os.environ["FAKE_MODS_DIR_CHECK"], flush=True)
@@ -101,6 +132,9 @@ for index, name in enumerate(names, 1):
         sys.exit(21)
     if mode == "stall":
         wait_to_be_stopped()
+    if mode == "one_pass":
+        time.sleep(1.5)  # let the runner see the document
+        sys.exit(0)
     start += (PASS_SECONDS + 1) * second
 if mode == "hang_at_exit":
     # Every document written, then the game never ends.

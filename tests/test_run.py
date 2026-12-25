@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from virage import record
+from virage import tree as tree_module
 
 FAKE_PORT = Path(__file__).with_name("fake_port.py")
 
@@ -23,6 +24,9 @@ class FakeMonitor:
     interrupt = False
     SAMPLE_SECONDS = 12
     STARTUP_SAMPLE_SECONDS = 300
+    EXCLUDE_SECONDS = 0
+    # The process ids of each exclude() call.
+    exclusions = []
 
     def __init__(self, log_file, errors, runner):
         pass
@@ -31,7 +35,7 @@ class FakeMonitor:
         pass
 
     def exclude(self, *pids):
-        self.excluded = pids
+        self.exclusions.append(pids)
 
     def sample(self, phase, args, wait=None):
         if self.interrupt:
@@ -159,6 +163,7 @@ def launch(tmp_path, monkeypatch, write_track):
     start.environments = environments
     start.commands = commands
     monkeypatch.setattr(record, "LoadMonitor", FakeMonitor)
+    monkeypatch.setattr(FakeMonitor, "exclusions", [])
     monkeypatch.setattr(record.subprocess, "Popen", popen)
     return start
 
@@ -419,8 +424,115 @@ def test_inject_loads_virage_dll_when_the_port_does_not(launch, monkeypatch, tmp
     assert environment["VICTORY_LOAD_DLLS"].endswith("virage.dll")
     assert "BENCHMARK_BOOT_FALLBACK" not in environment
     assert report["launch"]["inject"] == "injected"
-    [(pid, dll)] = calls
-    assert pid > 0 and dll == environment["VICTORY_LOAD_DLLS"]
+    # Here every process "runs the title" (Python's own launcher may start a child too).
+    assert calls and all(dll == environment["VICTORY_LOAD_DLLS"] for _, dll in calls)
+    assert calls[0][0] == report["launch"]["process_tree"][0]["pid"]
+    assert len({pid for pid, _ in calls}) == len(calls)
+
+
+@pytest.fixture
+def engine(tmp_path, monkeypatch):
+    """A port whose engines run the title as children of the started process and load no
+    DLL themselves. `children` reads their process ids, `calls` lists the injections."""
+    child_file = tmp_path / "children.txt"
+    monkeypatch.setenv("FAKE_PORT_CHILD_FILE", str(child_file))
+    monkeypatch.setenv("FAKE_PORT_CALLS", "0")
+    calls = []
+
+    def children():
+        if not child_file.is_file():
+            return []
+        return [int(pid) for pid in child_file.read_text(encoding="ascii").split()]
+
+    def inject(pid, dll):
+        calls.append(pid)
+        (Path(dll).parent / "virage-loaded.txt").write_text("load-time thread\n")
+        (Path(dll).parent / f"loaded-{pid}").touch()
+
+    monkeypatch.setattr("virage.record.inject", inject)
+    monkeypatch.setattr("virage.record.title_code_running", lambda pid, identity: pid in children())
+    return SimpleNamespace(children=children, calls=calls)
+
+
+def test_inject_follows_the_title_into_a_child(launch, monkeypatch, engine):
+    """A launcher starts the engine as its child: virage.dll goes into the child, the
+    child's load is the game's, and what the port leaves running ends with the run."""
+    monkeypatch.setenv("FAKE_PORT_LEFTOVER", "1")
+    code, report = launch("launcher")
+    assert (code, report["status"]) == (0, "complete"), report.get("reason")
+    [child] = engine.children()
+    assert engine.calls == [child]
+    assert report["launch"]["inject"] == "injected"
+    assert [t["pid"] for t in report["launch"]["inject_targets"]] == [child]
+    tree = report["launch"]["process_tree"]
+    assert child in {member["pid"] for member in tree}
+    # Process ids only, no name of a process.
+    assert all(set(member) == {"pid", "parent", "joined_s", "ended"} for member in tree)
+    # The load stream starts without the launcher, then also without the engine.
+    assert FakeMonitor.exclusions[0] == (tree[0]["pid"],)
+    assert any(child in pids for pids in FakeMonitor.exclusions)
+    assert report["launch"]["ended_with_the_game"]
+    assert all(member["ended"] for member in tree)
+    running = {pid for pid, _ in tree_module.processes()}
+    assert running.isdisjoint(member["pid"] for member in tree)
+
+
+def test_a_restart_after_a_recorded_pass_fails_the_run(launch, engine):
+    code, report = launch("restart")
+    assert report["failure"] == {"code": "scenario_mismatch", "pass": 2}, report["reason"]
+    assert code == record.EXIT_CODES["scenario_mismatch"]
+    assert engine.calls == engine.children() and len(engine.calls) == 2
+    assert all(member["ended"] for member in report["launch"]["process_tree"])
+
+
+def test_load_of_a_new_game_process_is_not_background(tmp_path):
+    """The load stream counts a process the game starts until it restarts without it:
+    the samples taken meanwhile say nothing about other programs."""
+    (tmp_path / "virage-loaded.txt").touch()
+
+    class Game:
+        pid = 1
+        returncode = 0
+        polls = 0
+
+        def poll(self):
+            self.polls += 1
+            return 0 if self.polls > 6 else None
+
+    class Tree:
+        members = [1]
+
+        def refresh(self):
+            if game.polls >= 3:
+                self.members = [1, 2]
+
+        def pids(self):
+            return set(self.members)
+
+        def live(self):
+            return [{"pid": pid} for pid in self.members]
+
+    class Monitor(FakeMonitor):
+        exclusions = []
+
+        def sample(self, phase, args, wait=None):
+            # The engine starts during the third second and is busy from then on.
+            busy = game.polls >= 3 and not self.exclusions
+            return {"qpc_ns": game.polls, "overloaded": busy}
+
+    game, monitor = Game(), Monitor(None, None, None)
+    samples = record.wait_for_session(
+        game,
+        tmp_path,
+        SimpleNamespace(startup_timeout=600),
+        [SimpleNamespace(seconds=10)],
+        monitor,
+        {},
+        Tree(),
+    )
+    assert monitor.exclusions == [(1, 2)]
+    assert not any(sample["overloaded"] for sample in samples)
+    assert [sample["qpc_ns"] for sample in samples] == [1, 2, 4, 5, 6]
 
 
 def test_no_inject_leaves_loading_to_the_port(launch, monkeypatch):

@@ -166,6 +166,11 @@ def test_the_game_is_excluded_by_restarting_the_stream(monkeypatch):
     assert started[0][:5] == ["VIrage-App.exe", "check-idle", "--stream", "--timeout", "0"]
     assert "--game-pid" not in started[0]
     assert started[1][-2:] == ["--game-pid", "4242"]
+    # Each sample lists what it leaves out.
+    monitor.rows = queue.Queue()
+    monitor.rows.put((1, '{"background_cpu_pct": 0, "background_gpu_pct": 0}'))
+    limits = Namespace(max_background_cpu=15, max_background_gpu=20)
+    assert monitor.sample("session", limits)["game_pids"] == [4242]
 
 
 def test_load_on_another_gpu_than_the_game_s_is_logged_not_judged():

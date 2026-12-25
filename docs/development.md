@@ -8,6 +8,7 @@
 | [prepare_tools.py](../prepare_tools.py) | Build `virage.dll` (the VIrage DLL, `crates/asi`, headless) and `VIrage-App.exe` with `cargo` into `local/tools` |
 | [tracks/](../tracks/) | Built-in routes, timing and starting conditions |
 | [virage/inject.py](../virage/inject.py) | Load `virage.dll` into the running port |
+| [virage/tree.py](../virage/tree.py) | The game's processes: the started one and every one it starts |
 | [path_tool.py](../path_tool.py) | Clean a camera recording into a track's `[path]` (recordings of v0.7's route scout; the recorder comes back in v1.1, #106) |
 | [package.py](../package.py) | Build the release files: zip, wheel and sources |
 | [hatch_build.py](../hatch_build.py) | Put the built tools in the wheel |
