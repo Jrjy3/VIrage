@@ -20,7 +20,7 @@ that finished before keep their results.
 
 ## Fly a track with the VIrage DLL alone
 
-The in-game DLL can also fly a track without the runner: set `route = tracks\<name>.toml` in its ini (a path below the mod folder; included zones are read from the track's folder). Each pass becomes its own series folder, in order, with a generated `<part>-<pass>.flight` that the verifier checks like any route. The pass keeps VIrage's framing: the same points, 0.6 m eye height, -0.12 rad pitch, a 50° field of view, and the speed that fills the pass. Hour and weather changes (`hour_after_half`, `weather_after_half`, `hour_changes`) apply during the measured pass and are logged as `environment change during the pass`.
+The in-game DLL can also fly a track without the runner: set `route = tracks\<name>.toml` in its ini (a path below the mod folder; included zones are read from the track's folder). Each pass becomes its own series folder, in order, with a generated `<part>-<pass>.flight` that the verifier checks like any route. The pass keeps VIrage's framing: the same points, 0.6 m eye height, -0.12 rad pitch, a 50° field of view unless the pass sets `fov_deg`, and the speed that fills the pass. Hour and weather changes (`hour_after_half`, `weather_after_half`, `hour_changes`) apply during the measured pass and are logged as `environment change during the pass`.
 
 A recorded camera path (`[path]`) is replayed as recorded, without the eye offset, stretched to the pass's duration; the verifier checks every frame against the path itself.
 
@@ -95,7 +95,10 @@ several times, list `hour_changes` instead of `hour_after_half`: up to 8
 `[seconds, hour]` pairs, at times inside the flight. For example
 `hour_changes = [[30, 22], [60, 12], [90, 22]]` after `hour = 12` flies 30 s of
 day, 30 s of night, 30 s of day, then night to the end. Set `trace = true`
-for movement tracing and a hang dump if presentation stalls.
+for movement tracing and a hang dump if presentation stalls. Set `fov_deg`
+(10–125) to fly the pass with another vertical field of view than the default
+50 degrees: a narrow one, say 15, shows far-away detail like a scope. The
+report records it as `route.fov_deg`.
 
 Without player input, the game cuts to its cinematic idle camera after about
 76–86 seconds; the flight and the moves between passes count as no
@@ -256,7 +259,7 @@ track = "zones/downtown-high"
 - An included track can include others in turn. A track that includes itself,
   or the same pass twice, is rejected.
 - `[override]` imposes `camera_nudge_s`, `pedestrian_density`,
-  `vehicle_density` or `trace` on every included pass, and `motion` on every
+  `vehicle_density`, `trace` or `fov_deg` on every included pass, and `motion` on every
   included route (for example `motion = "camera"`). When tracks are nested, the outermost one wins.
 - `[environment]` adds variables to every included pass and wins over theirs.
   Since all passes share one launch, the included tracks must end up with the

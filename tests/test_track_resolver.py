@@ -70,6 +70,7 @@ def test_a_recorded_camera_path_resolves_the_same(tmp_path):
     track.write_text(
         f'[route]\nmotion = "actor"\n[path]\nsamples = [\n{samples}\n]\n'
         '[[passes]]\nname = "day"\nhour = 9\nhour_changes = [[4, 12]]\nvehicle_density = 0.5\n'
+        "fov_deg = 20.5\n"
     )
     rust = json.loads(
         subprocess.run([RUNNER, "resolve-track", track], capture_output=True, check=True).stdout

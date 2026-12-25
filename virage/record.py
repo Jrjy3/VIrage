@@ -638,6 +638,8 @@ def pass_report(index, settings):
         value = getattr(settings, f"flight_{setting}")
         if value is not None:
             route[setting] = value
+    if settings.flight_fov is not None:
+        route["fov_deg"] = settings.flight_fov
     if settings.flight_hour_changes:
         route["hour_changes"] = [list(change) for change in settings.flight_hour_changes]
     if settings.requested_speed_mps is not None:

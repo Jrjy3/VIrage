@@ -37,9 +37,10 @@ const PASS_KEYS: &[&str] = &[
     "vehicle_density",
     "trace",
     "camera_nudge_s",
+    "fov_deg",
 ];
 /// What a track made of other tracks may impose on every pass it includes.
-const OVERRIDE_KEYS: &[&str] = &["camera_nudge_s", "pedestrian_density", "vehicle_density", "trace", "motion"];
+const OVERRIDE_KEYS: &[&str] = &["camera_nudge_s", "pedestrian_density", "vehicle_density", "trace", "motion", "fov_deg"];
 const RESERVED_ENV: &[&str] = &[
     "VICTORY_GAME_DIR",
     "VICTORY_DATA_DIR",
@@ -83,6 +84,8 @@ pub struct ResolvedPass {
     pub flight_hour_changes: Vec<(f64, u8)>,
     pub camera_nudge_s: Option<f64>,
     pub flight_trace: bool,
+    /// Vertical field of view in degrees, when the pass sets one.
+    pub flight_fov: Option<f64>,
 }
 
 /// The passes of a track, in flight order.
@@ -413,6 +416,11 @@ fn read_track(path: &Path, override_: &Table, stack: &[PathBuf]) -> Res<Vec<Reso
             None => None,
             Some(v) => Some(number(Some(v), 5.0, 600.0, &format!("{name}.camera_nudge_s"), false)?),
         };
+        let flight_fov = match entry.get("fov_deg") {
+            None => None,
+            // The range of a .flight route's `fov`.
+            Some(v) => Some(number(Some(v), 10.0, 125.0, &format!("{name}.fov_deg"), false)?),
+        };
         let trace = match entry.get("trace") {
             None => false,
             Some(Toml::Boolean(b)) => *b,
@@ -453,6 +461,7 @@ fn read_track(path: &Path, override_: &Table, stack: &[PathBuf]) -> Res<Vec<Reso
             flight_hour_changes: hour_changes,
             camera_nudge_s,
             flight_trace: trace,
+            flight_fov,
         });
     }
     Ok(out)
@@ -552,6 +561,7 @@ impl ResolvedPass {
             "flight_hour_changes": self.flight_hour_changes,
             "camera_nudge_s": self.camera_nudge_s,
             "flight_trace": self.flight_trace,
+            "flight_fov": self.flight_fov,
         })
     }
 }
@@ -651,6 +661,16 @@ mod tests {
     }
 
     #[test]
+    fn a_pass_or_the_outer_track_sets_the_field_of_view() {
+        let d = tmp("fov");
+        let leaf = "[route]\nstart = [0, 0, 1]\nend = [50, 0, 1]\n[[passes]]\nname = \"a\"\n[[passes]]\nname = \"b\"\nfov_deg = 15\n";
+        let fov = |t: &ResolvedTrack| t.passes.iter().map(|p| p.flight_fov).collect::<Vec<_>>();
+        assert_eq!(fov(&resolve_track(&write(&d, "leaf.toml", leaf)).unwrap()), [None, Some(15.0)]);
+        let top = "[override]\nfov_deg = 20.5\n[[include]]\ntrack = \"leaf\"\n";
+        assert_eq!(fov(&resolve_track(&write(&d, "top.toml", top)).unwrap()), [Some(20.5), Some(20.5)]);
+    }
+
+    #[test]
     fn mistakes_are_named() {
         let d = tmp("errors");
         let cases = [
@@ -660,6 +680,7 @@ mod tests {
             ("[route]\nstart = [0, 0, 1]\nend = [50, 0, 1]\n[[passes]]\nname = \"a\"\nseconds = 8.5\n", "seconds"),
             ("[route]\nstart = [0, 0, 1]\nend = [50, 0, 1]\n[[passes]]\nname = \"a\"\nhour = true\n", "hour"),
             ("[route]\nstart = [0, 0, 1]\nend = [50, 0, 1]\n[[passes]]\nname = \"a\"\nseconds = 30\nhour_changes = [[20, 1], [10, 2]]\n", "increase"),
+            ("[route]\nstart = [0, 0, 1]\nend = [50, 0, 1]\n[[passes]]\nname = \"a\"\nfov_deg = 9.9\n", "a.fov_deg must be in [10, 125]"),
             ("[route]\nstart = [0, 0, 1]\nend = [50, 0, 1]\n[environment]\nBENCHMARK_X = \"1\"\n[[passes]]\nname = \"a\"\n", "reserved"),
             ("[[include]]\ntrack = \"self\"\n", "includes itself"),
         ];

@@ -18,7 +18,7 @@ use crate::route::FlightRoute;
 use crate::scenario::{EnvKeyframe, VIRAGE_CAMERA_PITCH_RAD, VIRAGE_EYE_Z_OFFSET_M, WeatherTarget};
 use crate::track::ResolvedPass;
 
-/// VIrage's camera field of view (degrees) for track flights.
+/// VIrage's camera field of view (degrees) for a track pass that sets no `fov_deg`.
 pub const VIRAGE_FOV_DEG: f32 = 50.0;
 /// Seconds the camera holds the first frame before the measurement, as the
 /// shipped routes do (lets the title stream the start).
@@ -82,7 +82,10 @@ impl ResolvedPass {
         let _ = writeln!(flight, "warmup_s {TRACK_WARMUP_S:.1}");
         let _ = writeln!(flight, "duration_s {}.0", self.seconds);
         let _ = writeln!(flight, "speed_kmh auto");
-        let _ = writeln!(flight, "fov {VIRAGE_FOV_DEG:.1}");
+        match self.flight_fov {
+            Some(fov) => drop(writeln!(flight, "fov {fov}")),
+            None => drop(writeln!(flight, "fov {VIRAGE_FOV_DEG:.1}")),
+        }
         let _ = writeln!(flight, "pitch_deg {:.4}", VIRAGE_CAMERA_PITCH_RAD.to_degrees());
         let _ = writeln!(flight, "look_ahead_m {TRACK_LOOK_AHEAD_M:.1}");
         let _ = writeln!(flight, "time_of_day {:02}:00", self.flight_hour);
@@ -173,6 +176,19 @@ mod tests {
         assert!(EnvSchedule::new(EnvState::default(), p.env_changes.clone(), r.duration_s).is_ok());
         assert_eq!(p.file_name, "abismo-key-road-day-night.flight");
         assert!(r.disable_dof, "depth of field off, as on the shipped routes");
+    }
+
+    #[test]
+    fn a_pass_flies_with_its_own_field_of_view() {
+        let mut pass = resolve_track(&tracks().join("zones/abismo-key-road.toml")).unwrap().passes.remove(0);
+        let plain = pass.to_engine_pass().unwrap().flight;
+        assert!(plain.contains("\nfov 50.0\n"), "the text of a pass without fov_deg stays as it was");
+        // The ends of the range too: the route parser takes what the track may ask for.
+        for fov in [10.0, 20.5, 125.0] {
+            pass.flight_fov = Some(fov);
+            let flight = pass.to_engine_pass().unwrap().flight;
+            assert_eq!(FlightRoute::parse(&flight).unwrap().fov_deg, Some(fov as f32));
+        }
     }
 
     #[test]

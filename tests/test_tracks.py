@@ -3,7 +3,7 @@
 import pytest
 from conftest import PASSES, ROUTE
 
-from virage.record import ROOT, TRACKS
+from virage.record import ROOT, TRACKS, pass_report
 from virage.track_config import camera_path_csv, read_camera_path, read_track
 
 BUILT_IN = sorted(TRACKS.rglob("*.toml"))
@@ -54,6 +54,7 @@ def test_speed_sets_the_duration(write_track):
         (ROUTE + '[[passes]]\nname = "one"\nseconds = 7\n', "seconds must be in"),
         (ROUTE + '[[passes]]\nname = "one"\nseconds = 8\nspeed_mps = 4\n', "choose either"),
         (ROUTE + '[[passes]]\nname = "one"\nhour = 24\n', "hour must be in"),
+        (ROUTE + '[[passes]]\nname = "one"\nfov_deg = 9.9\n', "one.fov_deg must be in"),
         (ROUTE + PASSES.replace("two", "one"), "distinct"),
         (ROUTE.replace("camera", "boat") + PASSES, "route.motion"),
         (ROUTE.replace("140.0", "101.0") + PASSES, "more than 2 m"),
@@ -78,6 +79,18 @@ def test_composite_hash_covers_its_parts(write_track):
 def test_track_cannot_include_itself(write_track):
     with pytest.raises(ValueError, match="includes itself"):
         read_track(write_track('[[include]]\ntrack = "sample"\n'))
+
+
+def test_field_of_view_per_pass_and_by_override(write_track):
+    zone = write_track(ROUTE + PASSES.replace('name = "two"', 'name = "two"\nfov_deg = 15'))
+    one, two = read_track(zone)
+    assert (one.flight_fov, two.flight_fov) == (None, 15)
+    assert "fov_deg" not in pass_report(1, one)["route"]
+    assert pass_report(2, two)["route"]["fov_deg"] == 15
+    top = write_track(
+        f'[override]\nfov_deg = 20.5\n[[include]]\ntrack = "{zone.stem}"\n', "top.toml"
+    )
+    assert [s.flight_fov for s in read_track(top)] == [20.5, 20.5]
 
 
 def test_camera_path_round_trip():
